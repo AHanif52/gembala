@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { changedLines, renderMarkdown } from "./md.ts";
+import { canSwitch, changedLines, markdownTarget, renderMarkdown } from "./md.ts";
 
 test("Markdown rendering escapes raw HTML and drops unsafe links and remote images", () => {
   const html = renderMarkdown('<script>alert(1)</script> [bad](javascript:alert(1))');
@@ -15,4 +15,18 @@ test("three-way conflict marks changed user lines", () => {
   const result = changedLines("a\nb\nc", "a\nuser\nc");
   assert.deepEqual([...result.changed], [1]);
   assert.equal(result.lines[1], "user");
+});
+
+test("dirty files require a decision before switching; task lists render as disabled checkboxes", () => {
+  assert.equal(canSwitch(false), true);
+  assert.equal(canSwitch(true), false);
+  const html = renderMarkdown("- [x] done\n- [ ] todo");
+  assert.match(html, /type="checkbox" disabled checked/);
+  assert.match(html, /type="checkbox" disabled>/);
+  assert.doesNotMatch(html, /\[x\]|\[ \]/);
+});
+
+test("relative Markdown links tolerate encoded paths and malformed escapes", () => {
+  assert.equal(markdownTarget("other%20file.md", "/tmp/a #b.md"), "/tmp/other file.md");
+  assert.equal(markdownTarget("bad%zz.md", "/tmp/a.md"), null);
 });

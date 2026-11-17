@@ -11,6 +11,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import NeedStrip from "$lib/NeedStrip.svelte";
   import Changes from "$lib/Changes.svelte";
   import MdPanel from "$lib/MdPanel.svelte";
+  import { canSwitch } from "$lib/md";
   import OutputView from "$lib/OutputView.svelte";
   import Messages from "$lib/Messages.svelte";
   import Tasks from "$lib/Tasks.svelte";
@@ -227,6 +228,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let mdPanel = $state<{ pane: number; path: string } | null>(null);
   let mdRaw = $state(false);
   let mdDirty = $state(false);
+  let mdEditing = $state(false);
+  let mdPending: { pane: number; path: string } | null = $state(null);
+  let mdSwitchAsk = $state(false);
+  let mdPicker = $state(false);
+  let mdPickerPath = $state("");
   let outputOf = $state<number | null>(null); // FR-56
 
   const ui = $derived(cfg?.values.ui ?? UI_DEFAULT);
@@ -1244,9 +1250,28 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
 
   function openMd(pane: number, path: string) {
+    if (!path.trim()) return;
+    if (mdPanel && !canSwitch(mdDirty)) {
+      mdPending = { pane, path };
+      mdSwitchAsk = true;
+      return;
+    }
     panelW = Math.min(innerWidth * 0.7, Math.max(panelW, 620));
-    changes = null; drawer = false; mdRaw = false; mdDirty = false;
+    changes = null; drawer = false; mdRaw = false;
     mdPanel = { pane, path };
+  }
+
+  async function resolveMdSwitch(choice: "save" | "discard" | "cancel", save: () => Promise<boolean>, discard: () => void) {
+    mdSwitchAsk = false;
+    if (choice === "cancel") { mdPending = null; return; }
+    if (choice === "save" && !(await save())) { mdPending = null; return; }
+    if (choice === "discard") discard();
+    if (mdPending) {
+      const next = mdPending;
+      mdPending = null;
+      mdRaw = false;
+      mdPanel = next;
+    }
   }
 
   /// FR-23/FR-26: the Ship card in the flow view asks for the panel, not the toggle (the panel may already be open on
@@ -1318,7 +1343,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   // FR-99 P2: the message drawer is a column, not a layer over the pane (it used to cover the cards' buttons, A2 no 7).
   // The grid narrows by its width like it does for the changes panel, so every card stays clickable.
   const drawerW = 360;
-  const rightPad = $derived((changes || mdPanel ? panelW : 0) + (drawer ? drawerW : 0));
+  const rightPad = $derived((changes ? panelW : mdPanel ? (mdEditing ? Math.min(innerWidth * 0.7, 900) : panelW) : 0) + (drawer ? drawerW : 0));
   $effect(() => {
     const f = tab?.focus;
     if (changes && f !== undefined && f !== changes.pane && !dead[f]) loadChanges(f);
@@ -1822,8 +1847,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     ];
     const actions: PalItem[] = [
       { label: tt("md.open"), hint: "", kind: "action", go: () => {
-        const path = window.prompt(tt("md.pathAsk"));
-        if (path && tab) openMd(tab.focus, path);
+        mdPickerPath = "";
+        mdPicker = true;
       } },
       ...pal.keys.filter(([id]) => !id.startsWith("tab.goto.") && id !== "tab.search").map(([id, label, key]) => ({ label, hint: pretty(key), kind: "action" as const, go: () => run(id) })),
       ...(simple ? [] : [{ label: tt("act.worktree"), hint: tt("act.worktreeHint"), kind: "action" as const, go: () => openWorktree() }]),
@@ -4200,8 +4225,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       onreload={() => changes && loadChanges(changes.pane)} onmd={(path: string) => changes && openMd(changes.pane, path)} onclose={() => (changes = null)} />
   {/if}
   {#if mdPanel}
-    <MdPanel pane={mdPanel.pane} path={mdPanel.path} width={panelW} raw={mdRaw} onraw={() => (mdRaw = !mdRaw)} ondirty={(dirty: boolean) => (mdDirty = dirty)} onopen={(path: string) => mdPanel && openMd(mdPanel.pane, path)} onclose={() => ((mdPanel = null), (mdRaw = false), (mdDirty = false))} />
+    <MdPanel pane={mdPanel.pane} path={mdPanel.path} width={mdEditing ? Math.min(innerWidth * 0.7, 900) : panelW} raw={mdRaw} switchAsk={mdSwitchAsk} onswitch={(choice: "save" | "discard" | "cancel", save: () => Promise<boolean>, discard: () => void) => resolveMdSwitch(choice, save, discard)} onmode={(edit: boolean) => (mdEditing = edit)} onraw={() => (mdRaw = !mdRaw)} ondirty={(dirty: boolean) => (mdDirty = dirty)} onopen={(path: string) => openMd(mdPanel!.pane, path)} onclose={() => ((mdPanel = null), (mdRaw = false), (mdEditing = false))} />
   {/if}
+  {#if mdPicker && tab}<div class="md-picker-backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && (mdPicker = false)}><div class="md-picker-dialog" role="dialog" aria-modal="true" aria-label={tt("md.open")}><form class="md-picker" onsubmit={(e) => { e.preventDefault(); const path = mdPickerPath.trim(); mdPicker = false; if (path) openMd(tab!.focus, path); }}><label for="md-picker-path">{tt("md.pathAsk")}</label><input id="md-picker-path" bind:value={mdPickerPath} onkeydown={(e) => e.key === "Escape" && (mdPicker = false)} /><div><button type="button" onclick={() => (mdPicker = false)}>{tt("common.cancel")}</button><button type="submit">{tt("md.open")}</button></div></form></div></div>{/if}
   {#if cfg?.errors.length && cfgSeen !== JSON.stringify(cfg.errors)}
     <!-- FR-42 / pen 13: a broken config is visible without opening Settings; dismissed until the errors change -->
     <div class="confirm ask warn" role="alert">
@@ -4486,6 +4512,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 {/if}
 
 <style>
+  .md-picker-backdrop{position:fixed;inset:0;z-index:20;display:grid;place-items:center;background:#0008}.md-picker-dialog{width:min(480px,90vw)}.md-picker{display:grid;gap:14px;padding:20px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 32px #0005}.md-picker input{padding:10px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px}.md-picker div{display:flex;justify-content:flex-end;gap:8px}
   /* FR-34: fallback icon font (Nerd Fonts v3.4.0, MIT); loaded only when there are PUA glyphs missing from the main font */
   @font-face {
     font-family: "Symbols Nerd Font Mono";

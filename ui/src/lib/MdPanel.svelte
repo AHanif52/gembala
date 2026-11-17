@@ -3,9 +3,9 @@
   import { onMount } from "svelte";
   import { t } from "./i18n/state.svelte";
   import { keyText } from "./keys.svelte";
-  import { changedLines, renderMarkdown } from "./md";
+  import { changedLines, markdownTarget, renderMarkdown } from "./md";
 
-  let { pane, path, width = 600, raw = false, onclose, onopen, onraw, ondirty }: { pane: number; path: string; width?: number; raw?: boolean; onclose: () => void; onopen: (path: string) => void; onraw: () => void; ondirty: (dirty: boolean) => void } = $props();
+  let { pane, path, width = 600, raw = false, switchAsk = false, onclose, onopen, onraw, ondirty, onswitch, onmode }: { pane: number; path: string; width?: number; raw?: boolean; switchAsk?: boolean; onclose: () => void; onopen: (path: string) => void; onraw: () => void; ondirty: (dirty: boolean) => void; onswitch: (choice: "save" | "discard" | "cancel", save: () => Promise<boolean>, discard: () => void) => void; onmode: (edit: boolean) => void } = $props();
   let file = $state<any>(null);
   let text = $state("");
   let original = $state("");
@@ -26,19 +26,27 @@
   let agentDiff = $derived(conflict ? changedLines(original, conflict.text) : { lines: [], changed: new Set<number>() });
   const hm = (seconds: number) => seconds ? new Date(seconds * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : "—";
   const call = (method: string, params: object) => invoke<any>("daemon_call", { method, params });
+  function friendlyError(value: string) {
+    const keys = { outside_cwd: "md.error.outside_cwd", not_markdown: "md.error.not_markdown", too_large: "md.error.too_large", no_such_file: "md.error.no_such_file", not_utf8: "md.error.not_utf8", io: "md.error.io" } as const;
+    const code = value.split(/[\s:]+/).at(-1) ?? "";
+    return t(keys[code as keyof typeof keys] ?? "md.error.unknown");
+  }
 
   async function load(next = path) {
     error = "";
+    file = null; text = original = ""; conflict = null;
     const r = await call("md.read", { pane, path: next }).catch((e) => ({ error: String(e) }));
     if (r.error) { error = r.error; return; }
     file = r; text = original = r.text; conflict = null;
   }
   async function save() {
-    if (!file || !dirty || conflict) return;
+    if (!file || !dirty) return true;
+    if (conflict) return false;
     const r = await call("md.write", { pane, path: file.path, hash: file.hash, text }).catch((e) => ({ error: String(e) }));
-    if (r.error) { error = r.error; return; }
-    if (r.conflict) { conflict = r; compare = false; return; }
+    if (r.error) { error = r.error; return false; }
+    if (r.conflict) { conflict = r; compare = false; return false; }
     file = { ...file, hash: r.hash, text, modified: Math.floor(Date.now() / 1000) }; original = text;
+    return true;
   }
   async function overwrite() {
     if (!conflict) return;
@@ -54,6 +62,17 @@
     conflict = null;
   }
   function discard() { text = original; conflict = null; }
+  function handleMarkdownClick(e: MouseEvent) {
+    const a = (e.target as HTMLElement).closest<HTMLAnchorElement>("[data-md-link]");
+    if (!a) return;
+    e.preventDefault();
+    const href = a.dataset.mdLink ?? "";
+    if (/^(https?:\/\/|mailto:)/i.test(href)) invoke("open_url", { url: href });
+    else {
+      const target = markdownTarget(href, file.path);
+      if (target) onopen(target);
+    }
+  }
   function leave() {
     if (dirty) { question = "close"; return; }
     onclose();
@@ -61,13 +80,14 @@
   function toRead() {
     if (dirty) { question = "read"; return; }
     mode = "read";
+    onmode(false);
   }
   function confirmLeave(saveFirst: boolean) {
     const next = question;
     question = null;
     if (saveFirst) {
       save().then(() => { if (!dirty && !conflict) next === "read" ? (mode = "read") : onclose(); });
-    } else if (next === "read") { discard(); mode = "read"; }
+    } else if (next === "read") { discard(); mode = "read"; onmode(false); }
     else onclose();
   }
   function cursor() {
@@ -97,10 +117,10 @@
 <svelte:window onkeydown={keydown} />
 <aside class="md-panel" style:width="{width}px" aria-label={t("md.title")}>
   <header>
-    <div class="file"><b>{title}{#if dirty}<span class="dirty"> ● {t("md.unsaved")}</span>{/if}</b><small>{file?.display_path ?? file?.path} · {t("md.changed", { time: hm(file?.modified ?? 0) })}</small></div>
+    <div class="file"><b><span class="filename">{title}</span>{#if dirty}<span class="dirty"> ● {t("md.unsaved")}</span>{/if}</b><small>{file?.display_path ?? file?.path} · {t("md.changed", { time: hm(file?.modified ?? 0) })}</small></div>
     <div class="controls">
       <button class:active={mode === "read"} onclick={toRead}>{t("md.read")}</button>
-      <button class:active={mode === "edit"} onclick={() => (mode = "edit")}>{t("md.edit")}</button>
+      <button class:active={mode === "edit"} onclick={() => (mode = "edit", onmode(true))}>{t("md.edit")}</button>
       {#if mode === "edit"}<button onclick={discard}>{t("md.cancelEdits")}</button><button class="save" onclick={save}>{t("md.save")} {keyText("Cmd+S")}</button>{/if}
       <button aria-label={t("md.menu")} onclick={() => (menu = !menu)}>⋯</button><button aria-label={t("common.close")} onclick={leave}>×</button>
     </div>
@@ -113,7 +133,7 @@
       <button onclick={() => (menu = false, onraw())}>{t("md.raw")} <span class="key">{keyText("Cmd+Shift+M")}</span></button>
     </nav>
   {/if}
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if error}<p class="error" role="alert">{friendlyError(error)}</p>{/if}
   {#if conflict}
     <section class="conflict" role="alert">
       <b>{t("md.conflict", { time: hm(conflict.modified) })}</b>
@@ -127,27 +147,26 @@
     {#if raw}<pre class="raw">{text}</pre>{:else}
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <article class="md-body" onclick={(e) => {
-      const a = (e.target as HTMLElement).closest<HTMLAnchorElement>("[data-md-link]");
-      if (!a) return;
-      e.preventDefault();
-      const href = a.dataset.mdLink ?? "";
-      if (href.startsWith("#")) return;
-      if (/^(https?:\/\/|mailto:)/i.test(href)) invoke("open_url", { url: href }); else onopen(decodeURIComponent(new URL(href, `file://${file.path}`).pathname));
-    }}>{@html renderMarkdown(text)}</article>{/if}
+    <article class="md-body" onclick={handleMarkdownClick}>{@html renderMarkdown(text)}</article>{/if}
   {:else}
     <div class="editor">
       <div class="source"><div class="nums" style:transform="translateY(-{lineScroll}px)">{#each lines as _, i}<span>{i + 1}</span>{/each}</div><textarea bind:this={editor} bind:value={text} oninput={cursor} onselect={cursor} onkeyup={cursor} onscroll={() => editor && (lineScroll = editor.scrollTop)} spellcheck="false" aria-label={t("md.edit")}></textarea></div>
-      <article class="md-body preview">{@html renderMarkdown(text)}</article>
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <article class="md-body preview" onclick={handleMarkdownClick}>{@html renderMarkdown(text)}</article>
     </div>
   {/if}
   <footer>{#if mode === "edit"}{t("md.position", selection)} · {words} {t("md.words")} · UTF-8 · LF{:else}UTF-8{/if}</footer>
   {#if question}<div class="ask" role="alertdialog"><b>{t("md.leaveAsk")}</b><div class="actions"><button onclick={() => (question = null)}>{t("common.cancel")}</button><button onclick={() => confirmLeave(false)}>{t("md.discard")}</button><button class="save" onclick={() => confirmLeave(true)}>{t("md.save")}</button></div></div>{/if}
+  {#if switchAsk}<div class="ask switch-ask" role="alertdialog"><b>{t("md.leaveAsk")}</b><div class="actions"><button onclick={() => onswitch("cancel", save, discard)}>{t("common.cancel")}</button><button onclick={() => onswitch("discard", save, discard)}>{t("md.discard")}</button><button class="save" onclick={() => onswitch("save", save, discard)}>{t("md.save")}</button></div></div>{/if}
 </aside>
 
 <style>
   .md-panel{position:fixed;inset:0 0 0 auto;z-index:5;display:flex;flex-direction:column;background:var(--bg);color:var(--fg);border-left:1px solid var(--line);box-shadow:-8px 0 24px #0002;min-width:360px;font:13px system-ui,sans-serif}
   header{display:flex;align-items:center;gap:10px;justify-content:space-between;padding:10px 12px;border-bottom:1px solid var(--line);min-height:48px}.file{min-width:0;display:grid;gap:3px}.file b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.file small{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.dirty{color:var(--warn)}.controls,.actions{display:flex;align-items:center;gap:6px;flex-shrink:0}button{background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:6px 9px;cursor:pointer;font:inherit;font-size:12px}.active{background:var(--pri-bg);color:white}.save{background:var(--pri-bg);color:white}.menu{position:absolute;right:48px;top:46px;z-index:2;display:grid;background:var(--bg);border:1px solid var(--line);box-shadow:0 4px 14px #0004}.menu button{text-align:left;border:0;border-radius:0}.editor{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr}.source{display:flex;min-width:0;overflow:hidden;border-right:1px solid var(--line);background:color-mix(in srgb,var(--bg) 92%,#777)}.nums{width:42px;overflow:hidden;display:flex;flex-direction:column;align-items:flex-end;padding:10px 8px;color:var(--muted);font:13px/1.65 ui-monospace,monospace}.source textarea{resize:none;flex:1;min-width:0;padding:10px;border:0;outline:0;color:var(--fg);background:transparent;font:13px/1.65 ui-monospace,monospace;white-space:pre;overflow:auto}.md-body{flex:1;min-height:0;overflow:auto;padding:20px 24px;line-height:1.6}.preview{border-left:1px solid var(--line)}.md-body :global(h1),.md-body :global(h2){border-bottom:1px solid var(--line);padding-bottom:8px}.md-body :global(pre){overflow:auto;background:color-mix(in srgb,var(--bg) 88%,#777);padding:12px;border:1px solid var(--line);border-radius:6px}.md-body :global(code){font-family:ui-monospace,monospace}.md-body :global(table){border-collapse:collapse}.md-body :global(td),.md-body :global(th){border:1px solid var(--line);padding:6px 10px}.md-body :global(blockquote){border-left:3px solid var(--pri-bg);padding-left:12px;color:var(--muted)}.md-body :global(a){color:var(--pri)}footer{padding:8px 12px;border-top:1px solid var(--line);color:var(--muted);font-size:11px}.conflict,.ask{padding:14px;background:color-mix(in srgb,var(--warn) 12%,var(--bg));border-bottom:1px solid var(--line)}.compare{display:grid;grid-template-columns:1fr 1fr;gap:8px;max-height:55vh;overflow:auto;margin:10px 0}.compare pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 ui-monospace,monospace}.compare span{display:block}.userchange{background:#165b35;color:#d8ffe5}.agentchange{background:#782c36;color:#ffe0e3}.error{padding:12px;color:var(--warn)}
-.raw{flex:1;overflow:auto;white-space:pre-wrap;padding:20px;font:13px/1.6 ui-monospace,monospace}
+  .md-body :global(blockquote){background:color-mix(in srgb,var(--line) 20%,transparent);padding:8px 12px;border-radius:0 6px 6px 0}
+  .md-body :global(.task-item){list-style:none;margin-left:-1.2em}.md-body :global(.task-item input){margin-right:8px;accent-color:var(--pri-bg)}
+  .file b{display:flex;min-width:0;white-space:nowrap}.filename{overflow:hidden;text-overflow:ellipsis}.dirty{flex:none}
+  .raw{flex:1;overflow:auto;white-space:pre-wrap;padding:20px;font:13px/1.6 ui-monospace,monospace}
   .dirty,.error{color:var(--tx-amber,#d29922)}.active,.save{background:var(--pri-bg,#3b82f6)}.conflict{background:color-mix(in srgb,var(--tx-amber,#d29922) 12%,var(--bg))}.md-body :global(a){color:var(--tx-blue,#3b82f6)}.nums{height:100%}:global(.md-dot){color:var(--tx-amber,#d29922);font-size:10px}
 </style>

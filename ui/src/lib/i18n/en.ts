@@ -25,6 +25,13 @@ export default {
   "md.discard": "Discard",
   "md.open": "Open a Markdown file…",
   "md.pathAsk": "Markdown file path",
+  "md.error.outside_cwd": "This file is outside the project folder, so it can't be opened here.",
+  "md.error.not_markdown": "This file isn't a Markdown file.",
+  "md.error.too_large": "This file is too large to open here.",
+  "md.error.no_such_file": "This file can't be found.",
+  "md.error.not_utf8": "This file uses text format Gembala can't read.",
+  "md.error.io": "This file couldn't be read or saved.",
+  "md.error.unknown": "This file couldn't be opened.",
   // Settings: navigation and shared
   "set.title": "Settings",
   "set.nav.umum": "General",

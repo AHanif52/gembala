@@ -155,13 +155,13 @@ fn app_mod() -> &'static str {
 
 /// SEC-14: only http/https/mailto, no spaces or control characters; opened through the opener plugin, not a shell.
 fn url_ok(url: &str) -> bool {
-    (url.starts_with("https://") || url.starts_with("http://")) && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+    (url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:")) && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 #[tauri::command]
 fn open_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    if !(url_ok(&url) || (url.starts_with("mailto:") && !url.chars().any(|c| c.is_whitespace() || c.is_control()))) {
+    if !url_ok(&url) {
         return Err("url_not_http".into());
     }
     app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
@@ -174,11 +174,19 @@ fn md_file_action(app: tauri::AppHandle, action: String, path: String) -> Result
     if !matches!(file.extension().and_then(|x| x.to_str()), Some("md" | "markdown")) || !file.is_file() {
         return Err("not_markdown".into());
     }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+        .and_then(|p| std::path::PathBuf::from(p).canonicalize().ok()).ok_or("outside_home")?;
+    if !file.starts_with(home) { return Err("outside_home".into()); }
     match action.as_str() {
         "reveal" => app.opener().reveal_item_in_dir(&file).map_err(|e| e.to_string()),
         "text" => {
+            #[cfg(target_os = "macos")]
+            {
             let status = std::process::Command::new("open").args(["-t"]).arg(file).status().map_err(|e| e.to_string())?;
             if status.success() { Ok(()) } else { Err("open_failed".into()) }
+            }
+            #[cfg(not(target_os = "macos"))]
+            { app.opener().open_path(file, None::<&str>).map_err(|e| e.to_string()) }
         }
         _ => Err("bad_action".into()),
     }
@@ -1024,7 +1032,8 @@ mod tests {
     fn url_ok_hanya_http() {
         assert!(super::url_ok("https://github.com/AHanif52/gembala"));
         assert!(super::url_ok("http://localhost:1420/"));
-        for bad in ["javascript:alert(1)", "file:///etc/passwd", "ssh://x", "https://a b", "https://x\n-a", "HTTPS://x"] {
+        assert!(super::url_ok("mailto:a@example.com"));
+        for bad in ["javascript:alert(1)", "file:///etc/passwd", "ssh://x", "https://a b", "https://x\n-a", "HTTPS://x", "mailto:a b@example.com", "mailto:a@example.com\n"] {
             assert!(!super::url_ok(bad), "{bad}");
         }
     }
