@@ -16,6 +16,7 @@ use crate::profile;
 use crate::recipe;
 use crate::grid::{Grid, RING_MAX};
 use crate::history;
+use crate::md;
 use crate::ipc::{peer_pid, peer_uid};
 use crate::snap;
 use crate::pty::{self, Pty};
@@ -879,6 +880,14 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
         return Err("not_authorized");
     }
     match m {
+        "md.read" | "md.write" => {
+            let pane = st.pane(p)?;
+            let cwd = pane.cwd().ok_or("io")?;
+            let workspace = md_workspace(&pane);
+            let path = p["path"].as_str().ok_or("bad_params")?;
+            if m == "md.read" { md::read(&cwd, workspace.as_deref(), path) }
+            else { md::write(&cwd, workspace.as_deref(), path, p["hash"].as_str().ok_or("bad_params")?, p["text"].as_str().ok_or("bad_params")?) }
+        }
         "cc.create" => structured::create(st, p),
         "cc.run" => structured::run(st, p),
         "cc.cancel" => structured::cancel(st, p),
@@ -1865,6 +1874,14 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
         }
         _ => Err("unknown_method"),
     }
+}
+
+fn md_workspace(pane: &Pane) -> Option<std::path::PathBuf> {
+    let id = pane.workspace.lock().unwrap().clone();
+    let layout: Value = serde_json::from_slice(&std::fs::read(config::layout_path()).ok()?).ok()?;
+    let root = layout["workspaces"].as_array()?.iter().find(|w| w["id"].as_str() == Some(&id))?["root"].as_str()?;
+    let path = if root == "~" { account::expand("~/") } else { account::expand(root) };
+    path.canonicalize().ok()
 }
 
 // ---------- Phase 2: message engine (BRD section 8) ----------

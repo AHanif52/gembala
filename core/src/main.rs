@@ -13,6 +13,7 @@ mod history;
 mod ipc;
 mod jail;
 mod mark;
+mod md;
 mod msg;
 mod os;
 mod omp_rpc;

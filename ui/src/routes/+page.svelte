@@ -10,6 +10,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import Rail from "$lib/Rail.svelte";
   import NeedStrip from "$lib/NeedStrip.svelte";
   import Changes from "$lib/Changes.svelte";
+  import MdPanel from "$lib/MdPanel.svelte";
   import OutputView from "$lib/OutputView.svelte";
   import Messages from "$lib/Messages.svelte";
   import Tasks from "$lib/Tasks.svelte";
@@ -223,6 +224,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let wsAsk = $state<{ wi: number; busy: number } | null>(null); // FR-44: delete a workspace that's still running
   let rich = $state<{ pane: number; text: string; files?: string[]; error?: string; args?: any } | null>(null); // FR-14; files = attachment chips (pen 04)
   let changes = $state<{ pane: number; diff: any; turns?: any[]; turn?: number | null; ask?: any; act?: any } | null>(null); // FR-22, FR-70, FR-23
+  let mdPanel = $state<{ pane: number; path: string } | null>(null);
+  let mdRaw = $state(false);
+  let mdDirty = $state(false);
   let outputOf = $state<number | null>(null); // FR-56
 
   const ui = $derived(cfg?.values.ui ?? UI_DEFAULT);
@@ -1234,8 +1238,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
 
   async function openChanges(pane: number) {
+    mdPanel = null;
     if (changes) return void (changes = null);
     loadChanges(pane);
+  }
+
+  function openMd(pane: number, path: string) {
+    panelW = Math.min(innerWidth * 0.7, Math.max(panelW, 620));
+    changes = null; drawer = false; mdRaw = false; mdDirty = false;
+    mdPanel = { pane, path };
   }
 
   /// FR-23/FR-26: the Ship card in the flow view asks for the panel, not the toggle (the panel may already be open on
@@ -1307,7 +1318,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   // FR-99 P2: the message drawer is a column, not a layer over the pane (it used to cover the cards' buttons, A2 no 7).
   // The grid narrows by its width like it does for the changes panel, so every card stays clickable.
   const drawerW = 360;
-  const rightPad = $derived((changes ? panelW : 0) + (drawer ? drawerW : 0));
+  const rightPad = $derived((changes || mdPanel ? panelW : 0) + (drawer ? drawerW : 0));
   $effect(() => {
     const f = tab?.focus;
     if (changes && f !== undefined && f !== changes.pane && !dead[f]) loadChanges(f);
@@ -1643,7 +1654,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     await invoke("quit");
   }
 
-  const onlink = (url: string) => (linkAsk = url);
+  const onlink = (pane: number, url: string) => (/\.(?:md|markdown)(?:$|[?#])/i.test(url) ? openMd(pane, url) : (linkAsk = url));
 
   /// FR-30: pick a profile; agents not detected can still be picked (the pane shows how to install)
   async function openPicker() {
@@ -1707,6 +1718,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       compose = { to: targets[0]?.pane ?? null, body: "", force: false, error: "" };
       return;
     }
+    if (id === "md.raw.toggle" && mdPanel) return void (mdRaw = !mdRaw);
     // actions without a tab: a workspace may be empty (FR-44)
     if (id === "tab.new") return void openPicker();
     if (id === "task.new") return void (newTask = true);
@@ -1809,6 +1821,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       })),
     ];
     const actions: PalItem[] = [
+      { label: tt("md.open"), hint: "", kind: "action", go: () => {
+        const path = window.prompt(tt("md.pathAsk"));
+        if (path && tab) openMd(tab.focus, path);
+      } },
       ...pal.keys.filter(([id]) => !id.startsWith("tab.goto.") && id !== "tab.search").map(([id, label, key]) => ({ label, hint: pretty(key), kind: "action" as const, go: () => run(id) })),
       ...(simple ? [] : [{ label: tt("act.worktree"), hint: tt("act.worktreeHint"), kind: "action" as const, go: () => openWorktree() }]),
       { label: tt("act.template"), hint: tt("act.templateHint"), kind: "action", go: () => openTemplate() },
@@ -3379,7 +3395,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
           {:else}
             {@const ag = panes(t.tree).map(agentOf).find(Boolean) ?? ""}
             {#if sp}<span class="tt">{title(t)}</span>{:else}
-            <span class="tt">{#if row.child || ag || stText(st)}<span class="dot {st || 'idle'}" aria-hidden="true"></span>{/if}{#if ag}<span class="aico {ag}" title={ag}>{GLYPH[ag]}</span>{/if}{#if hasGridOf(t)}<span class="gico" title={tt("grid.tabTip")}>▦</span>{/if}<span class="cname" title={row.child ? title(t) : undefined}>{ag && !simple && meta[t.focus]?.name && meta[t.focus].name !== title(t) ? `${meta[t.focus].name} · ` : ""}{title(t)}</span>{#if row.child}{#if st === "blocked" || st === "approve"}<span class="hopen">{tt("helper.openShort")}</span>{:else}<span class="cst st {st}">{helperStatus(t.focus)}</span>{/if}{/if}</span>{/if}
+            <span class="tt">{#if row.child || ag || stText(st)}<span class="dot {st || 'idle'}" aria-hidden="true"></span>{/if}{#if ag}<span class="aico {ag}" title={ag}>{GLYPH[ag]}</span>{/if}{#if hasGridOf(t)}<span class="gico" title={tt("grid.tabTip")}>▦</span>{/if}<span class="cname" title={row.child ? title(t) : undefined}>{ag && !simple && meta[t.focus]?.name && meta[t.focus].name !== title(t) ? `${meta[t.focus].name} · ` : ""}{title(t)}</span>{#if mdPanel && mdDirty && panes(t.tree).includes(mdPanel.pane)}<span class="md-dot">● md</span>{/if}{#if row.child}{#if st === "blocked" || st === "approve"}<span class="hopen">{tt("helper.openShort")}</span>{:else}<span class="cst st {st}">{helperStatus(t.focus)}</span>{/if}{/if}</span>{/if}
             <span class="n"><span class="k">{!row.child && n >= 0 && n < 9 ? combo(`tab.goto.${n + 1}`) : ""}</span><span class="x" role="button" tabindex="-1" aria-label={tt("side.closeTab", { name: title(t) })}
                 onclick={(e) => (e.stopPropagation(), closeTabs(wi, [t]))} onkeydown={(e) => e.key === "Enter" && closeTabs(wi, [t])}>×</span></span>
             {@const g = meta[t.focus]?.git}
@@ -3686,7 +3702,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 }}
                 resume={meta[pane].ccResume ?? ""} onresumed={() => meta[pane] && delete meta[pane].ccResume} />
               {:else if active}
-              <Tile bind:this={tiles[pane]} {pane} codexPane={agentOf(pane) === "codex"} focused={at.ws === wi && at.tab === ti && pane === t.focus && lempar?.pane !== pane && rich?.pane !== pane && !ed} {ui} zoom={zoom + (meta[pane]?.zoom ?? 0)} {onexit} {onlink}
+              <Tile bind:this={tiles[pane]} {pane} codexPane={agentOf(pane) === "codex"} focused={at.ws === wi && at.tab === ti && pane === t.focus && lempar?.pane !== pane && rich?.pane !== pane && !ed} {ui} zoom={zoom + (meta[pane]?.zoom ?? 0)} {onexit} onlink={(url: string) => onlink(pane, url)}
                 onpasted={(path: string) => meta[pane] && (meta[pane].pastes = [...(meta[pane].pastes ?? []), path])}
                 online={(line: string) => onLine(pane, line)} onkey={(key: string) => onMentionKey(pane, key)}
                 onprompt={(on: boolean) => ((atPrompt[pane] = on), on || (ran[pane] = true))}
@@ -4176,12 +4192,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       <span class="acts"><button class="mini" onclick={() => (compose = null)}>{tt("common.cancel")}</button> <button class="mini" onclick={sendCompose}>{tt("common.send")} {keyText("Cmd+Enter")}</button></span>
     </div>
   {/if}
-  {#if changes}
+      {#if changes}
     <Changes status={meta[changes.pane]?.git} diff={changes.diff} width={panelW} onwidth={(w: number) => (panelW = w)}
       pname={meta[changes.pane]?.name ?? ""} {simple} tabName={tabNameOf(changes.pane)} turns={changes.turns ?? []} turn={changes.turn ?? null} ask={changes.ask ?? null}
       onturn={pickTurn} onrestore={askRestore} onconfirm={doRestore} oncancel={() => changes && (changes.ask = null)}
       act={changes.act ?? null} onact={askFiles} onactdo={doFiles} onactcancel={() => changes && (changes.act = null)}
-      onreload={() => changes && loadChanges(changes.pane)} onclose={() => (changes = null)} />
+      onreload={() => changes && loadChanges(changes.pane)} onmd={(path: string) => changes && openMd(changes.pane, path)} onclose={() => (changes = null)} />
+  {/if}
+  {#if mdPanel}
+    <MdPanel pane={mdPanel.pane} path={mdPanel.path} width={panelW} raw={mdRaw} onraw={() => (mdRaw = !mdRaw)} ondirty={(dirty: boolean) => (mdDirty = dirty)} onopen={(path: string) => mdPanel && openMd(mdPanel.pane, path)} onclose={() => ((mdPanel = null), (mdRaw = false), (mdDirty = false))} />
   {/if}
   {#if cfg?.errors.length && cfgSeen !== JSON.stringify(cfg.errors)}
     <!-- FR-42 / pen 13: a broken config is visible without opening Settings; dismissed until the errors change -->

@@ -10,7 +10,7 @@ struct Daemon(Mutex<Option<Arc<daemon::Client>>>);
 
 /// The webview may only call pane methods; other human actions are added per feature.
 const ALLOWED: &[&str] =
-    &["pane.list", "pane.create", "pane.write", "pane.resize", "pane.attach", "pane.close", "pane.info", "pane.kill", "daemon.stop", "config.get", "config.set", "agents.detect", "daemon.info", "layout.load", "layout.save", "daemon.reset", "git.status", "git.diff", "pane.rename", "pane.agent_output", "profile.save", "profile.reset", "keys.set",
+    &["pane.list", "pane.create", "pane.write", "pane.resize", "pane.attach", "pane.close", "pane.info", "pane.kill", "daemon.stop", "config.get", "config.set", "agents.detect", "daemon.info", "layout.load", "layout.save", "daemon.reset", "git.status", "git.diff", "md.read", "md.write", "pane.rename", "pane.agent_output", "profile.save", "profile.reset", "keys.set",
       "account.list", "account.create", "account.remove", "account.update", "git.worktree_add", "git.worktree_remove", "git.turns", "git.turn_diff", "git.turn_preview", "git.turn_restore", "git.file_preview", "git.file_restore", "git.file_commit", "ctx.compose", "msg.list", "task.list", "task.done", "msg.approve", "msg.reject", "msg.send_now", "msg.cancel", "msg.edit", "msg.resend", "msg.discard", "open.approve", "open.reject", "close.approve", "close.reject", "report.discard", "report.env", "update.status", "update.check", "msg.pause", "msg.mute", "msg.send", "pane.policy", "pane.readable", "pane.workspace",
       "addon.plugin", "addon.mcp.get", "addon.mcp.set", "addon.status", "lan.check",
       "recipe.list", "recipe.get", "recipe.approve", "recipe.delete", "recipe.duplicate", "recipe.draft_new", "recipe.draft_get", "recipe.draft_apply", "config.draft_new", "config.draft_get", "config.draft_apply", "agent_file.brief", "recipe.validate", "recipe.library", "recipe.render", "recipe.save", "recipe.step_draft_new", "recipe.step_draft_get",
@@ -39,6 +39,7 @@ const PANE_KEYS: &[(&str, &str)] = &[
     ("pane.move.newtab", ""),
     ("pane.input.rich", "Cmd+G"),
     ("pane.diff.toggle", "Cmd+Shift+="), // = Warp's default Cmd+Shift++ (same key)
+    ("md.raw.toggle", "Cmd+Shift+M"),
     ("pane.proc.kill", "Cmd+."),
     ("pane.proc.close", "Cmd+W"),
 ];
@@ -119,6 +120,7 @@ const ALT_KEYS: &[(&str, &str)] = &[
     ("msg.stop", "Cmd+Alt+Shift+."),           // Cmd+Shift+. would equal pane.proc.kill
     ("msg.tasks", "Cmd+Alt+Y"),                // Cmd+Shift+J would equal msg.drawer (Cmd+J)
     ("pane.diff.toggle", "Cmd+Alt+Shift+V"),   // Cmd+Shift+= would equal term.zoom.in (the same key on a US layout)
+    ("md.raw.toggle", "Cmd+Shift+M"),
 ];
 
 /// FR-98: the app key is `Cmd` (⌘) on macOS; on Linux/Windows it's `Ctrl+Shift`, because a plain Ctrl belongs to the
@@ -151,7 +153,7 @@ fn app_mod() -> &'static str {
     if cfg!(target_os = "macos") { "cmd" } else { "ctrl+shift" }
 }
 
-/// SEC-14: only http/https, no spaces or control characters; opened through the opener plugin, not a shell.
+/// SEC-14: only http/https/mailto, no spaces or control characters; opened through the opener plugin, not a shell.
 fn url_ok(url: &str) -> bool {
     (url.starts_with("https://") || url.starts_with("http://")) && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
@@ -159,10 +161,27 @@ fn url_ok(url: &str) -> bool {
 #[tauri::command]
 fn open_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    if !url_ok(&url) {
+    if !(url_ok(&url) || (url.starts_with("mailto:") && !url.chars().any(|c| c.is_whitespace() || c.is_control()))) {
         return Err("url_not_http".into());
     }
     app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn md_file_action(app: tauri::AppHandle, action: String, path: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let file = std::path::Path::new(&path).canonicalize().map_err(|e| e.to_string())?;
+    if !matches!(file.extension().and_then(|x| x.to_str()), Some("md" | "markdown")) || !file.is_file() {
+        return Err("not_markdown".into());
+    }
+    match action.as_str() {
+        "reveal" => app.opener().reveal_item_in_dir(&file).map_err(|e| e.to_string()),
+        "text" => {
+            let status = std::process::Command::new("open").args(["-t"]).arg(file).status().map_err(|e| e.to_string())?;
+            if status.success() { Ok(()) } else { Err("open_failed".into()) }
+        }
+        _ => Err("bad_action".into()),
+    }
 }
 
 /// FR-100: the user's own Gembala window to the clipboard for a GitHub issue (pressed by the user in the report dialog, never by
@@ -809,7 +828,7 @@ pub fn run() {
                 w.app_handle().exit(0);
             }
         })
-        .invoke_handler(tauri::generate_handler![daemon_call, quit, open_url, reveal_dir, shortcuts, badge, attention, forget_secret, save_paste, forget_paste, notify_pane, withdraw, pick_files, pick_folder, resolve_paths, copy_text, paste_text, shot_window, list_dir, list_commands, shell_history, git_branches, npm_scripts, proc_list, system_lang])
+        .invoke_handler(tauri::generate_handler![daemon_call, quit, open_url, md_file_action, reveal_dir, shortcuts, badge, attention, forget_secret, save_paste, forget_paste, notify_pane, withdraw, pick_files, pick_folder, resolve_paths, copy_text, paste_text, shot_window, list_dir, list_commands, shell_history, git_branches, npm_scripts, proc_list, system_lang])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|app, ev| {
@@ -997,6 +1016,8 @@ mod tests {
     #[test]
     fn model_choices_allowed_on_ui_channel() {
         assert!(super::ALLOWED.contains(&"models.list"));
+        assert!(super::ALLOWED.contains(&"md.read"));
+        assert!(super::ALLOWED.contains(&"md.write"));
     }
 
     #[test]

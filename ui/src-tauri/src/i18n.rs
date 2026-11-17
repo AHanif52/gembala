@@ -92,6 +92,7 @@ const TEXT: &[(&str, &str, &str)] = &[
     ("pane.move.newtab", "Move Pane to New Tab", "Pindahkan Pane ke Tab Baru"),
     ("pane.input.rich", "Rich Input", "Rich Input"),
     ("pane.diff.toggle", "Changes Panel", "Panel Perubahan"),
+    ("md.raw.toggle", "Show Raw Markdown", "Tampilkan Markdown Mentah"),
     ("pane.proc.kill", "Stop Process", "Hentikan Proses"),
     ("pane.proc.close", "Close Pane", "Tutup Pane"),
     ("tab.new", "New Tab from Profile…", "Tab Baru dari Profil…"),

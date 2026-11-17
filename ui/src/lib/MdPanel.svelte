@@ -1,0 +1,153 @@
+<script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
+  import { onMount } from "svelte";
+  import { t } from "./i18n/state.svelte";
+  import { keyText } from "./keys.svelte";
+  import { changedLines, renderMarkdown } from "./md";
+
+  let { pane, path, width = 600, raw = false, onclose, onopen, onraw, ondirty }: { pane: number; path: string; width?: number; raw?: boolean; onclose: () => void; onopen: (path: string) => void; onraw: () => void; ondirty: (dirty: boolean) => void } = $props();
+  let file = $state<any>(null);
+  let text = $state("");
+  let original = $state("");
+  let mode = $state<"read" | "edit">("read");
+  let conflict = $state<any>(null);
+  let question = $state<"close" | "read" | null>(null);
+  let menu = $state(false);
+  let compare = $state(false);
+  let lineScroll = $state(0);
+  let error = $state("");
+  let selection = $state({ line: 1, col: 1 });
+  let editor = $state<HTMLTextAreaElement | undefined>();
+  let dirty = $derived(text !== original);
+  let title = $derived(file?.path?.split("/").at(-1) ?? path);
+  let words = $derived(text.trim() ? text.trim().split(/\s+/).length : 0);
+  let lines = $derived(text.split("\n"));
+  let localDiff = $derived(changedLines(original, text));
+  let agentDiff = $derived(conflict ? changedLines(original, conflict.text) : { lines: [], changed: new Set<number>() });
+  const hm = (seconds: number) => seconds ? new Date(seconds * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : "—";
+  const call = (method: string, params: object) => invoke<any>("daemon_call", { method, params });
+
+  async function load(next = path) {
+    error = "";
+    const r = await call("md.read", { pane, path: next }).catch((e) => ({ error: String(e) }));
+    if (r.error) { error = r.error; return; }
+    file = r; text = original = r.text; conflict = null;
+  }
+  async function save() {
+    if (!file || !dirty || conflict) return;
+    const r = await call("md.write", { pane, path: file.path, hash: file.hash, text }).catch((e) => ({ error: String(e) }));
+    if (r.error) { error = r.error; return; }
+    if (r.conflict) { conflict = r; compare = false; return; }
+    file = { ...file, hash: r.hash, text, modified: Math.floor(Date.now() / 1000) }; original = text;
+  }
+  async function overwrite() {
+    if (!conflict) return;
+    const r = await call("md.write", { pane, path: file.path, hash: conflict.hash, text }).catch((e) => ({ error: String(e) }));
+    if (r.error) { error = r.error; return; }
+    if (r.conflict) { conflict = r; compare = false; return; }
+    file = { ...file, hash: r.hash, modified: Math.floor(Date.now() / 1000) }; original = text; conflict = null;
+  }
+  function keepAgent() {
+    if (!conflict) return;
+    text = original = conflict.text;
+    file = { ...file, hash: conflict.hash, modified: conflict.modified };
+    conflict = null;
+  }
+  function discard() { text = original; conflict = null; }
+  function leave() {
+    if (dirty) { question = "close"; return; }
+    onclose();
+  }
+  function toRead() {
+    if (dirty) { question = "read"; return; }
+    mode = "read";
+  }
+  function confirmLeave(saveFirst: boolean) {
+    const next = question;
+    question = null;
+    if (saveFirst) {
+      save().then(() => { if (!dirty && !conflict) next === "read" ? (mode = "read") : onclose(); });
+    } else if (next === "read") { discard(); mode = "read"; }
+    else onclose();
+  }
+  function cursor() {
+    if (!editor) return;
+    const before = text.slice(0, editor.selectionStart).split("\n");
+    selection = { line: before.length, col: before.at(-1)!.length + 1 };
+  }
+  function keydown(e: KeyboardEvent) {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save(); }
+    else if (e.key === "Escape" && menu) menu = false;
+  }
+
+  onMount(() => {
+    const timer = setInterval(async () => {
+      if (!file || mode !== "read" || dirty) return;
+      const r = await call("md.read", { pane, path: file.path }).catch(() => null);
+      if (r && !r.error && r.hash !== file.hash) { file = r; text = original = r.text; }
+    }, 2000);
+    return () => clearInterval(timer);
+  });
+
+  $effect(() => ondirty(dirty));
+
+  $effect(() => { load(path); });
+</script>
+
+<svelte:window onkeydown={keydown} />
+<aside class="md-panel" style:width="{width}px" aria-label={t("md.title")}>
+  <header>
+    <div class="file"><b>{title}{#if dirty}<span class="dirty"> ● {t("md.unsaved")}</span>{/if}</b><small>{file?.display_path ?? file?.path} · {t("md.changed", { time: hm(file?.modified ?? 0) })}</small></div>
+    <div class="controls">
+      <button class:active={mode === "read"} onclick={toRead}>{t("md.read")}</button>
+      <button class:active={mode === "edit"} onclick={() => (mode = "edit")}>{t("md.edit")}</button>
+      {#if mode === "edit"}<button onclick={discard}>{t("md.cancelEdits")}</button><button class="save" onclick={save}>{t("md.save")} {keyText("Cmd+S")}</button>{/if}
+      <button aria-label={t("md.menu")} onclick={() => (menu = !menu)}>⋯</button><button aria-label={t("common.close")} onclick={leave}>×</button>
+    </div>
+  </header>
+  {#if menu && file}
+    <nav class="menu">
+      <button onclick={() => invoke("copy_text", { text: file.path })}>{t("md.copyPath")}</button>
+      <button onclick={() => invoke("md_file_action", { action: "reveal", path: file.path })}>{t("md.finder")}</button>
+      <button onclick={() => invoke("md_file_action", { action: "text", path: file.path })}>{t("md.textEditor")}</button>
+      <button onclick={() => (menu = false, onraw())}>{t("md.raw")} <span class="key">{keyText("Cmd+Shift+M")}</span></button>
+    </nav>
+  {/if}
+  {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if conflict}
+    <section class="conflict" role="alert">
+      <b>{t("md.conflict", { time: hm(conflict.modified) })}</b>
+      {#if compare}<div class="compare"><b>{t("md.yours")}</b><b>{t("md.agentSide")}</b>
+        <pre>{#each [...localDiff.changed] as i}<span class="userchange">{i + 1}: {localDiff.lines[i] || " "}</span>{:else}<span>{t("md.noChanges")}</span>{/each}</pre>
+        <pre>{#each [...agentDiff.changed] as i}<span class="agentchange">{i + 1}: {agentDiff.lines[i] || " "}</span>{:else}<span>{t("md.noChanges")}</span>{/each}</pre>
+      </div>{/if}
+      <div class="actions"><button onclick={() => (compare = !compare)}>{t("md.compare")}</button><button onclick={keepAgent}>{t("md.useAgent")}</button><button class="save" onclick={overwrite}>{t("md.overwrite")}</button></div>
+    </section>
+  {:else if mode === "read"}
+    {#if raw}<pre class="raw">{text}</pre>{:else}
+    <!-- svelte-ignore a11y_click_events_have_key_events -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <article class="md-body" onclick={(e) => {
+      const a = (e.target as HTMLElement).closest<HTMLAnchorElement>("[data-md-link]");
+      if (!a) return;
+      e.preventDefault();
+      const href = a.dataset.mdLink ?? "";
+      if (href.startsWith("#")) return;
+      if (/^(https?:\/\/|mailto:)/i.test(href)) invoke("open_url", { url: href }); else onopen(decodeURIComponent(new URL(href, `file://${file.path}`).pathname));
+    }}>{@html renderMarkdown(text)}</article>{/if}
+  {:else}
+    <div class="editor">
+      <div class="source"><div class="nums" style:transform="translateY(-{lineScroll}px)">{#each lines as _, i}<span>{i + 1}</span>{/each}</div><textarea bind:this={editor} bind:value={text} oninput={cursor} onselect={cursor} onkeyup={cursor} onscroll={() => editor && (lineScroll = editor.scrollTop)} spellcheck="false" aria-label={t("md.edit")}></textarea></div>
+      <article class="md-body preview">{@html renderMarkdown(text)}</article>
+    </div>
+  {/if}
+  <footer>{#if mode === "edit"}{t("md.position", selection)} · {words} {t("md.words")} · UTF-8 · LF{:else}UTF-8{/if}</footer>
+  {#if question}<div class="ask" role="alertdialog"><b>{t("md.leaveAsk")}</b><div class="actions"><button onclick={() => (question = null)}>{t("common.cancel")}</button><button onclick={() => confirmLeave(false)}>{t("md.discard")}</button><button class="save" onclick={() => confirmLeave(true)}>{t("md.save")}</button></div></div>{/if}
+</aside>
+
+<style>
+  .md-panel{position:fixed;inset:0 0 0 auto;z-index:5;display:flex;flex-direction:column;background:var(--bg);color:var(--fg);border-left:1px solid var(--line);box-shadow:-8px 0 24px #0002;min-width:360px;font:13px system-ui,sans-serif}
+  header{display:flex;align-items:center;gap:10px;justify-content:space-between;padding:10px 12px;border-bottom:1px solid var(--line);min-height:48px}.file{min-width:0;display:grid;gap:3px}.file b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.file small{color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.dirty{color:var(--warn)}.controls,.actions{display:flex;align-items:center;gap:6px;flex-shrink:0}button{background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:6px 9px;cursor:pointer;font:inherit;font-size:12px}.active{background:var(--pri-bg);color:white}.save{background:var(--pri-bg);color:white}.menu{position:absolute;right:48px;top:46px;z-index:2;display:grid;background:var(--bg);border:1px solid var(--line);box-shadow:0 4px 14px #0004}.menu button{text-align:left;border:0;border-radius:0}.editor{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr}.source{display:flex;min-width:0;overflow:hidden;border-right:1px solid var(--line);background:color-mix(in srgb,var(--bg) 92%,#777)}.nums{width:42px;overflow:hidden;display:flex;flex-direction:column;align-items:flex-end;padding:10px 8px;color:var(--muted);font:13px/1.65 ui-monospace,monospace}.source textarea{resize:none;flex:1;min-width:0;padding:10px;border:0;outline:0;color:var(--fg);background:transparent;font:13px/1.65 ui-monospace,monospace;white-space:pre;overflow:auto}.md-body{flex:1;min-height:0;overflow:auto;padding:20px 24px;line-height:1.6}.preview{border-left:1px solid var(--line)}.md-body :global(h1),.md-body :global(h2){border-bottom:1px solid var(--line);padding-bottom:8px}.md-body :global(pre){overflow:auto;background:color-mix(in srgb,var(--bg) 88%,#777);padding:12px;border:1px solid var(--line);border-radius:6px}.md-body :global(code){font-family:ui-monospace,monospace}.md-body :global(table){border-collapse:collapse}.md-body :global(td),.md-body :global(th){border:1px solid var(--line);padding:6px 10px}.md-body :global(blockquote){border-left:3px solid var(--pri-bg);padding-left:12px;color:var(--muted)}.md-body :global(a){color:var(--pri)}footer{padding:8px 12px;border-top:1px solid var(--line);color:var(--muted);font-size:11px}.conflict,.ask{padding:14px;background:color-mix(in srgb,var(--warn) 12%,var(--bg));border-bottom:1px solid var(--line)}.compare{display:grid;grid-template-columns:1fr 1fr;gap:8px;max-height:55vh;overflow:auto;margin:10px 0}.compare pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.6 ui-monospace,monospace}.compare span{display:block}.userchange{background:#165b35;color:#d8ffe5}.agentchange{background:#782c36;color:#ffe0e3}.error{padding:12px;color:var(--warn)}
+.raw{flex:1;overflow:auto;white-space:pre-wrap;padding:20px;font:13px/1.6 ui-monospace,monospace}
+  .dirty,.error{color:var(--tx-amber,#d29922)}.active,.save{background:var(--pri-bg,#3b82f6)}.conflict{background:color-mix(in srgb,var(--tx-amber,#d29922) 12%,var(--bg))}.md-body :global(a){color:var(--tx-blue,#3b82f6)}.nums{height:100%}:global(.md-dot){color:var(--tx-amber,#d29922);font-size:10px}
+</style>

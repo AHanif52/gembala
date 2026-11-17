@@ -534,6 +534,19 @@
     term.loadAddon(fit);
     term.loadAddon(search);
     term.loadAddon(new WebLinksAddon((_e, uri) => onlink(uri)));
+    term.registerLinkProvider({
+      provideLinks: (y, callback) => {
+        const line = term.buffer.active.getLine(y - 1)?.translateToString(true) ?? "";
+        const links = [...line.matchAll(/(?:~?\/|\.{1,2}\/)?[^\s<>"'`]+\.(?:md|markdown)(?=[),;.!?]?\s|$)/gi)];
+        callback(links.map((m) => {
+          const text = m[0].replace(/[),;.!?]+$/, "");
+          const start = (m.index ?? 0) + 1;
+          return { text, range: { start: { x: start, y }, end: { x: start + text.length - 1, y } }, activate: (e: MouseEvent) => {
+            if (typeof navigator !== "undefined" && (/Mac|iPhone|iPad/.test(navigator.userAgent) ? e.metaKey : e.ctrlKey)) onlink(text);
+          } };
+        }));
+      },
+    });
     term.loadAddon(new Unicode11Addon());
     term.unicode.activeVersion = "11"; // FR-41: emoji and CJK width
     term.open(el);

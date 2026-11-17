@@ -24,6 +24,7 @@
     onact = () => {},
     onactdo = () => {},
     onactcancel = () => {},
+    onmd = () => {},
   }: {
     status: any;
     diff: { repo: boolean; diff?: string; truncated?: boolean; untracked?: string[] } | null;
@@ -48,6 +49,7 @@
     onact?: (op: "restore" | "commit", paths: string[]) => void;
     onactdo?: () => void;
     onactcancel?: () => void;
+    onmd?: (path: string) => void;
   } = $props();
   const hm = (s: number) => new Date(s * 1000).toLocaleTimeString(loc(), { hour: "2-digit", minute: "2-digit" });
   const shownTurn = $derived(turn != null ? turns.find((x) => x.i === turn) : undefined);
@@ -204,7 +206,7 @@
       {#each files as f (f.path)}
         <details open={!simple && files.length <= 5}>
           <summary>
-            <span class="path">{f.path}</span>
+            {#if /\.(?:md|markdown)$/i.test(f.path)}<button class="path md-open" onclick={(e) => (e.preventDefault(), e.stopPropagation(), onmd(f.path))}>{f.path}</button>{:else}<span class="path">{f.path}</span>{/if}
             <span class="m"><span class="add">+{f.add}</span> <span class="del">−{f.del}</span></span>
             {#if simple}<span class="m view">▸ {t("chg.viewBody")}</span>{/if}
             <button class="mini" aria-haspopup="menu" aria-expanded={menu === f.path} aria-label={t("chg.fileMenu", { file: f.path })} onclick={(e) => (e.preventDefault(), e.stopPropagation(), (menu = menu === f.path ? "" : f.path))}>⋯</button>
@@ -229,7 +231,7 @@
           <summary><span class="path">{t("chg.untracked")}</span><span class="m">{diff.untracked.length}</span></summary>
           <div class="ulist">
             {#each diff.untracked as u (u)}
-              <div><span class="path">{u}</span><button class="mini" onclick={() => onact("commit", [u])}>{simple ? t("chg.saveVer") : t("chg.commit")}</button></div>
+              <div>{#if /\.(?:md|markdown)$/i.test(u)}<button class="path md-open" onclick={() => onmd(u)}>{u}</button>{:else}<span class="path">{u}</span>{/if}<button class="mini" onclick={() => onact("commit", [u])}>{simple ? t("chg.saveVer") : t("chg.commit")}</button></div>
             {/each}
           </div>
         </details>
@@ -249,7 +251,7 @@
 </aside>
 
 <style>
-  .panel {
+  .md-open{background:transparent;border:0;color:var(--tx-blue,#3b82f6);padding:0;text-align:left}.panel {
     position: fixed;
     inset: 0 0 0 auto;
     z-index: 4;
