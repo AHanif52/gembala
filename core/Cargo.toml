@@ -5,6 +5,10 @@ description = "Daemon PTY + CLI Gembala (satu binary)"
 license = "MIT"
 edition = "2024"
 
+[features]
+# Gembala Next (F0): compile-time isolation of config/runtime folders and Linux abstract UI socket
+next = []
+
 [dependencies]
 base64 = "0.23.1"
 hmac = "0.13.0"

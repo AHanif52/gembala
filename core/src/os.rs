@@ -19,27 +19,60 @@ pub fn secret_cmd(service: &str, account: &str) -> String {
     }
 }
 
-/// Config folder: `~/Library/Application Support/Gembala` on macOS, `$XDG_CONFIG_HOME/gembala` (`~/.config/gembala`)
-/// on Linux. `None` without a home folder.
+/// App folder name under `~/Library/Application Support` (macOS).
+const MACOS_CONFIG_DIR: &str = if cfg!(feature = "next") { "Gembala Next" } else { "Gembala" };
+/// App folder name under XDG config/runtime dirs (Linux) and `$TMPDIR` (macOS/Linux fallback).
+const UNIX_APP_DIR: &str = if cfg!(feature = "next") { "gembala-next" } else { "gembala" };
+
+/// Config folder: `~/Library/Application Support/Gembala` (`Gembala Next` with feature `next`) on macOS,
+/// `$XDG_CONFIG_HOME/gembala` (`~/.config/gembala`, or `gembala-next` with feature `next`) on Linux.
+/// `None` without a home folder.
 pub fn config_dir() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into());
-        return Some(home.join("Library/Application Support/Gembala"));
+        return Some(home.join("Library/Application Support").join(MACOS_CONFIG_DIR));
     }
     if let Some(x) = std::env::var_os("XDG_CONFIG_HOME").filter(|x| !x.is_empty()) {
-        return Some(PathBuf::from(x).join("gembala"));
+        return Some(PathBuf::from(x).join(UNIX_APP_DIR));
     }
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/gembala"))
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config").join(UNIX_APP_DIR))
 }
 
-/// Run folder: `$TMPDIR/gembala` on macOS (already per user); `$XDG_RUNTIME_DIR/gembala` on Linux, `$TMPDIR/gembala`
-/// as the fallback when the session has no runtime folder. `ensure_private_dir` still checks the owner and mode.
+/// Run folder: `$TMPDIR/gembala` (`$TMPDIR/gembala-next` with feature `next`) on macOS (already per user);
+/// `$XDG_RUNTIME_DIR/gembala` (`gembala-next` with feature `next`) on Linux, `$TMPDIR/...` as the fallback
+/// when the session has no runtime folder. `ensure_private_dir` still checks the owner and mode.
 pub fn runtime_dir() -> PathBuf {
     if cfg!(target_os = "macos") {
-        return std::env::var_os("TMPDIR").map(PathBuf::from).unwrap_or_else(|| "/tmp".into()).join("gembala");
+        return std::env::var_os("TMPDIR").map(PathBuf::from).unwrap_or_else(|| "/tmp".into()).join(UNIX_APP_DIR);
     }
     if let Some(x) = std::env::var_os("XDG_RUNTIME_DIR").filter(|x| !x.is_empty()) {
-        return PathBuf::from(x).join("gembala");
+        return PathBuf::from(x).join(UNIX_APP_DIR);
     }
-    std::env::var_os("TMPDIR").map(PathBuf::from).unwrap_or_else(|| "/tmp".into()).join("gembala")
+    std::env::var_os("TMPDIR").map(PathBuf::from).unwrap_or_else(|| "/tmp".into()).join(UNIX_APP_DIR)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_and_runtime_dir_match_feature() {
+        let cfg = config_dir().expect("config_dir");
+        let run = runtime_dir();
+        let cfg_name = cfg.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        let run_name = run.file_name().and_then(|s| s.to_str()).unwrap_or("");
+
+        if cfg!(feature = "next") {
+            let expected_cfg = if cfg!(target_os = "macos") { "Gembala Next" } else { "gembala-next" };
+            let v1_cfg = if cfg!(target_os = "macos") { "Gembala" } else { "gembala" };
+            assert_eq!(cfg_name, expected_cfg);
+            assert_ne!(cfg_name, v1_cfg);
+            assert_eq!(run_name, "gembala-next");
+            assert_ne!(run_name, "gembala");
+        } else {
+            let expected_cfg = if cfg!(target_os = "macos") { "Gembala" } else { "gembala" };
+            assert_eq!(cfg_name, expected_cfg);
+            assert_eq!(run_name, "gembala");
+        }
+    }
 }

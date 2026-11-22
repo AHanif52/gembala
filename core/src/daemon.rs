@@ -351,7 +351,8 @@ pub fn run(dir: &Path, secret: Option<String>, on_ready: impl FnOnce()) -> io::R
     // `GEMBALA_UI_PATH`: the fallback UI channel on purpose (tests and a user debugging lapis 2); it only takes the
     // secret path, never more access
     let force_path = std::env::var_os("GEMBALA_UI_PATH").is_some_and(|v| !v.is_empty() && v != "0");
-    let ui_name = if !force_path && crate::jail::scope_supported() { Some(format!("gembala-ui-{}", &new_secret()?[..16])) } else { None };
+    let ui_prefix = if cfg!(feature = "next") { "gembala-next-ui-" } else { "gembala-ui-" };
+    let ui_name = if !force_path && crate::jail::scope_supported() { Some(format!("{ui_prefix}{}", &new_secret()?[..16])) } else { None };
     let ui = match &ui_name {
         // 0600: the name is only a rendezvous; the secret and the Landlock domain are what shield the channel (TECH 21.8)
         #[cfg(target_os = "linux")]
