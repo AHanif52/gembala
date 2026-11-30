@@ -1444,7 +1444,7 @@ pub(super) fn close(st: &State, id: u64, pane: &super::Pane) {
     if let Some(worker) = worker.take() { let _ = worker.join(); }
     st.panes.lock().unwrap().remove(&id);
     st.engine.lock().unwrap().opens.retain(|o| o.msg.from != id);
-    st.engine.lock().unwrap().closes.retain(|c| c.msg.from != id && c.msg.to != id);
+    super::drop_closes(st, id);
     cc.data.lock().unwrap().subscribers.clear();
     let ev = line(json!({"event":"pane.exit", "params":{"pane":id, "code":null}}));
     super::ui_broadcast(st, &ev);

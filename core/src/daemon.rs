@@ -2432,6 +2432,24 @@ fn ask_close(st: &State, me: u64, my_name: &str, target: u64, target_name: &str)
     Ok(json!({"result": "queued", "reason": "needs_review", "id": m.id, "target": target_name}))
 }
 
+/// FR-86: pane `id` is gone. A close request that named it ends as `target_gone` (the asker's `wait --reply` hears it); one it
+/// asked itself just goes. Either way a bus event makes the UI drop the card instead of showing it until the next refresh.
+fn drop_closes(st: &State, id: u64) {
+    let gone: Vec<bus::Close> = {
+        let mut eng = st.engine.lock().unwrap();
+        let (gone, keep) = std::mem::take(&mut eng.closes).into_iter().partition(|c| c.msg.from == id || c.msg.to == id);
+        eng.closes = keep;
+        gone
+    };
+    for c in gone {
+        if c.msg.from == id {
+            record(st, "cancelled", &c.msg, Some("requester_gone"));
+        } else {
+            close_refused(st, &c.msg, "target_gone");
+        }
+    }
+}
+
 /// FR-86: the requester's `wait --reply` gets the outcome; nothing is typed into the target either way
 fn close_answer(st: &State, m: &bus::Msg, body: String) {
     let mut r = m.clone();
@@ -3287,7 +3305,20 @@ fn pane_method_connected(st: &Arc<State>, me: u64, method: &str, p: &Value, conn
             ask_close(st, me, &my_name, tid, &name)
         }
         // FR-89: the sender takes back or rewrites a message that is still queued
-        "cancel" => change_queued(st, p["msg_id"].as_str().ok_or("bad_params")?, Some(me), None),
+        "cancel" => {
+            let id = p["msg_id"].as_str().ok_or("bad_params")?;
+            // FR-86: a close request waits on the user's card, not in a queue: the asker takes it back the same way
+            let card = {
+                let mut eng = st.engine.lock().unwrap();
+                eng.closes.iter().position(|c| c.msg.id == id && c.msg.from == me).map(|i| eng.closes.remove(i))
+            };
+            if let Some(c) = card {
+                close_answer(st, &c.msg, format!("{} was not closed: cancelled", c.msg.to_name));
+                record(st, "cancelled", &c.msg, None);
+                return Ok(json!({"result": "cancelled", "id": c.msg.id}));
+            }
+            change_queued(st, id, Some(me), None)
+        }
         "edit" => change_queued(st, p["msg_id"].as_str().ok_or("bad_params")?, Some(me), Some(p["body"].as_str().ok_or("bad_params")?)),
         "reply" => {
             // FR-106: only the recipient can reply; an active waiter takes priority over typing into the sender pane.
@@ -4244,7 +4275,7 @@ fn pump(st: Arc<State>, id: u64, pane: Arc<Pane>, mut pty: Pty, mut marks: mark:
     st.panes.lock().unwrap().remove(&id);
     // FR-75: a closed pane's open requests go with it; FR-86: so do its close requests (asking or asked)
     st.engine.lock().unwrap().opens.retain(|o| o.msg.from != id);
-    st.engine.lock().unwrap().closes.retain(|c| c.msg.from != id && c.msg.to != id);
+    drop_closes(&st, id);
     let ev = line(json!({"event": "pane.exit", "params": {"pane": id, "code": code}}));
     for sub in terminal.view.lock().unwrap().1.drain(..) {
         let _ = sub.tx.try_send(ev.clone());

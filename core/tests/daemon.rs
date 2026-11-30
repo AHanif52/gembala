@@ -2408,6 +2408,50 @@ fn fr86_tutup_pembantu() {
     assert!(out.contains("cat-3 was not closed: rejected_by_user"), "{out}");
 }
 
+/// FR-86: a close card the asker takes back (`cancel`) goes away, and one whose target pane closes first ends as
+/// `target_gone` for the asker's `wait --reply` while the card leaves the list (it used to stay until clicked).
+#[test]
+fn fr86_close_card_cancel_and_target_gone() {
+    let d = start("fr86b");
+    let mut ui = Cli::ui(&d);
+    let g = env!("CARGO_BIN_EXE_gembala");
+    let go = d.dir.join("go86b");
+    let minta = format!(
+        "g='{g}'; sleep 2; \
+         i1=$($g close cat-1 | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p'); \
+         i2=$($g close cat-2 | sed -n 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/p'); echo SENT-86B; \
+         while [ ! -e '{}' ]; do sleep 0.1; done; \
+         $g cancel \"$i1\"; echo CANCEL-86B; $g wait --reply \"$i2\" --timeout 60; echo BALAS-86B; sleep 30",
+        go.display()
+    );
+    profiles(&d, &mut ui, &(sh_profile("cat", "stty raw -echo; cat -v") + &sh_profile("minta", &minta)), "BALAS-86B");
+    let k = ui.call("pane.create", json!({"profile": "minta", "workspace": "w"}))["result"]["pane"].as_u64().unwrap();
+    let one = ui.call("pane.create", json!({"profile": "cat", "workspace": "w"}))["result"]["pane"].as_u64().unwrap();
+    let two = ui.call("pane.create", json!({"profile": "cat", "workspace": "w"}))["result"]["pane"].as_u64().unwrap();
+    let mut ui2 = Cli::ui(&d);
+    ui2.attach_until(k, &["SENT-86B"]);
+    let targets = |ui: &mut Cli| -> Vec<String> {
+        let c = ui.call("msg.list", json!({}))["result"]["closes"].clone();
+        c.as_array().into_iter().flatten().map(|c| c["target"].as_str().unwrap_or("").to_string()).collect()
+    };
+    assert_eq!(targets(&mut ui), ["cat-1", "cat-2"]);
+    // the asker takes the first card back: it leaves the list and the pane stays
+    std::fs::write(&go, "").unwrap();
+    let out = ui2.attach_until(k, &["CANCEL-86B"]);
+    assert!(out.contains("\"cancelled\""), "{out}");
+    assert_eq!(targets(&mut ui), ["cat-2"]);
+    assert!(ui.call("pane.list", json!({}))["result"].as_array().unwrap().contains(&json!(one)), "cancelled card closed its pane");
+    // the user closes the second target by hand: its card goes and the asker hears target_gone
+    ui.call("pane.close", json!({"pane": two}));
+    let t0 = Instant::now();
+    while !targets(&mut ui).is_empty() {
+        assert!(t0.elapsed() < Duration::from_secs(5), "card of a closed pane still listed");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let out = ui2.attach_until(k, &["BALAS-86B"]);
+    assert!(out.contains("cat-2 was not closed: target_gone"), "{out}");
+}
+
 /// FR-101: a helper may answer its owner, but cannot request another helper.
 #[test]
 fn fr101_pembantu_tidak_bisa_buka_pembantu() {

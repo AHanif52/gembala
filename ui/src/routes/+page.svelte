@@ -3164,6 +3164,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (payload.event === "pane.status") onStatus(payload.params.pane, payload.params.status, payload.params.shell, payload.params.reason, payload.params.status_at, payload.params.last);
       // a tab whose xterm is detached has no Tile listening for pane.exit
       if (payload.event === "pane.exit" && !tiles[payload.params.pane]) onexit(payload.params.pane);
+      // the daemon drops a gone pane's open/close cards before this event: reload them, or the card stays on screen
+      if (payload.event === "pane.exit") refreshMsgs();
       if (payload.event === "pane.replace" && meta[payload.params.pane]) {
         // agent exits = empty status (the daemon clears it without a pane.status event; without this it stays "working")
         previews[payload.params.pane] = "";
