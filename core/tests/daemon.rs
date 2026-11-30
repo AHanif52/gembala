@@ -367,6 +367,9 @@ fn fr23_restore_and_commit_through_ui() {
     std::fs::create_dir_all(&repo).unwrap();
     let pit = |a: &[&str]| assert!(std::process::Command::new("git").args(a).current_dir(&repo).status().unwrap().success());
     pit(&["init", "-q"]);
+    // the daemon's own `git commit` needs an identity; a CI runner has no global one
+    pit(&["config", "user.name", "t"]);
+    pit(&["config", "user.email", "t@t"]);
     std::fs::write(repo.join("a.txt"), "satu\ndua\ntiga\n").unwrap();
     std::fs::write(repo.join("b.txt"), "isi b\n").unwrap();
     pit(&["add", "--", "a.txt", "b.txt"]);
@@ -390,7 +393,7 @@ fn fr23_restore_and_commit_through_ui() {
     // commit b.txt only, with the user's message; HEAD moves and carries just that path
     std::fs::write(repo.join("c.txt"), "baru\n").unwrap();
     let c = ui.call("git.file_commit", json!({"pane": pane, "paths": ["b.txt", "c.txt"], "message": "rapikan b"}))["result"].clone();
-    assert_eq!(c["commit"].as_str().unwrap().len(), 7, "{c}");
+    assert_eq!(c["commit"].as_str().unwrap_or_else(|| panic!("git.file_commit failed: {c}")).len(), 7, "{c}");
     let show = std::process::Command::new("git").arg("-C").arg(&repo).args(["show", "--name-only", "--format=%s", "HEAD"]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&show.stdout).split_whitespace().collect::<Vec<_>>(), ["rapikan", "b", "b.txt", "c.txt"]);
     // empty message is refused and nothing moves (the card reads the error from this reply object)
