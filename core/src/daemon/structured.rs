@@ -1661,14 +1661,16 @@ mod tests {
 
     #[test]
     fn agy_history_uses_only_gembala_ids_scoped_by_folder_and_persists_them() {
-        let path = std::env::temp_dir().join(format!("gbl-agy-sessions-{}", new_secret().unwrap()));
+        // write_atomic wants a 0700 folder of our own; Linux /tmp itself is shared, so the catalog gets a private subfolder
+        let dir = std::env::temp_dir().join(format!("gbl-agy-{}", new_secret().unwrap()));
+        let path = dir.join("agy-sessions.json");
         let cwd = std::fs::canonicalize(std::env::temp_dir()).unwrap();
         let mut catalog = SessionCatalog::load(path.clone());
         catalog.remember(&cwd, "agy-session-1");
         let catalog = SessionCatalog::load(path.clone());
         assert!(catalog.contains(&cwd, "agy-session-1"));
         assert!(!catalog.contains(Path::new("/elsewhere"), "agy-session-1"));
-        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
 
         let st = state();
         *st.agy_sessions.lock().unwrap() = catalog;

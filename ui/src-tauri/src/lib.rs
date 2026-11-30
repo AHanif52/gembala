@@ -186,7 +186,7 @@ fn md_file_action(app: tauri::AppHandle, action: String, path: String) -> Result
             if status.success() { Ok(()) } else { Err("open_failed".into()) }
             }
             #[cfg(not(target_os = "macos"))]
-            { app.opener().open_path(file, None::<&str>).map_err(|e| e.to_string()) }
+            { app.opener().open_path(file.to_string_lossy().into_owned(), None::<&str>).map_err(|e| e.to_string()) }
         }
         _ => Err("bad_action".into()),
     }
