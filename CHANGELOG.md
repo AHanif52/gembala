@@ -2,6 +2,16 @@
 
 `scripts/rilis.sh` puts the section of the version being released on its GitHub release page.
 
+## 0.1.12
+
+### English
+
+- Sidebar: in a tab you split by hand, a helper now hangs right under the agent that opened it, one step in, instead of landing below the "+N shell" line. Helpers nobody opened (the harness, or an agent that is gone) follow the pane rows, and "+N shell" is always the last row.
+
+### Indonesia
+
+- Sidebar: di tab yang lu belah manual, helper sekarang menggantung tepat di bawah agent yang membukanya, menjorok satu tingkat, bukan jatuh di bawah baris "+N shell". Helper tanpa pembuka (dibuka harness, atau agent-nya sudah tidak ada) menyusul sesudah baris pane, dan "+N shell" selalu baris terakhir.
+
 ## 0.1.11
 
 ### English
