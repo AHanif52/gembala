@@ -2,6 +2,40 @@
 
 `scripts/rilis.sh` puts the section of the version being released on its GitHub release page.
 
+## 0.1.11
+
+### English
+
+- FR-109: a Markdown side panel next to the pane. Read or edit `.md` files with the text and a live preview side by side; open it with ⌘-click on a path in the terminal, from the Changes list or the action palette. Saves are atomic and never overwrite a change made meanwhile without asking (side by side, use the agent's file, or overwrite).
+- Antigravity (`agy`, FR-108) and the Gemini CLI (FR-88) join the built-in agents. Command Code (FR-104) shipped in the 0.1.10 notes but its code lands here.
+- Typing a bare `cmd`, `agy` or `omp` opens that agent over your shell; when it exits, the same shell comes back with its scrollback. Structured panes for Command Code, Antigravity and Oh My Pi (FR-107, FR-110) are built in.
+- Helpers: the "Jejerin" grid shows the owner and up to 3 helpers side by side, draggable; helpers collapse to one line in the sidebar. A tab split by hand lists each of its agents as a row.
+- Messages between agents: request/note/result kinds, cancel or edit a queued message, queued messages and cards survive a restart as held cards, a stuck reply gets a "Send now" button (FR-89, FR-90, FR-95, FR-106).
+- A task panel beside the message box (FR-92); agents' report drafts are listed with Review/Discard (FR-100).
+- An agent that hits a limit holds its queue; choose to send at the reset or try now (FR-93). The Claude allowance now comes from the OAuth usage endpoint, with per-model weeks (FR-102).
+- Restore points get a per-profile switch and plain wording (FR-70).
+- Simple mode: plain wording across the Changes panel, Settings, Harness flow and New task (FR-99).
+- Harness: recipe builder with drag-to-reorder stages and a fallback chain, custom stage from a need, earlier runs listed from disk.
+- The UI reconnects with a small notice when the daemon connection drops, and no longer forces a full-page layout on every terminal render.
+- Security hardening: the UI socket pins the app's code signature, per-pane output markers use a nonce, `wait --pattern` reads the redacted screen, look-alike origin labels are flagged; CI runs cargo-deny and npm audit.
+- Telegram: `//cmd` types `/cmd` into the pane; links in a screen-fallback "done" card stay tappable.
+
+### Indonesia
+
+- FR-109: panel Markdown di samping pane. Baca atau ubah file `.md` dengan teks dan pratinjau langsung berdampingan; buka lewat ⌘-klik path di terminal, dari daftar Perubahan, atau palet aksi. Simpan atomik dan nggak pernah menimpa ubahan yang masuk di tengah jalan tanpa nanya (sandingkan, pakai file agent, atau timpa).
+- Antigravity (`agy`, FR-108) dan Gemini CLI (FR-88) jadi agent bawaan. Command Code (FR-104) udah ada di catatan 0.1.10 tapi kodenya baru masuk di sini.
+- Ngetik `cmd`, `agy` atau `omp` polos membuka agent itu di atas shell lu; pas keluar, shell yang sama balik lengkap dengan scrollback-nya. Pane terstruktur untuk Command Code, Antigravity dan Oh My Pi (FR-107, FR-110) ikut ada.
+- Helper: grid "Jejerin" nampilin pemilik dan maks 3 helper berdampingan, bisa digeser; di sidebar helper diringkas jadi satu baris. Tab yang dibelah manual menulis tiap agent-nya sebagai baris sendiri.
+- Pesan antar agent: jenis request/note/result, batalin atau ubah pesan antrean, pesan antre dan kartu selamat dari restart sebagai kartu tertahan, balasan yang nyangkut dapat tombol "Kirim sekarang" (FR-89, FR-90, FR-95, FR-106).
+- Panel tugas di samping kotak pesan (FR-92); draf laporan dari agent tampil dengan Tinjau/Buang (FR-100).
+- Agent yang kena limit menahan antreannya; lu pilih kirim pas reset atau coba sekarang (FR-93). Jatah Claude sekarang dari endpoint OAuth, lengkap dengan minggu per model (FR-102).
+- Titik pulih punya saklar per profil dan kata-kata yang lebih jelas (FR-70).
+- Mode Sederhana: bahasa polos di panel Perubahan, Pengaturan, alur Harness dan Tugas baru (FR-99).
+- Harness: pembuat resep dengan urutan tahap yang bisa diseret dan rantai cadangan, tahap kustom dari kebutuhan, run sebelumnya dibaca dari disk.
+- UI nyambung ulang dengan pemberitahuan kecil kalau koneksi daemon putus, dan nggak lagi memaksa layout seluruh halaman tiap terminal dirender.
+- Penguatan keamanan: soket UI mengunci tanda tangan kode app, penanda output per pane pakai nonce, `wait --pattern` membaca layar yang sudah disamarkan, label asal yang menyerupai ditandai; CI menjalankan cargo-deny dan npm audit.
+- Telegram: `//cmd` mengetik `/cmd` ke pane; tautan di kartu "selesai" versi layar tetap bisa diketuk.
+
 ## 0.1.10
 
 ### English
