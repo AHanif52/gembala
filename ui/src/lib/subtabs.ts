@@ -1,8 +1,9 @@
 export type NestedTab = { id: string; parent?: string; opener?: number; helpersOpen?: boolean; restOpen?: boolean; shellsOpen?: boolean; grid?: string[]; gridRows?: boolean; gridRatio?: { x: number; y: number } };
 /// `pane` = on a `pane` row the split pane it shows; on a helper row (tab/summary/rest) the pane that opened those helpers, so the row hangs under it.
 /// `children` = the helpers a `summary` row counts (one group: those of one opener, or the ones nobody claims).
+/// `spine` = a `pane` row that has helpers hanging under it: the sidebar draws one line down the pane and all its helper rows.
 /// `grouped` = the row sits under a "N helpers" summary, so it carries neither the arrow nor the "helper" tag the summary already gives.
-export type SidebarRow<T> = { kind: "tab" | "summary" | "rest" | "pane" | "fold"; tab: T; count?: number; child?: boolean; rest?: T[]; open?: boolean; pane?: number; children?: T[]; grouped?: boolean };
+export type SidebarRow<T> = { kind: "tab" | "summary" | "rest" | "pane" | "fold"; tab: T; count?: number; child?: boolean; rest?: T[]; open?: boolean; pane?: number; children?: T[]; grouped?: boolean; spine?: boolean };
 export type HelperDot = "blocked" | "working" | "done" | "idle";
 
 // FR-101 varian B (TECH 37): roots keep their tab order; a helper always sits below its owner. One helper = a thin row;
@@ -32,8 +33,9 @@ export function subtabRows<T extends NestedTab>(tabs: T[], quiet: (tab: T) => bo
     const sp = split?.(tab) ?? null;
     const listed = sp ? [...sp.rows, ...(tab.shellsOpen ? sp.folded : [])] : [];
     for (const pane of listed) {
-      rows.push({ kind: "pane", tab, pane });
-      emit(tab, children.filter((t) => t.opener === pane), pane);
+      const mine = children.filter((t) => t.opener === pane);
+      rows.push({ kind: "pane", tab, pane, spine: mine.length > 0 });
+      emit(tab, mine, pane);
     }
     emit(tab, children.filter((t) => t.opener === undefined || !listed.includes(t.opener)));
     if (sp?.folded.length) rows.push({ kind: "fold", tab, count: sp.folded.length });

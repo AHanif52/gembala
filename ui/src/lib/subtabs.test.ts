@@ -165,3 +165,9 @@ test("rows under a summary are marked grouped (no arrow, no tag); a single helpe
   const rows = subtabRows(tabs, none, none, undefined, none, sp([41]));
   assert.deepEqual(rows.map((r) => `${r.kind}:${!!r.grouped}`), ["tab:false", "pane:false", "summary:false", "tab:true", "tab:true"]);
 });
+
+test("only a pane that has helpers hanging under it is a spine", () => {
+  const tabs = [{ id: "o" }, { id: "h", parent: "o", opener: 41 }];
+  const rows = subtabRows(tabs, none, none, undefined, none, sp([41, 45]));
+  assert.deepEqual(rows.filter((r) => r.kind === "pane").map((r) => [r.pane, r.spine]), [[41, true], [45, false]]);
+});

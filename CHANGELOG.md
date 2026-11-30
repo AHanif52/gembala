@@ -6,11 +6,11 @@
 
 ### English
 
-- Sidebar: in a tab you split by hand, a helper now hangs right under the agent that opened it, one step in, instead of landing below the "+N shell" line, with a ↳ arrow, and every helper row carries a small "helper" tag. Two or more helpers of one agent get their own "N helpers" line under it. Helpers nobody opened (the harness, or an agent that is gone) follow the pane rows, and "+N shell" is always the last row.
+- Sidebar: in a tab you split by hand, a helper now hangs right under the agent that opened it instead of landing below the "+N shell" line. One blue line runs down the agent and all its helpers so they read as a group. A single helper gets a ↳ arrow and a small "helper" tag; two or more get their own "N helpers" line under the agent. Helpers nobody opened (the harness, or an agent that is gone) follow the pane rows, and "+N shell" is always the last row.
 
 ### Indonesia
 
-- Sidebar: di tab yang lu belah manual, helper sekarang menggantung tepat di bawah agent yang membukanya, menjorok satu tingkat, bukan jatuh di bawah baris "+N shell", pakai panah ↳, dan tiap baris helper punya tag kecil "pembantu". Dua helper atau lebih dari satu agent dapat baris "N pembantu" sendiri di bawahnya. Helper tanpa pembuka (dibuka harness, atau agent-nya sudah tidak ada) menyusul sesudah baris pane, dan "+N shell" selalu baris terakhir.
+- Sidebar: di tab yang lu belah manual, helper sekarang menggantung tepat di bawah agent yang membukanya, bukan jatuh di bawah baris "+N shell". Satu garis biru turun di agent dan semua helper-nya supaya terbaca satu kelompok. Satu helper dapat panah ↳ dan tag kecil "pembantu"; dua atau lebih dapat baris "N pembantu" sendiri di bawah agent. Helper tanpa pembuka (dibuka harness, atau agent-nya sudah tidak ada) menyusul sesudah baris pane, dan "+N shell" selalu baris terakhir.
 
 ## 0.1.11
 

@@ -3410,7 +3410,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
           {@const p = row.pane!}
           {@const ps = stat(p)}
           {@const pa = paneAgent(p)}
-          <button class="tab helper" class:blocked={ps === "blocked"} class:approve={ps === "approve"} class:on={at.ws === wi && at.tab === ti && t.focus === p} onclick={() => jumpTo(p)}>
+          <button class="tab helper" class:spine={row.spine} class:blocked={ps === "blocked"} class:approve={ps === "approve"} class:on={at.ws === wi && at.tab === ti && t.focus === p} onclick={() => jumpTo(p)}>
             <span class="tt"><span class="dot {ps || 'idle'}" aria-hidden="true"></span>{#if pa}<span class="aico {pa}" title={pa}>{GLYPH[pa]}</span>{/if}{meta[p]?.name}{pa ? ` · ${agentLabel(p)}` : meta[p]?.busy ? ` · ${meta[p].busy}` : ""}</span>
             <span class="sub"><span class="st {ps}">{!pa && meta[p]?.busy && ps !== "blocked" ? tt("helper.workingFor", { time: ago(now - (meta[p].since ?? now)) }) : helperStatus(p)}</span>{ps === "blocked" || ps === "approve" ? ` · ${tt("helper.open")}` : ""}{acctOf(p) ? ` · ${acctOf(p)}` : ""}</span>
             {#if meta[p]?.subagents}<span class="sub">└ {ttn("split.subagents", meta[p].subagents ?? 0)}</span>{/if}
@@ -4911,13 +4911,31 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     margin-left: 16px;
     border-left: 1px solid var(--line);
   }
-  /* FR-101 item 1: a helper hangs one step in under the split pane that opened it */
+  /* FR-101 item 1: a helper hangs under the split pane that opened it. The pane (.spine) and its helper rows (.nested) share one
+     blue line down the left edge and a faint tint; the helper content steps in instead of the box. */
   .tab.helper.nested {
-    margin-left: 32px;
+    margin-left: 16px;
+    padding-left: 22px;
   }
+  .helper-summary.nested {
+    margin-left: 16px;
+    padding-left: 26px;
+  }
+  .helper-rest.nested {
+    margin-left: 16px;
+    padding-left: 34px;
+  }
+  .tab.helper.spine,
+  .tab.helper.nested,
   .helper-summary.nested,
   .helper-rest.nested {
-    padding-left: 42px;
+    border-left: 2px solid color-mix(in srgb, var(--tx-blue, #3b82f6) 60%, transparent);
+    border-radius: 0 4px 4px 0;
+    background-image: linear-gradient(90deg, color-mix(in srgb, var(--tx-blue, #3b82f6) 9%, transparent), transparent 80%);
+  }
+  /* the .wsg column has a 2px gap: pull the next member up so the line has no break */
+  :is(.tab.helper.spine, .tab.helper.nested, .helper-summary.nested, .helper-rest.nested) + :is(.tab.helper.nested, .helper-summary.nested, .helper-rest.nested) {
+    margin-top: -2px;
   }
   /* the corner arrow says "belongs to the pane above": on the single helper row and on the "N helpers" summary */
   .tab.helper.arrow .tt::before,
@@ -4925,9 +4943,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     content: "↳";
     color: var(--muted);
     margin-right: 6px;
-  }
-  .helper-summary.nested {
-    padding-left: 34px;
   }
   .helper-summary.nested .chev {
     margin-left: 4px;
