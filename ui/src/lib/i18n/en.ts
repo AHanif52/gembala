@@ -247,6 +247,7 @@ export default {
   "grid.tabTip": "Shown side by side",
   "drag.intoGrid": "Add to grid",
   "helper.count": "{n} helpers",
+  "helper.tag": "helper",
   "split.subagents.one": "{n} subagent working",
   "split.subagents.other": "{n} subagents working",
   "split.shells": "+{n} shell",

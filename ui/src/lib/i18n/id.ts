@@ -244,6 +244,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "grid.tabTip": "Lagi dijejerin",
   "drag.intoGrid": "Masuk grid",
   "helper.count": "{n} pembantu",
+  "helper.tag": "pembantu",
   "split.subagents.other": "{n} subagent kerja",
   "split.shells": "+{n} shell",
   "appr.msg": "pesan dari {from}",

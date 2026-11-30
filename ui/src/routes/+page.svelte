@@ -3436,7 +3436,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
           {:else}
             {@const ag = panes(t.tree).map(agentOf).find(Boolean) ?? ""}
             {#if sp}<span class="tt">{title(t)}</span>{:else}
-            <span class="tt">{#if row.child || ag || stText(st)}<span class="dot {st || 'idle'}" aria-hidden="true"></span>{/if}{#if ag}<span class="aico {ag}" title={ag}>{GLYPH[ag]}</span>{/if}{#if hasGridOf(t)}<span class="gico" title={tt("grid.tabTip")}>▦</span>{/if}<span class="cname" title={row.child ? title(t) : undefined}>{ag && !simple && meta[t.focus]?.name && meta[t.focus].name !== title(t) ? `${meta[t.focus].name} · ` : ""}{title(t)}</span>{#if mdPanel && mdDirty && panes(t.tree).includes(mdPanel.pane)}<span class="md-dot">● md</span>{/if}{#if row.child}{#if st === "blocked" || st === "approve"}<span class="hopen">{tt("helper.openShort")}</span>{:else}<span class="cst st {st}">{helperStatus(t.focus)}</span>{/if}{/if}</span>{/if}
+            <span class="tt">{#if row.child || ag || stText(st)}<span class="dot {st || 'idle'}" aria-hidden="true"></span>{/if}{#if ag}<span class="aico {ag}" title={ag}>{GLYPH[ag]}</span>{/if}{#if hasGridOf(t)}<span class="gico" title={tt("grid.tabTip")}>▦</span>{/if}<span class="cname" title={row.child ? title(t) : undefined}>{ag && !simple && meta[t.focus]?.name && meta[t.focus].name !== title(t) ? `${meta[t.focus].name} · ` : ""}{title(t)}</span>{#if row.child}<span class="htag">{tt("helper.tag")}</span>{/if}{#if mdPanel && mdDirty && panes(t.tree).includes(mdPanel.pane)}<span class="md-dot">● md</span>{/if}{#if row.child}{#if st === "blocked" || st === "approve"}<span class="hopen">{tt("helper.openShort")}</span>{:else}<span class="cst st {st}">{helperStatus(t.focus)}</span>{/if}{/if}</span>{/if}
             <span class="n"><span class="k">{!row.child && n >= 0 && n < 9 ? combo(`tab.goto.${n + 1}`) : ""}</span><span class="x" role="button" tabindex="-1" aria-label={tt("side.closeTab", { name: title(t) })}
                 onclick={(e) => (e.stopPropagation(), closeTabs(wi, [t]))} onkeydown={(e) => e.key === "Enter" && closeTabs(wi, [t])}>×</span></span>
             {@const g = meta[t.focus]?.git}
@@ -4918,6 +4918,27 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .helper-summary.nested,
   .helper-rest.nested {
     padding-left: 42px;
+  }
+  /* the corner arrow says "belongs to the pane above": on the single helper row and on the "N helpers" summary */
+  .tab.helper.nested .tt::before,
+  .helper-summary.nested::before {
+    content: "↳";
+    color: var(--muted);
+    margin-right: 6px;
+  }
+  .helper-summary.nested {
+    padding-left: 34px;
+  }
+  /* "helper" tag: a helper row looks like a split pane row otherwise */
+  .htag {
+    flex: none;
+    margin-left: 6px;
+    padding: 0 4px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    color: var(--muted);
+    font-size: 10px;
+    letter-spacing: 0.03em;
   }
   .helper-summary, .helper-fold {
     border: 0;
