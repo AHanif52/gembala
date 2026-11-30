@@ -577,6 +577,7 @@ const OAUTH_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const OAUTH_FRESH: i64 = 10 * 60;
 /// A Claude turn used allowance: its account is read again this long after the `Stop` hook.
 const AFTER_STOP: Duration = Duration::from_secs(30);
+#[cfg(target_os = "macos")]
 const KEYCHAIN: Duration = Duration::from_secs(2);
 const HTTP: Duration = Duration::from_secs(8);
 /// No HTTPS client is in the build; curl ships with macOS and the usual Linux installs.
@@ -652,6 +653,7 @@ fn skip(l: &Login, now_ms: i64) -> Option<&'static str> {
 
 /// Claude Code's Keychain item for a config folder: the plain name for `~/.claude`, otherwise suffixed with the first
 /// 8 hex digits of the folder path's sha256.
+#[cfg(any(target_os = "macos", test))]
 fn keychain_name(dir: &Path) -> String {
     use sha2::{Digest, Sha256};
     if dir == account::main_dir() {
