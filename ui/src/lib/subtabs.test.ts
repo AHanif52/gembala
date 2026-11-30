@@ -157,3 +157,11 @@ test("an opened shell fold lists the folded panes as rows and still offers the f
   const tabs = [{ id: "o", shellsOpen: true }];
   assert.deepEqual(subtabRows(tabs, none, none, undefined, none, sp([41], [46])).map((r) => `${r.kind}:${r.pane ?? ""}`), ["tab:", "pane:41", "pane:46", "fold:"]);
 });
+
+test("rows under a summary are marked grouped (no arrow, no tag); a single helper and the summary are not", () => {
+  const one = subtabRows([{ id: "o" }, { id: "a", parent: "o", opener: 41 }], none, none, undefined, none, sp([41]));
+  assert.equal(one.at(-1).grouped, undefined);
+  const tabs = [{ id: "o", helpersOpen: true }, { id: "a", parent: "o", opener: 41 }, { id: "b", parent: "o", opener: 41 }];
+  const rows = subtabRows(tabs, none, none, undefined, none, sp([41]));
+  assert.deepEqual(rows.map((r) => `${r.kind}:${!!r.grouped}`), ["tab:false", "pane:false", "summary:false", "tab:true", "tab:true"]);
+});

@@ -3424,7 +3424,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         {@const st = row.child ? stat(t.focus) : tabStatus(t)}
         <!-- FR-101 item 1 (TECH 29): a tab split by hand lists its agents as rows below the title, like helpers -->
         {@const sp = row.child ? null : splitRows(panes(t.tree), (p) => !!paneAgent(p), (p) => !!meta[p]?.busy || meta[p]?.status === "blocked")}
-        <button class="tab {t.color ?? ''}" class:helper={!!row.child} class:nested={row.pane !== undefined} class:on={at.ws === wi && at.tab === ti && !showKey} class:blocked={st === "blocked"} class:approve={st === "approve"} data-wi={wi} data-ti={ti}
+        <button class="tab {t.color ?? ''}" class:helper={!!row.child} class:nested={row.pane !== undefined} class:arrow={row.pane !== undefined && !row.grouped} class:on={at.ws === wi && at.tab === ti && !showKey} class:blocked={st === "blocked"} class:approve={st === "approve"} data-wi={wi} data-ti={ti}
           class:lift={(dragging?.kind === "tab" && dragging.wi === wi && dragging.ti === ti) || (dragging?.kind === "ws" && dragging.wi === wi)}
           data-k={t.id} title={row.child ? tt("helper.shortcut", { next: combo("tab.helper.next"), prev: combo("tab.helper.prev") }) : undefined}
           onpointerdown={(e) => (row.child ? startHelperDrag(e, w, wi, t) : startDrag(e, "tab", wi, ti))} oncontextmenu={(e) => tabMenu(e, wi, t)}
@@ -3436,7 +3436,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
           {:else}
             {@const ag = panes(t.tree).map(agentOf).find(Boolean) ?? ""}
             {#if sp}<span class="tt">{title(t)}</span>{:else}
-            <span class="tt">{#if row.child || ag || stText(st)}<span class="dot {st || 'idle'}" aria-hidden="true"></span>{/if}{#if ag}<span class="aico {ag}" title={ag}>{GLYPH[ag]}</span>{/if}{#if hasGridOf(t)}<span class="gico" title={tt("grid.tabTip")}>▦</span>{/if}<span class="cname" title={row.child ? title(t) : undefined}>{ag && !simple && meta[t.focus]?.name && meta[t.focus].name !== title(t) ? `${meta[t.focus].name} · ` : ""}{title(t)}</span>{#if row.child}<span class="htag">{tt("helper.tag")}</span>{/if}{#if mdPanel && mdDirty && panes(t.tree).includes(mdPanel.pane)}<span class="md-dot">● md</span>{/if}{#if row.child}{#if st === "blocked" || st === "approve"}<span class="hopen">{tt("helper.openShort")}</span>{:else}<span class="cst st {st}">{helperStatus(t.focus)}</span>{/if}{/if}</span>{/if}
+            <span class="tt">{#if row.child || ag || stText(st)}<span class="dot {st || 'idle'}" aria-hidden="true"></span>{/if}{#if ag}<span class="aico {ag}" title={ag}>{GLYPH[ag]}</span>{/if}{#if hasGridOf(t)}<span class="gico" title={tt("grid.tabTip")}>▦</span>{/if}<span class="cname" title={row.child ? title(t) : undefined}>{ag && !simple && meta[t.focus]?.name && meta[t.focus].name !== title(t) ? `${meta[t.focus].name} · ` : ""}{title(t)}</span>{#if row.child && !row.grouped}<span class="htag">{tt("helper.tag")}</span>{/if}{#if mdPanel && mdDirty && panes(t.tree).includes(mdPanel.pane)}<span class="md-dot">● md</span>{/if}{#if row.child}{#if st === "blocked" || st === "approve"}<span class="hopen">{tt("helper.openShort")}</span>{:else}<span class="cst st {st}">{helperStatus(t.focus)}</span>{/if}{/if}</span>{/if}
             <span class="n"><span class="k">{!row.child && n >= 0 && n < 9 ? combo(`tab.goto.${n + 1}`) : ""}</span><span class="x" role="button" tabindex="-1" aria-label={tt("side.closeTab", { name: title(t) })}
                 onclick={(e) => (e.stopPropagation(), closeTabs(wi, [t]))} onkeydown={(e) => e.key === "Enter" && closeTabs(wi, [t])}>×</span></span>
             {@const g = meta[t.focus]?.git}
@@ -4920,7 +4920,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     padding-left: 42px;
   }
   /* the corner arrow says "belongs to the pane above": on the single helper row and on the "N helpers" summary */
-  .tab.helper.nested .tt::before,
+  .tab.helper.arrow .tt::before,
   .helper-summary.nested::before {
     content: "↳";
     color: var(--muted);
@@ -4928,6 +4928,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   .helper-summary.nested {
     padding-left: 34px;
+  }
+  .helper-summary.nested .chev {
+    margin-left: 4px;
   }
   /* "helper" tag: a helper row looks like a split pane row otherwise */
   .htag {
