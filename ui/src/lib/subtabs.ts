@@ -1,28 +1,41 @@
-export type NestedTab = { id: string; parent?: string; helpersOpen?: boolean; restOpen?: boolean; grid?: string[]; gridRows?: boolean; gridRatio?: { x: number; y: number } };
-export type SidebarRow<T> = { kind: "tab" | "summary" | "rest"; tab: T; count?: number; child?: boolean; rest?: T[]; open?: boolean };
+export type NestedTab = { id: string; parent?: string; opener?: number; helpersOpen?: boolean; restOpen?: boolean; shellsOpen?: boolean; grid?: string[]; gridRows?: boolean; gridRatio?: { x: number; y: number } };
+/// `pane` = on a `pane` row the split pane it shows; on a helper row (tab/summary/rest) the pane that opened those helpers, so the row hangs under it.
+/// `children` = the helpers a `summary` row counts (one group: those of one opener, or the ones nobody claims).
+export type SidebarRow<T> = { kind: "tab" | "summary" | "rest" | "pane" | "fold"; tab: T; count?: number; child?: boolean; rest?: T[]; open?: boolean; pane?: number; children?: T[] };
 export type HelperDot = "blocked" | "working" | "done" | "idle";
 
 // FR-101 varian B (TECH 37): roots keep their tab order; a helper always sits below its owner. One helper = a thin row;
 // two or more = one `summary` row that opens into thin rows, idle and seen-done helpers folding into one text `rest` row.
 // `helpersOpen` has three states: true/false = the user's choice, undefined = automatic (open while something needs a look).
-export function subtabRows<T extends NestedTab>(tabs: T[], quiet: (tab: T) => boolean, blocked: (tab: T) => boolean, selected?: string, unseen: (tab: T) => boolean = () => false): SidebarRow<T>[] {
+//
+// A tab split by hand (`split`: its agent/busy panes and the idle ones folded into "+N shell") lists a `pane` row per pane
+// and a helper hangs right under the pane that opened it (`opener`, the asking pane's id, saved with the tab); helpers nobody
+// claims (opened by a pane that is gone, or by the harness) follow the pane rows, and the "+N shell" `fold` row comes last.
+export function subtabRows<T extends NestedTab>(tabs: T[], quiet: (tab: T) => boolean, blocked: (tab: T) => boolean, selected?: string, unseen: (tab: T) => boolean = () => false, split?: (tab: T) => { rows: number[]; folded: number[] } | null): SidebarRow<T>[] {
   const rows: SidebarRow<T>[] = [];
+  const emit = (tab: T, children: T[], pane?: number) => {
+    if (!children.length) return;
+    if (children.length === 1) return void rows.push({ kind: "tab", tab: children[0], child: true, pane });
+    rows.push({ kind: "summary", tab, count: children.length, children, pane });
+    const auto = children.some((t) => blocked(t) || unseen(t) || t.id === selected);
+    if (!(tab.helpersOpen ?? auto)) return;
+    const folded = (t: T) => quiet(t) && t.id !== selected;
+    const show = (t: T) => !folded(t) || !!tab.restOpen; // `restOpen`: the user clicked the rest row, quiet helpers get their rows too
+    rows.push(...children.filter(show).map((t) => ({ kind: "tab" as const, tab: t, child: true, pane })));
+    const rest = children.filter(tab.restOpen ? quiet : folded); // open: the fold-back button stays even when only the selected one is quiet
+    if (rest.length) rows.push({ kind: "rest", tab, count: rest.length, rest, open: !!tab.restOpen, pane });
+  };
   for (const tab of tabs.filter((t) => !t.parent)) {
     rows.push({ kind: "tab", tab });
     const children = tabs.filter((t) => t.parent === tab.id);
-    if (!children.length) continue;
-    if (children.length === 1) {
-      rows.push({ kind: "tab", tab: children[0], child: true });
-      continue;
+    const sp = split?.(tab) ?? null;
+    const listed = sp ? [...sp.rows, ...(tab.shellsOpen ? sp.folded : [])] : [];
+    for (const pane of listed) {
+      rows.push({ kind: "pane", tab, pane });
+      emit(tab, children.filter((t) => t.opener === pane), pane);
     }
-    rows.push({ kind: "summary", tab, count: children.length });
-    const auto = children.some((t) => blocked(t) || unseen(t) || t.id === selected);
-    if (!(tab.helpersOpen ?? auto)) continue;
-    const folded = (t: T) => quiet(t) && t.id !== selected;
-    const show = (t: T) => !folded(t) || !!tab.restOpen; // `restOpen`: the user clicked the rest row, quiet helpers get their rows too
-    rows.push(...children.filter(show).map((t) => ({ kind: "tab" as const, tab: t, child: true })));
-    const rest = children.filter(tab.restOpen ? quiet : folded); // open: the fold-back button stays even when only the selected one is quiet
-    if (rest.length) rows.push({ kind: "rest", tab, count: rest.length, rest, open: !!tab.restOpen });
+    emit(tab, children.filter((t) => t.opener === undefined || !listed.includes(t.opener)));
+    if (sp?.folded.length) rows.push({ kind: "fold", tab, count: sp.folded.length });
   }
   return rows;
 }

@@ -130,3 +130,30 @@ test("split tab: agents get rows, idle shells fold, only-shells stays one row", 
   assert.equal(splitRows([6, 9], agent, busy), null);
   assert.equal(splitRows([1], agent, busy), null);
 });
+
+const sp = (rows, folded = []) => () => ({ rows, folded });
+
+test("split tab: a helper hangs under the pane that opened it, unclaimed ones follow, +N shell comes last", () => {
+  const tabs = [{ id: "o" }, { id: "h", parent: "o", opener: 41 }, { id: "x", parent: "o" }];
+  const key = (r) => `${r.kind}:${r.tab.id}:${r.pane ?? ""}`;
+  assert.deepEqual(subtabRows(tabs, none, none, undefined, none, sp([41, 45], [46])).map(key), ["tab:o:", "pane:o:41", "tab:h:41", "pane:o:45", "tab:x:", "fold:o:"]);
+});
+
+test("a helper whose opener is gone from the tab, or that has none, is not lost", () => {
+  const tabs = [{ id: "o" }, { id: "gone", parent: "o", opener: 99 }, { id: "none", parent: "o" }];
+  const rows = subtabRows(tabs, none, none, undefined, none, sp([41, 45]));
+  assert.deepEqual(rows.map((r) => `${r.kind}:${r.tab.id}`), ["tab:o", "pane:o", "pane:o", "summary:o"]);
+  assert.deepEqual(rows.at(-1).children.map((t) => t.id), ["gone", "none"]);
+});
+
+test("two helpers of one pane get their own summary under that pane", () => {
+  const tabs = [{ id: "o" }, { id: "a", parent: "o", opener: 41 }, { id: "b", parent: "o", opener: 41 }];
+  const rows = subtabRows(tabs, none, none, undefined, none, sp([41]));
+  assert.deepEqual(rows.map((r) => `${r.kind}:${r.pane ?? ""}`), ["tab:", "pane:41", "summary:41"]);
+  assert.equal(rows.at(-1).count, 2);
+});
+
+test("an opened shell fold lists the folded panes as rows and still offers the fold button", () => {
+  const tabs = [{ id: "o", shellsOpen: true }];
+  assert.deepEqual(subtabRows(tabs, none, none, undefined, none, sp([41], [46])).map((r) => `${r.kind}:${r.pane ?? ""}`), ["tab:", "pane:41", "pane:46", "fold:"]);
+});

@@ -47,7 +47,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { errText, i18n, loc, t as tt, tn as ttn, tOr } from "$lib/i18n/state.svelte";
   import type { Key } from "$lib/i18n";
 
-  type Tab = { id: string; title: string; tree: Node; focus: number; color?: string; parent?: string; helpersOpen?: boolean; restOpen?: boolean; shellsOpen?: boolean; grid?: string[]; gridRows?: boolean; gridRatio?: { x: number; y: number } };
+  type Tab = { id: string; title: string; tree: Node; focus: number; color?: string; parent?: string; opener?: number; helpersOpen?: boolean; restOpen?: boolean; shellsOpen?: boolean; grid?: string[]; gridRows?: boolean; gridRatio?: { x: number; y: number } };
   type Ws = { id: string; name: string; root: string; tabs: Tab[]; collapsed?: boolean; accounts?: Record<string, string>; color?: string | null; brief?: string }; // FR-61: default account per agent; FR-44: block color; FR-13: brief
   /// Per-pane data to restore (FR-45): profile and folder, no screen content (SEC-13).
   type Meta = {
@@ -315,7 +315,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   };
   const helperBlocked = (t: Tab) => meta[t.focus]?.status === "blocked";
   const helperUnseen = (t: Tab) => meta[t.focus]?.status === "done" && !helperQuiet(t);
-  const helperRows = (w: Ws) => subtabRows(w.tabs, helperQuiet, helperBlocked, tab?.id, helperUnseen);
+  // FR-101 item 1: a hand-split tab lists its agents and busy shells; a helper hangs under the pane that opened it
+  const splitOf = (t: Tab) => (t.parent ? null : splitRows(panes(t.tree), (p) => !!paneAgent(p), (p) => !!meta[p]?.busy || meta[p]?.status === "blocked"));
+  const helperRows = (w: Ws) => subtabRows(w.tabs, helperQuiet, helperBlocked, tab?.id, helperUnseen, splitOf);
   // FR-101 (4): only tabs on screen hold an xterm; every other tab is detached (the daemon keeps its panes and history),
   // so opening a tab re-attaches it from the daemon snapshot — scroll position and selection start fresh (TECH 24).
   // Phase 2: message drawer, manual send, message engine data from the daemon
@@ -453,7 +455,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       }
       const id = await createPane({ workspace: o.workspace, profile: o.profile, account: o.account || undefined, cwd, model: o.model, effort: o.effort });
       quietAt[id] = Date.now();
-      const child: Tab = { id: uid(), title: "", tree: { pane: id }, focus: id, parent: t.id };
+      const child: Tab = { id: uid(), title: "", tree: { pane: id }, focus: id, parent: t.id, opener: o.from_pane };
       w!.tabs.splice(w!.tabs.indexOf(t) + 1 + w!.tabs.filter((x) => x.parent === t.id).length, 0, child);
       const r = await call("open.approve", { id: o.id, pane: id }).catch((e) => ({ error: String(e) }));
       // refused (already answered, gone): the pane would sit there unowned, so it goes again
@@ -2606,6 +2608,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
             focus: panes(t.tree).includes(t.focus) ? t.focus : panes(t.tree)[0],
             color: COLORS.some((c) => c === t.color) ? t.color : undefined,
             parent: typeof t.parent === "string" ? t.parent : undefined,
+            opener: Number.isInteger(t.opener) ? t.opener : undefined,
             helpersOpen: typeof t.helpersOpen === "boolean" ? t.helpersOpen : undefined,
             grid: Array.isArray(t.grid) ? t.grid.filter((x: unknown) => typeof x === "string") : undefined,
             gridRows: t.gridRows === true ? true : undefined,
@@ -3368,15 +3371,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         <button class="add empty-ws" data-wi={wi} data-k="{w.id}:e" class:lift={liftWs}
           onclick={() => newTab(undefined, wi)}>+ Tab</button>
       {/if}
-      {#each w.collapsed ? [] : helperRows(w) as row (`${row.kind}:${row.tab.id}`)}
+      {#each w.collapsed ? [] : helperRows(w) as row (`${row.kind}:${row.tab.id}:${row.pane ?? ""}`)}
         {@const t = row.tab}
         {@const ti = w.tabs.indexOf(t)}
         {#if row.kind === "summary"}
-          {@const children = w.tabs.filter((x) => x.parent === t.id)}
+          {@const children = row.children ?? w.tabs.filter((x) => x.parent === t.id)}
           {@const waiting = children.filter(helperBlocked).length}
           {@const shown = helpersShown(t, children, helperBlocked, helperUnseen, tab?.id)}
           {@const dots = helperDots(children, helperDot)}
-          <button class="helper-summary" aria-expanded={shown} onclick={() => (t.helpersOpen = !shown)}>
+          <button class="helper-summary" class:nested={row.pane !== undefined} aria-expanded={shown} onclick={() => (t.helpersOpen = !shown)}>
             <span class="chev">{shown ? "▾" : "▸"}</span>
             {#if simple}
               {waiting ? tt("helper.countSimple", { n: children.length, m: waiting }) : tt("helper.count", { n: children.length })}
@@ -3401,14 +3404,27 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
           {@const rest = row.rest ?? []}
           {@const nDone = rest.filter((x) => meta[x.focus]?.status === "done").length}
           {@const nIdle = rest.length - nDone}
-          <button class="helper-rest" aria-expanded={!!row.open} title={rest.map((x) => meta[x.focus]?.name || title(x)).join(", ")} onclick={() => (t.restOpen = !row.open)}>{row.open ? tt("helper.restHide") : nIdle && nDone ? tt("helper.rest", { idle: nIdle, done: nDone }) : nDone ? tt("helper.restDone", { n: nDone }) : tt("helper.restIdle", { n: nIdle })}</button>
+          <button class="helper-rest" class:nested={row.pane !== undefined} aria-expanded={!!row.open} title={rest.map((x) => meta[x.focus]?.name || title(x)).join(", ")} onclick={() => (t.restOpen = !row.open)}>{row.open ? tt("helper.restHide") : nIdle && nDone ? tt("helper.rest", { idle: nIdle, done: nDone }) : nDone ? tt("helper.restDone", { n: nDone }) : tt("helper.restIdle", { n: nIdle })}</button>
+        {:else if row.kind === "pane"}
+          <!-- FR-101 item 1 (TECH 29): a tab split by hand lists its agents as rows under the title; its helpers hang under the pane that opened them -->
+          {@const p = row.pane!}
+          {@const ps = stat(p)}
+          {@const pa = paneAgent(p)}
+          <button class="tab helper" class:blocked={ps === "blocked"} class:approve={ps === "approve"} class:on={at.ws === wi && at.tab === ti && t.focus === p} onclick={() => jumpTo(p)}>
+            <span class="tt"><span class="dot {ps || 'idle'}" aria-hidden="true"></span>{#if pa}<span class="aico {pa}" title={pa}>{GLYPH[pa]}</span>{/if}{meta[p]?.name}{pa ? ` · ${agentLabel(p)}` : meta[p]?.busy ? ` · ${meta[p].busy}` : ""}</span>
+            <span class="sub"><span class="st {ps}">{!pa && meta[p]?.busy && ps !== "blocked" ? tt("helper.workingFor", { time: ago(now - (meta[p].since ?? now)) }) : helperStatus(p)}</span>{ps === "blocked" || ps === "approve" ? ` · ${tt("helper.open")}` : ""}{acctOf(p) ? ` · ${acctOf(p)}` : ""}</span>
+            {#if meta[p]?.subagents}<span class="sub">└ {ttn("split.subagents", meta[p].subagents ?? 0)}</span>{/if}
+            {#if ui.sidebar_preview && previews[p] && ps !== "blocked"}<span class="sub">{previews[p]}</span>{/if}
+          </button>
+        {:else if row.kind === "fold"}
+          <button class="helper-fold" aria-expanded={!!t.shellsOpen} onclick={() => (t.shellsOpen = !t.shellsOpen)}>{t.shellsOpen ? "▾" : "▸"} {tt("split.shells", { n: row.count ?? 0 })}</button>
         {:else}
         {@const n = order.findIndex((o) => o.t === t)}
         {@const agents = panes(t.tree).map((p) => meta[p]?.busy).filter(Boolean)}
         {@const st = row.child ? stat(t.focus) : tabStatus(t)}
         <!-- FR-101 item 1 (TECH 29): a tab split by hand lists its agents as rows below the title, like helpers -->
         {@const sp = row.child ? null : splitRows(panes(t.tree), (p) => !!paneAgent(p), (p) => !!meta[p]?.busy || meta[p]?.status === "blocked")}
-        <button class="tab {t.color ?? ''}" class:helper={!!row.child} class:on={at.ws === wi && at.tab === ti && !showKey} class:blocked={st === "blocked"} class:approve={st === "approve"} data-wi={wi} data-ti={ti}
+        <button class="tab {t.color ?? ''}" class:helper={!!row.child} class:nested={row.pane !== undefined} class:on={at.ws === wi && at.tab === ti && !showKey} class:blocked={st === "blocked"} class:approve={st === "approve"} data-wi={wi} data-ti={ti}
           class:lift={(dragging?.kind === "tab" && dragging.wi === wi && dragging.ti === ti) || (dragging?.kind === "ws" && dragging.wi === wi)}
           data-k={t.id} title={row.child ? tt("helper.shortcut", { next: combo("tab.helper.next"), prev: combo("tab.helper.prev") }) : undefined}
           onpointerdown={(e) => (row.child ? startHelperDrag(e, w, wi, t) : startDrag(e, "tab", wi, ti))} oncontextmenu={(e) => tabMenu(e, wi, t)}
@@ -3434,19 +3450,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
             {#if ui.sidebar_preview && !sp && !row.child && previews[t.focus] && st !== "blocked"}<span class="sub">{previews[t.focus]}</span>{/if}
           {/if}
         </button>
-        {#if sp}
-          {#each [...sp.rows, ...(t.shellsOpen ? sp.folded : [])] as p (p)}
-            {@const ps = stat(p)}
-            {@const pa = paneAgent(p)}
-            <button class="tab helper" class:blocked={ps === "blocked"} class:approve={ps === "approve"} class:on={at.ws === wi && at.tab === ti && t.focus === p} onclick={() => jumpTo(p)}>
-              <span class="tt"><span class="dot {ps || 'idle'}" aria-hidden="true"></span>{#if pa}<span class="aico {pa}" title={pa}>{GLYPH[pa]}</span>{/if}{meta[p]?.name}{pa ? ` · ${agentLabel(p)}` : meta[p]?.busy ? ` · ${meta[p].busy}` : ""}</span>
-              <span class="sub"><span class="st {ps}">{!pa && meta[p]?.busy && ps !== "blocked" ? tt("helper.workingFor", { time: ago(now - (meta[p].since ?? now)) }) : helperStatus(p)}</span>{ps === "blocked" || ps === "approve" ? ` · ${tt("helper.open")}` : ""}{acctOf(p) ? ` · ${acctOf(p)}` : ""}</span>
-              {#if meta[p]?.subagents}<span class="sub">└ {ttn("split.subagents", meta[p].subagents ?? 0)}</span>{/if}
-              {#if ui.sidebar_preview && previews[p] && ps !== "blocked"}<span class="sub">{previews[p]}</span>{/if}
-            </button>
-          {/each}
-          {#if sp.folded.length}<button class="helper-fold" aria-expanded={!!t.shellsOpen} onclick={() => (t.shellsOpen = !t.shellsOpen)}>{t.shellsOpen ? "▾" : "▸"} {tt("split.shells", { n: sp.folded.length })}</button>{/if}
-        {/if}
         {/if}
       {/each}
       {#if !w.collapsed}
@@ -4907,6 +4910,14 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .tab.helper {
     margin-left: 16px;
     border-left: 1px solid var(--line);
+  }
+  /* FR-101 item 1: a helper hangs one step in under the split pane that opened it */
+  .tab.helper.nested {
+    margin-left: 32px;
+  }
+  .helper-summary.nested,
+  .helper-rest.nested {
+    padding-left: 42px;
   }
   .helper-summary, .helper-fold {
     border: 0;
