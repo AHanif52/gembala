@@ -1,6 +1,6 @@
 [package]
 name = "gembala"
-version = "0.1.12"
+version = "0.1.13"
 description = "Daemon PTY + CLI Gembala (satu binary)"
 license = "MIT"
 edition = "2024"

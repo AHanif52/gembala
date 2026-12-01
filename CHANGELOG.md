@@ -2,6 +2,18 @@
 
 `scripts/rilis.sh` puts the section of the version being released on its GitHub release page.
 
+## 0.1.13
+
+### English
+
+- Sidebar: ⌘D on a plain terminal now lists one row per pane (name, status, and the command if one is running) instead of a single row with dots. A helper hangs under the pane that opened it here too. A tab with an agent keeps folding its idle shells into "+N shell".
+- A "wants to close <pane>" card no longer stays on screen after you close that pane yourself. The agent that asked now hears `target_gone` instead of waiting forever, and it can take the request back with `gembala cancel <id>` (it used to answer "already sent"). Cards for an "open a pane" request from a pane that closed go away the same way.
+
+### Indonesia
+
+- Sidebar: ⌘D di terminal biasa sekarang satu baris per pane (nama, status, dan perintah yang lagi jalan), bukan satu baris dengan titik. Helper juga menggantung di bawah pane yang membukanya di sini. Tab yang ada agent-nya tetap melipat shell idle jadi "+N shell".
+- Kartu "mau nutup <pane>" nggak lagi nyangkut di layar setelah lu nutup pane itu sendiri. Agent yang minta sekarang dapat `target_gone`, bukan nunggu selamanya, dan bisa menarik permintaannya dengan `gembala cancel <id>` (dulu dijawab "sudah terkirim"). Kartu "buka pane" dari pane yang sudah ditutup juga hilang dengan cara yang sama.
+
 ## 0.1.12
 
 ### English
