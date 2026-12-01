@@ -3032,7 +3032,13 @@ fn harness_saver_writes_the_reduced_test_log() {
     let full = std::fs::read_to_string(cfg.join("harness").join(&run).join("artefak/test.log")).unwrap();
     assert!(full.matches("baris-").count() >= 300, "log utuh hilang");
     // FR-26/H6: the Laporan input is written from the trace, without an agent
-    let trail = std::fs::read_to_string(cfg.join("harness").join(&run).join("artefak/jejak.md")).unwrap();
+    // the reduced log is written before the exit is fed to the run, so the trail still lacks `shell_fail` for a moment
+    let trail_path = cfg.join("harness").join(&run).join("artefak/jejak.md");
+    let t1 = Instant::now();
+    while !std::fs::read_to_string(&trail_path).is_ok_and(|t| t.contains("| shell_fail |")) && t1.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let trail = std::fs::read_to_string(&trail_path).unwrap();
     assert!(trail.starts_with("# Jejak jalan \"t\"") && trail.contains("- plan [plan] agent: omp"), "{trail}");
     assert!(trail.contains("## Kejadian") && trail.contains("| shell_fail |"), "{trail}");
     ui.call("harness.stop", json!({"run": run}));
