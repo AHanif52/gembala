@@ -2,6 +2,7 @@
 import type en from "./en.ts";
 
 const id: Partial<Record<keyof typeof en, string>> = {
+  "finder.skipped": "Cuma file .md dan .markdown yang bisa dibuka di sini, sisanya dilewati",
   "md.title": "File Markdown",
   "md.unsaved": "belum disimpan",
   "md.changed": "diubah {time}",

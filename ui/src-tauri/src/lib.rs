@@ -795,6 +795,53 @@ fn apply_keys(app: &tauri::AppHandle, values: &Value) {
     });
 }
 
+/// FR-111: files from Finder ("Open With", dropped on the Dock icon) wait here until the UI has restored its layout and takes them
+/// (an app that wasn't running is launched first, so the event comes before any UI exists).
+#[derive(Default)]
+struct Opened {
+    paths: Vec<String>,
+    skipped: usize,
+}
+struct OpenedQ(Mutex<Opened>);
+
+/// Only a regular file ending in .md/.markdown; the daemon (FR-109) still decides what may be read.
+fn md_file(p: &std::path::Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown")) && p.is_file()
+}
+
+/// (accepted paths in order, how many were refused)
+fn sort_opened(paths: impl IntoIterator<Item = std::path::PathBuf>) -> (Vec<String>, usize) {
+    let (mut ok, mut skipped) = (vec![], 0);
+    for p in paths {
+        if md_file(&p) { ok.push(p.to_string_lossy().into_owned()) } else { skipped += 1 }
+    }
+    (ok, skipped)
+}
+
+/// The UI took what Finder sent while it was getting ready (or since the last `finder-open` event).
+#[tauri::command]
+fn take_opened(q: tauri::State<OpenedQ>) -> Value {
+    let o = std::mem::take(&mut *q.0.lock().unwrap());
+    json!({"paths": o.paths, "skipped": o.skipped})
+}
+
+#[cfg(target_os = "macos")]
+fn on_opened(app: &tauri::AppHandle, urls: &[tauri::Url]) {
+    let (paths, skipped) = sort_opened(urls.iter().filter_map(|u| u.to_file_path().ok()));
+    let q = app.state::<OpenedQ>();
+    {
+        let mut q = q.0.lock().unwrap();
+        q.paths.extend(paths);
+        q.skipped += skipped;
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+    let _ = app.emit("finder-open", ());
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     sweep_paste();
@@ -806,6 +853,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(Daemon(Mutex::new(None)))
+        .manage(OpenedQ(Mutex::new(Opened::default())))
         // FR-40: clicking a banner = window shows + moves to its pane (notification id = pane id, see `notify_pane`).
         // ponytail: the plugin waits for clicks on one thread per banner until the banner leaves Notification Center
         .setup(|app| {
@@ -836,13 +884,18 @@ pub fn run() {
                 w.app_handle().exit(0);
             }
         })
-        .invoke_handler(tauri::generate_handler![daemon_call, quit, open_url, md_file_action, reveal_dir, shortcuts, badge, attention, forget_secret, save_paste, forget_paste, notify_pane, withdraw, pick_files, pick_folder, resolve_paths, copy_text, paste_text, shot_window, list_dir, list_commands, shell_history, git_branches, npm_scripts, proc_list, system_lang])
+        .invoke_handler(tauri::generate_handler![daemon_call, quit, open_url, md_file_action, reveal_dir, shortcuts, badge, attention, forget_secret, save_paste, forget_paste, notify_pane, withdraw, pick_files, pick_folder, resolve_paths, copy_text, paste_text, shot_window, list_dir, list_commands, shell_history, git_branches, npm_scripts, proc_list, system_lang, take_opened])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|app, ev| {
             // Cmd+Q (AppKit terminate) only gives Exit, no ExitRequested
             if let tauri::RunEvent::Exit = ev {
                 on_exit(app);
+            }
+            // FR-111: Finder "Open With" / Dock drop
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = &ev {
+                on_opened(app, urls);
             }
         });
 }
@@ -1026,6 +1079,20 @@ mod tests {
         assert!(super::ALLOWED.contains(&"models.list"));
         assert!(super::ALLOWED.contains(&"md.read"));
         assert!(super::ALLOWED.contains(&"md.write"));
+    }
+
+    /// FR-111: only regular .md/.markdown files from Finder; the rest is counted, not opened
+    #[test]
+    fn finder_hanya_md_biasa() {
+        let d = std::env::temp_dir().join(format!("gembala-finder-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("folder.md")).unwrap();
+        for f in ["a.md", "b.MARKDOWN", "c.txt", "md"] {
+            std::fs::write(d.join(f), "x").unwrap();
+        }
+        let (ok, skipped) = super::sort_opened(["a.md", "c.txt", "b.MARKDOWN", "folder.md", "hilang.md", "md"].map(|f| d.join(f)));
+        assert_eq!(ok, [d.join("a.md"), d.join("b.MARKDOWN")].map(|p| p.to_string_lossy().into_owned()));
+        assert_eq!(skipped, 4);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

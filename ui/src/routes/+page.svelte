@@ -12,6 +12,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import Changes from "$lib/Changes.svelte";
   import MdPanel from "$lib/MdPanel.svelte";
   import { canSwitch } from "$lib/md";
+  import { placeMd } from "$lib/finder";
   import OutputView from "$lib/OutputView.svelte";
   import Messages from "$lib/Messages.svelte";
   import Tasks from "$lib/Tasks.svelte";
@@ -1261,6 +1262,41 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     panelW = Math.min(innerWidth * 0.7, Math.max(panelW, 620));
     changes = null; drawer = false; mdRaw = false;
     mdPanel = { pane, path };
+  }
+
+  /// FR-111: .md files from Finder (Open With, Dock drop) wait in Rust until the layout is restored. The panel is
+  /// FR-109's: inside a workspace folder it opens next to a live pane there (the active workspace first); outside all of
+  /// them, a new tab in the active workspace has its shell in the file's folder, so the daemon's read limit stays as is.
+  let finderBusy = false;
+  async function openFinder() {
+    if (!restored || finderBusy || !wss.length) return;
+    finderBusy = true;
+    try {
+      for (;;) {
+        const r = await invoke<{ paths: string[]; skipped: number }>("take_opened").catch(() => ({ paths: [], skipped: 0 }));
+        if (!r.paths.length && !r.skipped) break;
+        if (r.skipped) say(tt("finder.skipped"));
+        for (const path of r.paths) await openFromFinder(path).catch(() => {});
+      }
+    } finally {
+      finderBusy = false;
+    }
+  }
+
+  async function openFromFinder(path: string) {
+    if (mdPanel?.path === path) return jumpTo(mdPanel.pane); // already in the panel: just show it
+    const place = placeMd(path, wss.map((w) => w.root), at.ws);
+    let pane: number | undefined;
+    if (place.kind === "workspace") {
+      const w = wss[place.ws];
+      const t = (place.ws === at.ws ? [tab, ...w.tabs] : w.tabs).find((x) => x && panes(x.tree).some((p) => !dead[p]));
+      if (t) {
+        pane = dead[t.focus] ? panes(t.tree).find((p) => !dead[p]) : t.focus;
+        at = { ws: place.ws, tab: w.tabs.indexOf(t) };
+        zoomed = false;
+      } else pane = await newTab(undefined, place.ws);
+    } else pane = await newTab(undefined, at.ws, undefined, { cwd: place.dir });
+    if (pane !== undefined) openMd(pane, path);
   }
 
   async function resolveMdSwitch(choice: "save" | "discard" | "cancel", save: () => Promise<boolean>, discard: () => void) {
@@ -3156,6 +3192,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       notes.forEach((n) => n.pane === p && (n.seen = true));
       if (meta[p] && !dead[p]) jumpTo(p);
     });
+    const unlistenFinder = listen("finder-open", () => openFinder());
     const unlistenCfg = listen<any>("daemon", ({ payload }) => {
       if (payload.event === "config.changed") {
         cfg = payload.params;
@@ -3247,6 +3284,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         for (const w of wss) call("harness.state", { workspace: w.id }).then((r) => r?.run && onRun(r)).catch(() => {});
         observingSince = Date.now(); // FR-87: everything the daemon reports from here on can be an event
         poll();
+        openFinder(); // FR-111: a file that launched the app
         // FR-21: new app + old daemon = ask first; restarting the daemon stops every pane
         const [d, app] = await Promise.all([call("daemon.info"), getVersion()]);
         if (d.daemon !== app) upgrade = { daemon: d.daemon, app, panes: (await call("pane.list")).length };
@@ -3263,6 +3301,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       unlistenFull.then((f) => f());
       unlisten.then((f) => f());
       unlistenClick.then((f) => f());
+      unlistenFinder.then((f) => f());
       unlistenCfg.then((f) => f());
       unlistenDrop.then((f) => f());
     };

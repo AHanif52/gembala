@@ -1,5 +1,6 @@
 // English UI text: the source of keys. Casual, contractions, no "please", buttons are plain verbs (BRD 11).
 export default {
+  "finder.skipped": "Only .md and .markdown files open here, the rest got skipped",
   "md.title": "Markdown file",
   "md.unsaved": "unsaved",
   "md.changed": "changed {time}",

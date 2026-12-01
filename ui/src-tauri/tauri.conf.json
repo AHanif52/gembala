@@ -30,6 +30,15 @@
     "active": true,
     "targets": ["app", "dmg"],
     "externalBin": ["binaries/gembala"],
+    "fileAssociations": [
+      {
+        "ext": ["md", "markdown"],
+        "name": "Markdown document",
+        "mimeType": "text/markdown",
+        "role": "Viewer",
+        "rank": "Alternate"
+      }
+    ],
     "macOS": {
       "signingIdentity": "Gembala Dev",
       "files": {
