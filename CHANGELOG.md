@@ -2,6 +2,18 @@
 
 `scripts/rilis.sh` puts the section of the version being released on its GitHub release page.
 
+## 0.1.15
+
+### English
+
+- Markdown panel: saving a long file works again. Files over about 64 KB failed to save (the panel showed "This file couldn't be opened") and your edits stayed unsaved. The limit is now 16 MiB for what the app sends, so any file the panel can open (up to 2 MiB) saves.
+- Markdown files open from Finder: `.md` and `.markdown` files can now be opened with Gembala (right-click > Open With, or drop them on the Dock icon) and show up in the Markdown panel. Other files in the same drop are skipped with a short note.
+
+### Indonesia
+
+- Panel Markdown: nyimpen file panjang jalan lagi. File di atas sekitar 64 KB gagal tersimpan (panel menampilkan "This file couldn't be opened") dan perubahan lu nyangkut belum tersimpan. Batasnya sekarang 16 MiB untuk yang dikirim app, jadi file apa pun yang bisa dibuka panel (sampai 2 MiB) bisa disimpan.
+- File Markdown dibuka dari Finder: file `.md` dan `.markdown` sekarang bisa dibuka lewat Gembala (klik kanan > Buka dengan, atau seret ke ikon Dock) dan tampil di panel Markdown. File lain di seretan yang sama dilewati dengan catatan singkat.
+
 ## 0.1.14
 
 ### English
