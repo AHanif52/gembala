@@ -4960,6 +4960,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     font-size: 10px;
     letter-spacing: 0.03em;
   }
+  /* the name gives way first on a thin row (full name in the tooltip): on a narrow sidebar the tag and the status left it
+     no room at all, so the tag goes before the name does */
+  .tab.helper {
+    container-type: inline-size;
+  }
+  @container (max-width: 280px) {
+    .htag {
+      display: none;
+    }
+  }
   .helper-summary, .helper-fold {
     border: 0;
     background: transparent;
