@@ -127,7 +127,7 @@ test("split tab: agents get rows, idle shells fold, only-shells stays one row", 
   const busy = (p) => p === 9;
   assert.deepEqual(splitRows([1, 6], agent, busy), { rows: [1], folded: [6] });
   assert.deepEqual(splitRows([1, 9, 6, 7], agent, busy), { rows: [1, 9, 7], folded: [6] });
-  assert.equal(splitRows([6, 9], agent, busy), null);
+  assert.deepEqual(splitRows([6, 9], agent, busy), { rows: [6, 9], folded: [] }); // only shells: one row per pane, nothing to fold into
   assert.equal(splitRows([1], agent, busy), null);
 });
 

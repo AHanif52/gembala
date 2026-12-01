@@ -120,10 +120,11 @@ export function gridMove(grid: string[], from: number, to: number, swap: boolean
 }
 
 /// FR-101 item 1 (TECH 29, Orca pattern): a tab split by hand lists its agents as rows under the title. Shells running
-/// something (a command, a password prompt) keep a row too; idle shells fold into "+N shell". `null` = the tab stays one
-/// row as before (a single pane, or only shells).
+/// something (a command, a password prompt) keep a row too; idle shells fold into "+N shell". A split of shells only (⌘D on a
+/// plain terminal) has nothing to fold into, so every pane gets its row. `null` = a single pane, which stays one row.
 export function splitRows(panes: number[], agent: (p: number) => boolean, busy: (p: number) => boolean): { rows: number[]; folded: number[] } | null {
-  if (panes.length < 2 || !panes.some(agent)) return null;
+  if (panes.length < 2) return null;
+  if (!panes.some(agent)) return { rows: panes, folded: [] };
   const rows = panes.filter((p) => agent(p) || busy(p));
   return { rows, folded: panes.filter((p) => !rows.includes(p)) };
 }
