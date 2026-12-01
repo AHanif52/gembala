@@ -1,4 +1,4 @@
-// FR-111: where a Markdown file from Finder goes. Pure, no DOM.
+// FR-112: where a Markdown file from Finder goes. Pure, no DOM.
 
 const MD = /\.(?:md|markdown)$/i;
 export const isMd = (path: string) => MD.test(path);

@@ -1264,7 +1264,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     mdPanel = { pane, path };
   }
 
-  /// FR-111: .md files from Finder (Open With, Dock drop) wait in Rust until the layout is restored. The panel is
+  /// FR-112: .md files from Finder (Open With, Dock drop) wait in Rust until the layout is restored. The panel is
   /// FR-109's: inside a workspace folder it opens next to a live pane there (the active workspace first); outside all of
   /// them, a new tab in the active workspace has its shell in the file's folder, so the daemon's read limit stays as is.
   let finderBusy = false;
@@ -3284,7 +3284,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         for (const w of wss) call("harness.state", { workspace: w.id }).then((r) => r?.run && onRun(r)).catch(() => {});
         observingSince = Date.now(); // FR-87: everything the daemon reports from here on can be an event
         poll();
-        openFinder(); // FR-111: a file that launched the app
+        openFinder(); // FR-112: a file that launched the app
         // FR-21: new app + old daemon = ask first; restarting the daemon stops every pane
         const [d, app] = await Promise.all([call("daemon.info"), getVersion()]);
         if (d.daemon !== app) upgrade = { daemon: d.daemon, app, panes: (await call("pane.list")).length };

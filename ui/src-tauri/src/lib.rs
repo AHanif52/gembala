@@ -795,7 +795,7 @@ fn apply_keys(app: &tauri::AppHandle, values: &Value) {
     });
 }
 
-/// FR-111: files from Finder ("Open With", dropped on the Dock icon) wait here until the UI has restored its layout and takes them
+/// FR-112: files from Finder ("Open With", dropped on the Dock icon) wait here until the UI has restored its layout and takes them
 /// (an app that wasn't running is launched first, so the event comes before any UI exists).
 #[derive(Default)]
 struct Opened {
@@ -892,7 +892,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = ev {
                 on_exit(app);
             }
-            // FR-111: Finder "Open With" / Dock drop
+            // FR-112: Finder "Open With" / Dock drop
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Opened { urls } = &ev {
                 on_opened(app, urls);
@@ -1081,7 +1081,7 @@ mod tests {
         assert!(super::ALLOWED.contains(&"md.write"));
     }
 
-    /// FR-111: only regular .md/.markdown files from Finder; the rest is counted, not opened
+    /// FR-112: only regular .md/.markdown files from Finder; the rest is counted, not opened
     #[test]
     fn finder_hanya_md_biasa() {
         let d = std::env::temp_dir().join(format!("gembala-finder-{}", std::process::id()));
