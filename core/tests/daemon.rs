@@ -3647,7 +3647,7 @@ fn tech43_enter_lost_is_retried_once_then_reported() {
     let d = start("enter43");
     let mut ui = Cli::ui(&d);
     let g = env!("CARGO_BIN_EXE_gembala");
-    let script = |name: &str| format!("stty raw -echo; '{g}' token > '{}/{name}.token'; cat -v", d.dir.display());
+    let script = |name: &str| format!("stty raw -echo; '{g}' token > '{0}/{name}.token'; echo > '{0}/{name}.ready'; cat -v", d.dir.display());
     profiles(&d, &mut ui, &(sh_profile("src", &script("src")) + &sh_profile("lost", &script("lost")) + &sh_profile("took", &script("took")) + &sh_profile("typed", &script("typed"))), "typed");
     let pane = |ui: &mut Cli, p: &str| ui.call("pane.create", json!({"profile":p, "workspace":"w"}))["result"]["pane"].as_u64().unwrap();
     let (_src, lost, took) = (pane(&mut ui, "src"), pane(&mut ui, "lost"), pane(&mut ui, "took"));
@@ -3664,6 +3664,8 @@ fn tech43_enter_lost_is_retried_once_then_reported() {
         assert_eq!(c.call("hello", json!({"proto":1,"client":"cli","token":token.trim()}))["result"]["proto"], 1);
         c
     };
+    // the token is written before `cat -v` starts; wait for the script's last step so nothing is sent to a shell that is still starting
+    for n in ["src", "lost", "took", "typed"] { wait_until("pane script at cat", || d.dir.join(format!("{n}.ready")).exists()); }
     let (mut src, mut cl, mut ct, mut cy) = (client("src"), client("lost"), client("took"), client("typed"));
     for c in [&mut src, &mut cl, &mut ct, &mut cy] {
         assert!(c.call("hook", json!({"agent":"omp","status":"idle"})).get("result").is_some());
