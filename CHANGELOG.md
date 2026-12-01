@@ -2,6 +2,16 @@
 
 `scripts/rilis.sh` puts the section of the version being released on its GitHub release page.
 
+## 0.1.14
+
+### English
+
+- Sidebar: the small "helper" tag on a helper row now hides when the sidebar is narrow, so it never squeezes the helper's name down to nothing.
+
+### Indonesia
+
+- Sidebar: tag kecil "pembantu" di baris helper sekarang disembunyikan kalau sidebar sempit, jadi nama helper nggak lagi kepotong sampai hilang.
+
 ## 0.1.13
 
 ### English
