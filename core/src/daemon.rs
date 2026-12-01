@@ -38,6 +38,8 @@ use std::time::Duration;
 
 pub const PROTO: u64 = 1;
 const MAX_LINE: u64 = 64 * 1024;
+/// A signed-in UI connection may send more: `md.write` carries the whole file (up to 2 MiB, ~12 MiB once JSON-escaped)
+const MAX_UI_LINE: u64 = 16 * 1024 * 1024;
 /// vt100 scrollback of the daemon grid: attach history, FR-56 and the FR-62 log come from the raw byte ring (`Grid::mark`,
 /// `rewind`, `history`), `read`/`wait` only see the visible screen. One vt100 row is ~5 KB, hence no scrollback.
 const SCROLLBACK: usize = 0;
@@ -540,11 +542,12 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
     let mut _ui: Option<UiClient> = None;
     loop {
         let mut buf = String::new();
-        let n = (&mut r).take(MAX_LINE + 1).read_line(&mut buf)?;
+        let cap = if ready && chan == Chan::Ui { MAX_UI_LINE } else { MAX_LINE };
+        let n = (&mut r).take(cap + 1).read_line(&mut buf)?;
         if n == 0 {
             return Ok(());
         }
-        if n as u64 > MAX_LINE {
+        if n as u64 > cap {
             reply(&tx, &Value::Null, Err("line_too_long"));
             return Ok(());
         }

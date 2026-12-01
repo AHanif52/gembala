@@ -827,17 +827,42 @@ fn layout_dan_boot() {
     assert_eq!(ui.call("layout.save", json!({"layout": "bukan objek"}))["error"]["code"], "bad_params");
 }
 
-/// Lines over 64 KB: rejected and the connection closed, the client doesn't hang.
+/// Lines over 64 KB before the hello, or over 16 MiB after it on the UI channel: rejected and the connection closed, the
+/// client doesn't hang.
 #[test]
 fn baris_terlalu_panjang_ditutup() {
     let d = start("long");
+    let mut c = Cli::connect(&d, "ui.sock");
+    let big = format!("{{\"id\":1,\"method\":\"hello\",\"params\":{{\"x\":\"{}\"}}}}\n", "x".repeat(70_000));
+    let _ = c.w.write_all(big.as_bytes()); // may fail if the daemon already closed
+    let v = c.recv();
+    assert_eq!(v["error"]["code"], "line_too_long", "{v}");
+    let mut rest = String::new();
+    assert_eq!(c.r.read_line(&mut rest).unwrap_or(0), 0, "koneksi harus ditutup");
     let mut ui = Cli::ui(&d);
-    let big = format!("{{\"id\":1,\"method\":\"layout.save\",\"params\":{{\"layout\":{{\"x\":\"{}\"}}}}}}\n", "x".repeat(70_000));
-    let _ = ui.w.write_all(big.as_bytes()); // may fail if the daemon already closed
+    let big = format!("{{\"id\":1,\"method\":\"layout.save\",\"params\":{{\"layout\":{{\"x\":\"{}\"}}}}}}\n", "x".repeat(17 * 1024 * 1024));
+    let _ = ui.w.write_all(big.as_bytes());
     let v = ui.recv();
     assert_eq!(v["error"]["code"], "line_too_long", "{v}");
     let mut rest = String::new();
     assert_eq!(ui.r.read_line(&mut rest).unwrap_or(0), 0, "koneksi harus ditutup");
+}
+
+/// FR-109: the Markdown panel saves the whole file in one request; a file over the old 64 KB line limit saves too
+#[test]
+fn md_write_of_a_big_file_goes_through() {
+    let d = start("mdbig");
+    let mut ui = Cli::ui(&d);
+    let dir = d.dir.join("proj");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("big.md");
+    std::fs::write(&file, "old\n").unwrap();
+    let pane = ui.call("pane.create", json!({"cwd": dir.display().to_string()}))["result"]["pane"].as_u64().unwrap();
+    let opened = ui.call("md.read", json!({"pane": pane, "path": "big.md"}))["result"].clone();
+    let text = "word ".repeat(40_000);
+    let r = ui.call("md.write", json!({"pane": pane, "path": "big.md", "hash": opened["hash"], "text": text}));
+    assert_eq!(r["result"]["conflict"], false, "{r}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
 }
 
 /// FR-4: an agent hook inside a pane changes only that pane's status; the UI is told through `pane.status`.

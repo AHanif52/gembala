@@ -27,7 +27,7 @@
   const hm = (seconds: number) => seconds ? new Date(seconds * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : "—";
   const call = (method: string, params: object) => invoke<any>("daemon_call", { method, params });
   function friendlyError(value: string) {
-    const keys = { outside_cwd: "md.error.outside_cwd", not_markdown: "md.error.not_markdown", too_large: "md.error.too_large", no_such_file: "md.error.no_such_file", not_utf8: "md.error.not_utf8", io: "md.error.io" } as const;
+    const keys = { outside_cwd: "md.error.outside_cwd", not_markdown: "md.error.not_markdown", too_large: "md.error.too_large", no_such_file: "md.error.no_such_file", not_utf8: "md.error.not_utf8", io: "md.error.io", not_file: "md.error.io", line_too_long: "md.error.too_large" } as const;
     const code = value.split(/[\s:]+/).at(-1) ?? "";
     return t(keys[code as keyof typeof keys] ?? "md.error.unknown");
   }
