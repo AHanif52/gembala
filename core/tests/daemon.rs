@@ -3704,8 +3704,16 @@ fn tech43_enter_lost_is_retried_once_then_reported() {
     names.sort();
     assert_eq!(names, ["lost-1", "typed-1"], "{stuck}");
     assert_eq!(ui.call("msg.enter_now", json!({"pane":lost}))["result"]["result"], "sent");
-    let out = ui.attach_until(lost, &["MARK", "^[[201~^M^M^M"]);
-    assert!(out.contains("^[[201~^M^M^M") && !out.contains("^[[201~^M^M^M^M"), "{out}");
+    // count the Enters in the replayed history alone: an attach that beats cat's echo of the third one gets the attach tail
+    // (input modes) between the Enters and the echo as a live event after it, and an event that arrived while attaching is
+    // also in the replay, so `attach_until`'s snapshot + events neither match side by side nor count once
+    let mut out = String::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while enters(&out) < 3 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+        out = String::from_utf8_lossy(&written(&ui.call("pane.attach", json!({"pane":lost}))["result"])).into_owned();
+    }
+    assert_eq!(enters(&out), 3, "{out}");
     assert_eq!(ui.call("msg.enter_now", json!({"pane":lost}))["error"]["code"], "no_such_msg");
     assert_eq!(ui.call("msg.list", json!({}))["result"]["stuck"].as_array().unwrap().len(), 1);
 }
