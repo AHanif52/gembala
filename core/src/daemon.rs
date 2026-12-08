@@ -407,6 +407,12 @@ pub fn run(dir: &Path, secret: Option<String>, on_ready: impl FnOnce()) -> io::R
     let st7 = st.clone();
     thread::spawn(move || deliver_loop(st7));
     write_hook_files(&st.hooks);
+    #[cfg(feature = "next")]
+    if std::env::var_os("GEMBALA_CONFIG").is_none()
+        && let Some(v1_dir) = crate::os::v1_config_dir()
+    {
+        config::import_v1_accounts(&config::path(), &v1_dir.join("config.toml"));
+    }
     reload_config(&st);
     telegram::start_saved(&st);
     update::start(&st);
