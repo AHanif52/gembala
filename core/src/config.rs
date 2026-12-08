@@ -461,6 +461,38 @@ pub fn remove_account(path: &Path, id: &str) -> Result<(), Diag> {
     commit(path, &doc, &before)
 }
 
+/// FR-61 (Next): one-time startup import of `[[account]]` tables from Gembala v1's config when
+/// Next's config has no `[[account]]` entries yet. Preserves all existing sections/comments in Next
+/// via `toml_edit`, copies only `[[account]]`, and never overwrites if Next already has accounts.
+#[cfg(any(feature = "next", test))]
+pub fn import_v1_accounts(next_path: &Path, v1_path: &Path) -> bool {
+    if next_path == v1_path {
+        return false;
+    }
+    let Ok((mut next_doc, before)) = read_doc(next_path) else {
+        return false;
+    };
+    if let Some(item) = next_doc.get("account")
+        && item.as_array_of_tables().is_none_or(|a| !a.is_empty())
+    {
+        return false;
+    }
+    let Ok(v1_text) = fs::read_to_string(v1_path) else {
+        return false;
+    };
+    let Ok(v1_doc) = v1_text.parse::<DocumentMut>() else {
+        return false;
+    };
+    let Some(v1_accounts) = v1_doc.get("account").and_then(|v| v.as_array_of_tables()) else {
+        return false;
+    };
+    if v1_accounts.is_empty() {
+        return false;
+    }
+    next_doc["account"] = toml_edit::Item::ArrayOfTables(v1_accounts.clone());
+    commit(next_path, &next_doc, &before).is_ok()
+}
+
 /// Implicit parent table (`[a.b]` without a bare `[a]` header), created when missing.
 fn implicit<'a>(t: &'a mut toml_edit::Table, key: &str) -> Result<&'a mut toml_edit::Table, Diag> {
     if !t.contains_key(key) {
@@ -805,5 +837,59 @@ mod tests {
         fs::write(&p, "[ui\n").unwrap();
         assert!(set(&p, "ui", "font_size", &json!(14)).is_err());
         assert_eq!(fs::read_to_string(&p).unwrap(), "[ui\n");
+    }
+
+    #[test]
+    fn import_v1_accounts_copies_when_empty_skips_when_present_or_v1_missing() {
+        let dir = std::env::temp_dir().join(format!("gembala-v1-import-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let next_cfg = dir.join("next/config.toml");
+        let v1_cfg = dir.join("v1/config.toml");
+
+        // 1. Skips cleanly when v1 config is missing
+        set(&next_cfg, "ui", "font_size", &json!(11)).unwrap();
+        let before_missing = fs::read_to_string(&next_cfg).unwrap();
+        assert!(!import_v1_accounts(&next_cfg, &v1_cfg));
+        assert_eq!(fs::read_to_string(&next_cfg).unwrap(), before_missing);
+
+        // 2. Imports [[account]] when Next has none, preserving Next's comments/sections and NOT copying v1 [ui]
+        let next_initial = "# Next custom comment\n[ui]\nfont_size = 11\n";
+        fs::write(&next_cfg, next_initial).unwrap();
+        crate::rundir::ensure_private_dir(v1_cfg.parent().unwrap()).unwrap();
+        fs::write(
+            &v1_cfg,
+            "[ui]\nfont_size = 18\ntheme = \"light\"\n\n[[account]]\nid = \"kantor\"\nagent = \"claude\"\nname = \"Kantor\"\ndir = \"~/.claude-kantor\"\nshare = [\"plugins\"]\n",
+        )
+        .unwrap();
+        assert!(import_v1_accounts(&next_cfg, &v1_cfg));
+        let after = fs::read_to_string(&next_cfg).unwrap();
+        assert!(after.contains("# Next custom comment"), "Next comment preserved: {after}");
+        let loaded = load(Some(&after));
+        assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+        assert_eq!(loaded.values["ui"]["font_size"], 11, "Next [ui] kept untouched");
+        assert_eq!(loaded.values["ui"]["theme"], "system", "v1 [ui] must not be copied");
+        assert_eq!(loaded.accounts.len(), 1);
+        assert_eq!(loaded.accounts[0].id, "kantor");
+        assert_eq!(loaded.accounts[0].name, "Kantor");
+
+        // 3. Skips when Next already has [[account]] entries (never overwrites)
+        fs::write(
+            &v1_cfg,
+            "[[account]]\nid = \"lain\"\nagent = \"claude\"\nname = \"Lain\"\ndir = \"~/.claude-lain\"\n",
+        )
+        .unwrap();
+        assert!(!import_v1_accounts(&next_cfg, &v1_cfg));
+        let loaded_after = load(Some(&fs::read_to_string(&next_cfg).unwrap()));
+        assert_eq!(loaded_after.accounts.len(), 1);
+        assert_eq!(loaded_after.accounts[0].id, "kantor");
+
+        // 4. Also imports when Next config file does not exist yet
+        let fresh_next = dir.join("fresh/config.toml");
+        assert!(import_v1_accounts(&fresh_next, &v1_cfg));
+        let loaded_fresh = load(Some(&fs::read_to_string(&fresh_next).unwrap()));
+        assert_eq!(loaded_fresh.accounts.len(), 1);
+        assert_eq!(loaded_fresh.accounts[0].id, "lain");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

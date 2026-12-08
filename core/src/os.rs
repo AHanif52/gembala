@@ -38,6 +38,20 @@ pub fn config_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config").join(UNIX_APP_DIR))
 }
 
+/// Gembala v1 config folder (`Gembala` on macOS, `gembala` on Linux), used only by the one-time
+/// account import when running with feature `next`.
+#[cfg(any(feature = "next", test))]
+pub fn v1_config_dir() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into());
+        return Some(home.join("Library/Application Support/Gembala"));
+    }
+    if let Some(x) = std::env::var_os("XDG_CONFIG_HOME").filter(|x| !x.is_empty()) {
+        return Some(PathBuf::from(x).join("gembala"));
+    }
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/gembala"))
+}
+
 /// Run folder: `$TMPDIR/gembala` (`$TMPDIR/gembala-next` with feature `next`) on macOS (already per user);
 /// `$XDG_RUNTIME_DIR/gembala` (`gembala-next` with feature `next`) on Linux, `$TMPDIR/...` as the fallback
 /// when the session has no runtime folder. `ensure_private_dir` still checks the owner and mode.
@@ -74,5 +88,7 @@ mod tests {
             assert_eq!(cfg_name, expected_cfg);
             assert_eq!(run_name, "gembala");
         }
+        let v1_name = v1_config_dir().and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned())).unwrap_or_default();
+        assert_eq!(v1_name, if cfg!(target_os = "macos") { "Gembala" } else { "gembala" });
     }
 }
