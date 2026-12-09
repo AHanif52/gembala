@@ -1178,9 +1178,8 @@ fn ringkas_agent_manual() {
     let text = String::from_utf8(written(&e["params"])).unwrap();
     assert!(text.contains("omp watch") && text.contains("omp --continue"), "{text}");
     assert_eq!(e["params"]["resume"], "omp --continue"); // the Resume button in the UI
-    // like Warp: commands before the agent stay above the block; the agent's command line isn't doubled
+    // like Warp: commands before the agent stay above the block (omp keeps its own output above it too)
     assert!(text.contains("RIWAYAT-42") && text.find("RIWAYAT-42") < text.find("omp watch"), "{text}");
-    assert_eq!(text.matches("watch").count(), 1, "{text}");
     std::thread::sleep(Duration::from_millis(500));
     let snap = snapshot(&Cli::ui(&d).call("pane.attach", json!({"pane": pane})));
     let snap = String::from_utf8_lossy(&B64.decode(snap).unwrap()).into_owned();

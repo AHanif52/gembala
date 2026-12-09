@@ -4186,7 +4186,13 @@ fn agent_done(v: &mut View, pane: &Pane, id: u64, agent: &str, cmd: &str, agent_
     history::append(&pane.hist, &blk);
     // history before the agent (no marker = empty), then the summary block and prompt; the UI rewrites it like an attach
     let mark = pane.pre_agent.lock().unwrap().take();
-    v.0.rewind(mark);
+    if keeps_output(agent) {
+        // its conversation is the pane's scrollback (no screen of its own): it stays, the block goes under it
+        // ponytail: the `screen_watch` path passes a prompt that is already on screen, so it shows twice there
+        v.0.feed(b"\x1b[0m\r\n");
+    } else {
+        v.0.rewind(mark);
+    }
     v.0.feed(&[text.as_bytes(), prompt].concat());
     // FR-87: the agent's own exit code (the pane process is the shell after it, so pane.exit never carries it)
     replace_event(v, id, resume.as_deref(), code.parse::<i32>().ok());
@@ -4200,6 +4206,12 @@ fn agent_done(v: &mut View, pane: &Pane, id: u64, agent: &str, cmd: &str, agent_
         uv.0.feed(&[b"\x1b[2K\r", text.as_bytes()].concat());
         replace_event(&mut uv, *uid, resume.as_deref(), None);
     }
+}
+
+/// FR-56: agents that print their conversation into the shell's scrollback (omp, agy, Command Code) keep it after they
+/// exit; Claude Code and Codex draw their own full-screen TUI, which the summary block replaces.
+fn keeps_output(agent: &str) -> bool {
+    matches!(agent, "omp" | "agy" | "commandcode")
 }
 
 /// `pane.replace` for what `v` shows now: the UI redraws the pane from it like an attach.
