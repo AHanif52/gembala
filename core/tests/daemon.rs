@@ -1299,7 +1299,6 @@ fn penanda_tanpa_nonce_dibuang() {
     for forged in ["\x1b]133;D;9", "\x1b]133;C;ZXZpbA==", "\x1b]777;gembala;", "\x1b]133;wrong", "\x1b]133;D;8"] {
         assert!(!out.contains(forged), "{forged:?} lolos: {out:?}");
     }
-    assert!(out.contains('␛'), "{out:?}");
     assert!(out.contains("\x1b]133;D;0\x07"), "penanda asli hilang: {out:?}");
 }
 

@@ -2,9 +2,13 @@
 //! command write `ESC ] 133 ; <nonce> ; D ; 3 BEL` / `ESC ] 777 ; <nonce> ; gembala ; agent-exit ; 0 BEL`. `MarkFilter`
 //! sits between the PTY and everything else (grid, history, UI): a marker with the right nonce passes in its plain form
 //! (`ESC ] 133 ; D ; 3 BEL`, so every parser downstream stays as it was); any other 133 or `777;gembala;` marker is
-//! neutralized (its ESC becomes `␛`), so a pane that `cat`s a file full of markers can't fake block borders or an exit code.
+//! dropped (a CAN byte stands in for it), so a pane that `cat`s a file full of markers can't fake block borders or an exit
+//! code. Dropped rather than shown: tools emit their own OSC 133 prompt marks (omp does), which a terminal never prints.
 
 const NEUTRAL: &str = "␛";
+/// What a forged 7-bit marker turns into: CAN cancels any escape sequence the text around it could form and prints nothing,
+/// so dropping the marker can't join its neighbours into a new one.
+const DROPPED: u8 = 0x18;
 /// An OSC that stays open this long is no marker (a hook marker is a few hundred bytes at most).
 const MAX_OSC: usize = 4096;
 
@@ -89,10 +93,7 @@ impl MarkFilter {
             match self.accept(prefix, body) {
                 Some(plain) => out.extend_from_slice(&plain),
                 None if self.passes(prefix, body) => out.extend_from_slice(&rest[..next - p]),
-                None => {
-                    out.extend_from_slice(NEUTRAL.as_bytes());
-                    out.extend_from_slice(&rest[1..body_end]);
-                }
+                None => out.push(DROPPED),
             }
             i = next;
         }
@@ -145,8 +146,7 @@ mod tests {
     fn marker_palsu_dinetralkan() {
         for forged in ["\x1b]133;D;3\x07", "\x1b]133;D;3\x1b\\", "\x1b]133;wrong;D;3\x07", "\x1b]777;gembala;agent-exit;0\x07", "\x1b]133;;D;3\x07"] {
             let out = run(&[forged.as_bytes()]);
-            assert!(!out.contains('\x1b'), "{forged:?} -> {out:?}");
-            assert!(out.starts_with('␛'), "{out:?}");
+            assert_eq!(out, "\x18", "{forged:?}");
         }
         // an OSC 777 of another tool and other OSCs pass untouched
         let other = "\x1b]777;notify;hi;there\x07\x1b]0;title\x07\x1b[31mred\x1b[0m";
