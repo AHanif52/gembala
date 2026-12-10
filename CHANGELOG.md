@@ -2,6 +2,16 @@
 
 `scripts/rilis.sh` puts the section of the version being released on its GitHub release page.
 
+## 0.1.16
+
+### English
+
+- Code and text files open in the side panel: `.sql`, `.txt`, `.log`, `.json`, `.yaml`, `.toml`, `.sh`, `.py`, `.js`, `.ts`, `.rs`, `.go`, `.java`, `.css`, `.html`, `.xml` and a few more show as plain monospace text with line numbers. They are read-only (no editing or saving here), and files like `.env` or keys are never opened. They open the same ways as Markdown: Cmd-click a path in the terminal, the Changes list, or Finder (Open With, or drop on the Dock icon).
+
+### Indonesia
+
+- File kode dan teks bisa dibuka di panel samping: `.sql`, `.txt`, `.log`, `.json`, `.yaml`, `.toml`, `.sh`, `.py`, `.js`, `.ts`, `.rs`, `.go`, `.java`, `.css`, `.html`, `.xml` dan beberapa lainnya tampil sebagai teks monospace polos dengan nomor baris. Cuma bisa dibaca (nggak bisa diubah atau disimpan di sini), dan file seperti `.env` atau kunci nggak pernah dibuka. Cara bukanya sama kayak Markdown: Cmd-klik path di terminal, daftar Perubahan, atau Finder (Buka dengan, atau seret ke ikon Dock).
+
 ## 0.1.15
 
 ### English
