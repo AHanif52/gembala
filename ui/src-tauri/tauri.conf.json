@@ -39,9 +39,14 @@
         "rank": "Alternate"
       },
       {
-        "ext": ["sql", "txt", "log", "json", "yaml", "yml", "toml", "ini", "conf", "sh", "py", "js", "ts", "tsx", "jsx", "rs", "go", "java", "css", "html", "xml"],
+        "ext": ["txt", "json", "html", "xml"],
         "name": "Text or source file",
-        "mimeType": "text/plain",
+        "role": "Viewer",
+        "rank": "Alternate"
+      },
+      {
+        "ext": ["sql", "log", "yaml", "yml", "toml", "ini", "conf", "sh", "py", "js", "ts", "tsx", "jsx", "rs", "go", "java", "css"],
+        "name": "Source file",
         "role": "Viewer",
         "rank": "Alternate"
       }
