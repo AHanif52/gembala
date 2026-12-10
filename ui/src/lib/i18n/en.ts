@@ -4,6 +4,8 @@ export default {
   "md.title": "Markdown file",
   "md.codeTitle": "Code file",
   "md.readOnly": "Read-only",
+  "md.syntaxOn": "Syntax color: on",
+  "md.syntaxOff": "Syntax color: off",
   "md.lines.one": "{n} line",
   "md.lines.other": "{n} lines",
   "md.codeFooter": "Read from disk · reloads automatically when the file changes",

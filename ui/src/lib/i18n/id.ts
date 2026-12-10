@@ -6,6 +6,8 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "md.title": "File Markdown",
   "md.codeTitle": "File kode",
   "md.readOnly": "Baca saja",
+  "md.syntaxOn": "Warna sintaks: nyala",
+  "md.syntaxOff": "Warna sintaks: mati",
   "md.lines.one": "{n} baris",
   "md.lines.other": "{n} baris",
   "md.codeFooter": "Dibaca dari disk · muat ulang otomatis kalau file berubah",

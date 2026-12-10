@@ -2,9 +2,11 @@
   import { invoke } from "@tauri-apps/api/core";
   import { onMount } from "svelte";
   import { t, tn } from "./i18n/state.svelte";
+  import { highlightLang, highlightLines, splitCodeLines } from "./highlight";
   import { keyText } from "./keys.svelte";
   import { changedLines, fileKind, markdownTarget, renderMarkdown } from "./md";
 
+  const SYNTAX_KEY = "gembala.code.highlight";
   let { pane, path, width = 600, raw = false, switchAsk = false, onclose, onopen, onraw, ondirty, onswitch, onmode }: { pane: number; path: string; width?: number; raw?: boolean; switchAsk?: boolean; onclose: () => void; onopen: (path: string) => void; onraw: () => void; ondirty: (dirty: boolean) => void; onswitch: (choice: "save" | "discard" | "cancel", save: () => Promise<boolean>, discard: () => void) => void; onmode: (edit: boolean) => void } = $props();
   let file = $state<any>(null);
   let text = $state("");
@@ -18,13 +20,22 @@
   let error = $state("");
   let selection = $state({ line: 1, col: 1 });
   let editor = $state<HTMLTextAreaElement | undefined>();
+  let syntaxColor = $state((() => {
+    try { return localStorage.getItem(SYNTAX_KEY) !== "0"; } catch { return true; }
+  })());
+  function toggleSyntax() {
+    syntaxColor = !syntaxColor;
+    try { localStorage.setItem(SYNTAX_KEY, syntaxColor ? "1" : "0"); } catch {}
+  }
   let isCode = $derived((file?.kind ?? fileKind(path)) === "code");
+  let canHighlight = $derived(isCode && highlightLang(file?.path ?? path) !== null);
   let dirty = $derived(!isCode && text !== original);
   let title = $derived(file?.path?.split("/").at(-1) ?? path.split("/").at(-1) ?? path);
   let extLabel = $derived(title.includes(".") ? title.split(".").at(-1)!.toUpperCase() : "");
   let words = $derived(text.trim() ? text.trim().split(/\s+/).length : 0);
   let lines = $derived(text.split("\n"));
-  let codeLines = $derived(text ? text.replace(/\r?\n$/, "").split(/\r?\n/) : []);
+  let codeLines = $derived(splitCodeLines(text));
+  let highlighted = $derived(canHighlight && syntaxColor ? highlightLines(file?.path ?? path, text) : null);
   let localDiff = $derived(changedLines(original, text));
   let agentDiff = $derived(conflict ? changedLines(original, conflict.text) : { lines: [], changed: new Set<number>() });
   const hm = (seconds: number) => seconds ? new Date(seconds * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : "—";
@@ -131,6 +142,8 @@
         <button class:active={mode === "read"} onclick={toRead}>{t("md.read")}</button>
         <button class:active={mode === "edit"} onclick={() => (mode = "edit", onmode(true))}>{t("md.edit")}</button>
         {#if mode === "edit"}<button onclick={discard}>{t("md.cancelEdits")}</button><button class="save" onclick={save}>{t("md.save")} {keyText("Cmd+S")}</button>{/if}
+      {:else if canHighlight}
+        <button class="hl-chip" aria-pressed={syntaxColor} onclick={toggleSyntax}>{t(syntaxColor ? "md.syntaxOn" : "md.syntaxOff")}</button>
       {/if}
       <button aria-label={t("md.menu")} onclick={() => (menu = !menu)}>⋯</button><button aria-label={t("common.close")} onclick={leave}>×</button>
     </div>
@@ -148,7 +161,7 @@
     {#if file}
       <div class="code-view">
         <div class="code-nums" aria-hidden="true">{#each codeLines as _, i}<span>{i + 1}</span>{/each}</div>
-        <pre class="code-src">{text}</pre>
+        <pre class="code-src">{#if highlighted}{#each codeLines as line, li}{#if li > 0}{"\n"}{/if}{#each highlighted[li] ?? [] as sp}{#if sp.cls}<span class="hl-{sp.cls}">{line.slice(sp.start, sp.end)}</span>{:else}{line.slice(sp.start, sp.end)}{/if}{/each}{/each}{:else}{text}{/if}</pre>
       </div>
     {/if}
   {:else if conflict}
@@ -185,9 +198,12 @@
   .md-body :global(.task-item){list-style:none;margin-left:-1.2em}.md-body :global(.task-item input){margin-right:8px;accent-color:var(--pri-bg)}
   .file b{display:flex;align-items:center;gap:6px;min-width:0;white-space:nowrap}.filename{overflow:hidden;text-overflow:ellipsis}.dirty,.ro-chip{flex:none}
   .ro-chip{padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid var(--tx-blue,#3b82f6);color:var(--tx-blue,#3b82f6)}
-  .code-view{flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:max-content 1fr;grid-template-rows:minmax(100%,auto);font:12.5px/1.6 ui-monospace,"SF Mono",Menlo,monospace}
-  .code-nums{position:sticky;left:0;z-index:1;display:flex;flex-direction:column;align-items:flex-end;min-width:44px;padding:12px 10px 12px 14px;color:var(--muted);border-right:1px solid var(--line);background:var(--bg);user-select:none;-webkit-user-select:none}
+  .hl-chip{padding:3px 10px;border-radius:999px;font-size:11px;color:var(--muted);background:var(--card)}
+  .hl-chip[aria-pressed="true"]{color:var(--fg)}
+  .code-view{flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:max-content 1fr;grid-template-rows:minmax(100%,auto);background:var(--card);font:12.5px/1.6 ui-monospace,"SF Mono",Menlo,monospace}
+  .code-nums{position:sticky;left:0;z-index:1;display:flex;flex-direction:column;align-items:flex-end;min-width:44px;padding:12px 10px 12px 14px;color:var(--muted);border-right:1px solid var(--line);background:var(--card);user-select:none;-webkit-user-select:none}
   .code-src{margin:0;padding:12px 14px;font:inherit;white-space:pre;min-width:max-content}
+  .hl-kw{color:var(--tx-purple,#a855f7)}.hl-ty{color:var(--tx-blue,#60a5fa)}.hl-str{color:var(--tx-green,#22c55e)}.hl-num{color:var(--tx-amber,#fbbf24)}.hl-cmt{color:var(--muted)}.hl-key{color:var(--tx-blue,#60a5fa)}.hl-lit{color:var(--tx-claude,#d97757)}
   footer{margin-top:auto}
   .raw{flex:1;overflow:auto;white-space:pre-wrap;padding:20px;font:13px/1.6 ui-monospace,monospace}
   .dirty,.error{color:var(--tx-amber,#d29922)}.active,.save{background:var(--pri-bg,#3b82f6)}.conflict{background:color-mix(in srgb,var(--tx-amber,#d29922) 12%,var(--bg))}.md-body :global(a){color:var(--tx-blue,#3b82f6)}.nums{height:100%}:global(.md-dot){color:var(--tx-amber,#d29922);font-size:10px}
