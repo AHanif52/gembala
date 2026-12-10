@@ -11,7 +11,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import NeedStrip from "$lib/NeedStrip.svelte";
   import Changes from "$lib/Changes.svelte";
   import MdPanel from "$lib/MdPanel.svelte";
-  import { canSwitch } from "$lib/md";
+  import { canSwitch, fileKind } from "$lib/md";
   import { placeMd } from "$lib/finder";
   import OutputView from "$lib/OutputView.svelte";
   import Messages from "$lib/Messages.svelte";
@@ -1717,7 +1717,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     await invoke("quit");
   }
 
-  const onlink = (pane: number, url: string) => (/\.(?:md|markdown)(?:$|[?#])/i.test(url) ? openMd(pane, url) : (linkAsk = url));
+  const onlink = (pane: number, url: string) => (fileKind(url) ? openMd(pane, url) : (linkAsk = url));
 
   /// FR-30: pick a profile; agents not detected can still be picked (the pane shows how to install)
   async function openPicker() {

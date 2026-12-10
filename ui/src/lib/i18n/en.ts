@@ -1,7 +1,12 @@
 // English UI text: the source of keys. Casual, contractions, no "please", buttons are plain verbs (BRD 11).
 export default {
-  "finder.skipped": "Only .md and .markdown files open here, the rest got skipped",
+  "finder.skipped": "Only supported text/code files open here, the rest got skipped",
   "md.title": "Markdown file",
+  "md.codeTitle": "Code file",
+  "md.readOnly": "Read-only",
+  "md.lines.one": "{n} line",
+  "md.lines.other": "{n} lines",
+  "md.codeFooter": "Read from disk · reloads automatically when the file changes",
   "md.unsaved": "unsaved",
   "md.changed": "changed {time}",
   "md.read": "Read",
@@ -28,6 +33,9 @@ export default {
   "md.pathAsk": "Markdown file path",
   "md.error.outside_cwd": "This file is outside the project folder, so it can't be opened here.",
   "md.error.not_markdown": "This file isn't a Markdown file.",
+  "md.error.not_supported": "This file can't be opened here. Its type isn't on the supported list (like .env, keys, or certificates).",
+  "md.error.not_text": "This file isn't text. It's binary or not valid UTF-8, so it can't be read here.",
+  "md.error.read_only": "Code files are read-only here and can't be saved.",
   "md.error.too_large": "This file is too large to open here.",
   "md.error.no_such_file": "This file can't be found.",
   "md.error.not_utf8": "This file uses text format Gembala can't read.",

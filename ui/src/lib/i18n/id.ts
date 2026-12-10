@@ -2,8 +2,13 @@
 import type en from "./en.ts";
 
 const id: Partial<Record<keyof typeof en, string>> = {
-  "finder.skipped": "Cuma file .md dan .markdown yang bisa dibuka di sini, sisanya dilewati",
+  "finder.skipped": "Cuma file teks/kode yang didukung yang bisa dibuka di sini, sisanya dilewati",
   "md.title": "File Markdown",
+  "md.codeTitle": "File kode",
+  "md.readOnly": "Baca saja",
+  "md.lines.one": "{n} baris",
+  "md.lines.other": "{n} baris",
+  "md.codeFooter": "Dibaca dari disk · muat ulang otomatis kalau file berubah",
   "md.unsaved": "belum disimpan",
   "md.changed": "diubah {time}",
   "md.read": "Baca",
@@ -30,6 +35,9 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "md.pathAsk": "Path file Markdown",
   "md.error.outside_cwd": "File ini di luar folder proyek, jadi nggak bisa dibuka di sini.",
   "md.error.not_markdown": "File ini bukan file Markdown.",
+  "md.error.not_supported": "File ini nggak bisa dibuka di sini. Jenis file ini nggak ada di daftar yang didukung (contoh: .env, kunci, sertifikat).",
+  "md.error.not_text": "File ini bukan teks. Isinya biner atau bukan UTF-8, jadi nggak bisa dibaca di sini.",
+  "md.error.read_only": "File kode cuma bisa dibaca di sini, nggak bisa disimpan.",
   "md.error.too_large": "Ukuran file ini terlalu besar untuk dibuka di sini.",
   "md.error.no_such_file": "File ini nggak ketemu.",
   "md.error.not_utf8": "Format teks file ini belum bisa dibaca Gembala.",

@@ -1,11 +1,16 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dirOf, isMd, placeMd } from "./finder.ts";
+import { dirOf, fileKind, placeMd } from "./finder.ts";
 
-test("only .md and .markdown count", () => {
-  assert.ok(isMd("/a/README.md") && isMd("/a/x.MARKDOWN"));
-  assert.ok(!isMd("/a/x.txt") && !isMd("/a/md") && !isMd("/a/x.md.bak"));
+test("Markdown and supported code extensions count; secrets and unknown types do not", () => {
+  assert.equal(fileKind("/a/README.md"), "md");
+  assert.equal(fileKind("/a/x.MARKDOWN"), "md");
+  assert.equal(fileKind("/a/q.sql"), "code");
+  assert.equal(fileKind("/a/x.TXT"), "code");
+  assert.equal(fileKind("/a/.env"), null);
+  assert.equal(fileKind("/a/md"), null);
+  assert.equal(fileKind("/a/x.md.bak"), null);
 });
 
 test("file inside a workspace opens there, the active workspace first", () => {

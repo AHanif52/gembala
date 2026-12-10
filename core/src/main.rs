@@ -14,6 +14,7 @@ mod ipc;
 mod jail;
 mod mark;
 mod md;
+mod md_ext;
 mod msg;
 mod os;
 mod omp_rpc;

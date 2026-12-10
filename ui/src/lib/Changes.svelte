@@ -3,6 +3,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { errText, loc, t, tn } from "./i18n/state.svelte";
   import { combo, keyText, mod } from "./keys.svelte";
+  import { fileKind } from "./md";
   let {
     status,
     diff,
@@ -206,7 +207,7 @@
       {#each files as f (f.path)}
         <details open={!simple && files.length <= 5}>
           <summary>
-            {#if /\.(?:md|markdown)$/i.test(f.path)}<button class="path md-open" onclick={(e) => (e.preventDefault(), e.stopPropagation(), onmd(f.path))}>{f.path}</button>{:else}<span class="path">{f.path}</span>{/if}
+            {#if fileKind(f.path)}<button class="path md-open" onclick={(e) => (e.preventDefault(), e.stopPropagation(), onmd(f.path))}>{f.path}</button>{:else}<span class="path">{f.path}</span>{/if}
             <span class="m"><span class="add">+{f.add}</span> <span class="del">−{f.del}</span></span>
             {#if simple}<span class="m view">▸ {t("chg.viewBody")}</span>{/if}
             <button class="mini" aria-haspopup="menu" aria-expanded={menu === f.path} aria-label={t("chg.fileMenu", { file: f.path })} onclick={(e) => (e.preventDefault(), e.stopPropagation(), (menu = menu === f.path ? "" : f.path))}>⋯</button>
@@ -231,7 +232,7 @@
           <summary><span class="path">{t("chg.untracked")}</span><span class="m">{diff.untracked.length}</span></summary>
           <div class="ulist">
             {#each diff.untracked as u (u)}
-              <div>{#if /\.(?:md|markdown)$/i.test(u)}<button class="path md-open" onclick={() => onmd(u)}>{u}</button>{:else}<span class="path">{u}</span>{/if}<button class="mini" onclick={() => onact("commit", [u])}>{simple ? t("chg.saveVer") : t("chg.commit")}</button></div>
+              <div>{#if fileKind(u)}<button class="path md-open" onclick={() => onmd(u)}>{u}</button>{:else}<span class="path">{u}</span>{/if}<button class="mini" onclick={() => onact("commit", [u])}>{simple ? t("chg.saveVer") : t("chg.commit")}</button></div>
             {/each}
           </div>
         </details>

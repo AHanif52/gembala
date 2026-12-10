@@ -1,7 +1,6 @@
-// FR-112: where a Markdown file from Finder goes. Pure, no DOM.
+// FR-112, FR-113: where a Markdown or code file from Finder goes. Pure, no DOM.
 
-const MD = /\.(?:md|markdown)$/i;
-export const isMd = (path: string) => MD.test(path);
+export { fileKind } from "./md.ts";
 export const dirOf = (path: string) => path.slice(0, path.lastIndexOf("/")) || "/";
 
 const inside = (root: string, path: string) => {

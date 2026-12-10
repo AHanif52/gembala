@@ -1,6 +1,8 @@
 // The UI is only a daemon client (BRD R-5): never open a PTY here.
 mod daemon;
 mod i18n;
+#[path = "../../../core/src/md_ext.rs"]
+mod md_ext;
 
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
@@ -171,8 +173,8 @@ fn open_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
 fn md_file_action(app: tauri::AppHandle, action: String, path: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     let file = std::path::Path::new(&path).canonicalize().map_err(|e| e.to_string())?;
-    if !matches!(file.extension().and_then(|x| x.to_str()), Some("md" | "markdown")) || !file.is_file() {
-        return Err("not_markdown".into());
+    if md_ext::kind(&file).is_none() || !file.is_file() {
+        return Err("not_supported".into());
     }
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
         .and_then(|p| std::path::PathBuf::from(p).canonicalize().ok()).ok_or("outside_home")?;
@@ -804,16 +806,16 @@ struct Opened {
 }
 struct OpenedQ(Mutex<Opened>);
 
-/// Only a regular file ending in .md/.markdown; the daemon (FR-109) still decides what may be read.
-fn md_file(p: &std::path::Path) -> bool {
-    p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown")) && p.is_file()
+/// Only a regular Markdown or supported code/text file; the daemon (FR-109, FR-113) still decides what may be read.
+fn readable_file(p: &std::path::Path) -> bool {
+    md_ext::kind(p).is_some() && p.is_file()
 }
 
 /// (accepted paths in order, how many were refused)
 fn sort_opened(paths: impl IntoIterator<Item = std::path::PathBuf>) -> (Vec<String>, usize) {
     let (mut ok, mut skipped) = (vec![], 0);
     for p in paths {
-        if md_file(&p) { ok.push(p.to_string_lossy().into_owned()) } else { skipped += 1 }
+        if readable_file(&p) { ok.push(p.to_string_lossy().into_owned()) } else { skipped += 1 }
     }
     (ok, skipped)
 }
@@ -1081,17 +1083,18 @@ mod tests {
         assert!(super::ALLOWED.contains(&"md.write"));
     }
 
-    /// FR-112: only regular .md/.markdown files from Finder; the rest is counted, not opened
+    /// FR-112, FR-113: only regular Markdown or supported code/text files from Finder; the rest is counted, not opened
     #[test]
     fn finder_hanya_md_biasa() {
         let d = std::env::temp_dir().join(format!("gembala-finder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("folder.md")).unwrap();
-        for f in ["a.md", "b.MARKDOWN", "c.txt", "md"] {
+        for f in ["a.md", "b.MARKDOWN", "c.sql", "d.TXT", ".env", "img.png", "md"] {
             std::fs::write(d.join(f), "x").unwrap();
         }
-        let (ok, skipped) = super::sort_opened(["a.md", "c.txt", "b.MARKDOWN", "folder.md", "hilang.md", "md"].map(|f| d.join(f)));
-        assert_eq!(ok, [d.join("a.md"), d.join("b.MARKDOWN")].map(|p| p.to_string_lossy().into_owned()));
-        assert_eq!(skipped, 4);
+        let (ok, skipped) = super::sort_opened(["a.md", "c.sql", "b.MARKDOWN", "d.TXT", ".env", "img.png", "folder.md", "hilang.md", "md"].map(|f| d.join(f)));
+        assert_eq!(ok, [d.join("a.md"), d.join("c.sql"), d.join("b.MARKDOWN"), d.join("d.TXT")].map(|p| p.to_string_lossy().into_owned()));
+        assert_eq!(skipped, 5);
         let _ = std::fs::remove_dir_all(&d);
     }
 
