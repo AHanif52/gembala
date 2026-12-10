@@ -2,6 +2,18 @@
 
 `scripts/rilis.sh` puts the section of the version being released on its GitHub release page.
 
+## 0.1.17
+
+### English
+
+- Code files in the side panel now have syntax colors: keywords, strings, numbers and comments are colored for SQL, JSON, YAML, TOML, shell, Python, JavaScript/TypeScript, Rust, Go, Java, CSS, HTML and XML. A small "Syntax color" chip in the panel bar turns it off and remembers your choice. Very large files (over 512 KB) show as plain text.
+- Open With in Finder: `.sql` and the other code file types now actually list Gembala (0.1.16 registered them in a way macOS ignored for most extensions, so only `.txt`, `.json`, `.html` and `.xml` worked).
+
+### Indonesia
+
+- File kode di panel samping sekarang berwarna: kata kunci, string, angka, dan komentar diwarnai untuk SQL, JSON, YAML, TOML, shell, Python, JavaScript/TypeScript, Rust, Go, Java, CSS, HTML, dan XML. Chip kecil "Warna sintaks" di bar panel bisa mematikannya dan pilihanmu diingat. File yang sangat besar (di atas 512 KB) tampil polos.
+- Buka dengan di Finder: `.sql` dan jenis file kode lainnya sekarang benar-benar menawarkan Gembala (0.1.16 mendaftarkannya dengan cara yang diabaikan macOS untuk sebagian besar ekstensi, jadi cuma `.txt`, `.json`, `.html`, dan `.xml` yang jalan).
+
 ## 0.1.16
 
 ### English
