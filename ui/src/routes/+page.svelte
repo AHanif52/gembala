@@ -38,6 +38,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     type Arrow, type Dir, type Divider, type Node,
   } from "$lib/layout";
   import { safeResume, suggestion } from "$lib/resume";
+  import { readUiState, uiState } from "$lib/ui-state";
   import { newer, noteLines, upgradeCmd, type Upd } from "$lib/update";
   import { cleanTitle, mentionLabel } from "$lib/label";
   import { KINDS, actKey, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind } from "$lib/notice";
@@ -2701,7 +2702,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       const a = saved.at ?? {};
       at = wss[a.ws]?.tabs[a.tab] ? { ws: a.ws, tab: a.tab } : { ws: 0, tab: 0 };
       if (typeof saved.side === "number") sideW = Math.min(480, Math.max(160, saved.side));
-      if (typeof saved.panel === "number") panelW = Math.min(1600, Math.max(320, saved.panel));      return;
+      if (typeof saved.panel === "number") panelW = Math.min(1600, Math.max(320, saved.panel));
+      // FR-45: sidebar shown/hidden and the right panel come back; a panel of a pane that was replaced stays closed
+      const ui = readUiState(saved.ui, new Set(wss.flatMap((w) => w.tabs.flatMap((t) => panes(t.tree)))));
+      sidebar = ui.sidebar;
+      if (ui.panel?.kind === "changes") loadChanges(ui.panel.pane);
+      else if (ui.panel?.kind === "md") {
+        const { pane, path } = ui.panel;
+        call("md.read", { pane, path }).then((r) => r && !r.error && openMd(pane, path)).catch(() => {});
+      }
+      return;
     }
     wss = [{ id: uid(), name: "default", root: "~", tabs: [], color: FIRST }];
     const ids = [...alive];
@@ -3114,7 +3124,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   // save the layout half a second after the last change (SEC-13: no screen content)
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => {
-    const body = JSON.stringify({ version: 1, boot, at, side: sideW, panel: panelW, workspaces: wss, panes: Object.fromEntries(Object.entries(meta).map(([id, { waitingShell, reason, ...pane }]) => [id, pane])) });
+    const body = JSON.stringify({ version: 1, boot, at, side: sideW, panel: panelW, ui: uiState(sidebar, changes?.pane ?? null, mdPanel), workspaces: wss, panes: Object.fromEntries(Object.entries(meta).map(([id, { waitingShell, reason, ...pane }]) => [id, pane])) });
     if (!wss.length || !boot) return;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => call("layout.save", { layout: JSON.parse(body) }).catch(() => {}), 500);
