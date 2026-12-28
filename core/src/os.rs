@@ -41,5 +41,11 @@ pub fn runtime_dir() -> PathBuf {
     if let Some(x) = std::env::var_os("XDG_RUNTIME_DIR").filter(|x| !x.is_empty()) {
         return PathBuf::from(x).join("gembala");
     }
+    // FR-114: an ssh session that skipped pam_systemd has no XDG_RUNTIME_DIR, while another session of the same account
+    // has /run/user/<uid>: both must find the one daemon (found on a real host, 28 Dec 2026)
+    let run = PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() }));
+    if run.is_dir() {
+        return run.join("gembala");
+    }
     std::env::var_os("TMPDIR").map(PathBuf::from).unwrap_or_else(|| "/tmp".into()).join("gembala")
 }

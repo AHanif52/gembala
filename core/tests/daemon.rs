@@ -3882,3 +3882,134 @@ fn hop_is_inherited_without_reply_to_until_the_request_is_answered() {
     let r = send(&mut ca, "pingb-1");
     assert_eq!(r["result"]["result"], "accepted", "{r}");
 }
+
+/// FR-114: `gembala bridge` as ssh would run it, over its own stdio, in an isolated run folder and config.
+struct Bridge {
+    child: Child,
+    r: BufReader<std::process::ChildStdout>,
+    id: u64,
+}
+
+impl Bridge {
+    fn open(dir: &std::path::Path) -> Bridge {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_gembala"))
+            .arg("bridge")
+            .env("GEMBALA_RUNDIR", dir)
+            .env("GEMBALA_CONFIG", dir.join("cfg/config.toml"))
+            .env("GEMBALA_IDLE_SECS", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let r = BufReader::new(child.stdout.take().unwrap());
+        Bridge { child, r, id: 0 }
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        self.id += 1;
+        let req = json!({"id": self.id, "method": method, "params": params});
+        writeln!(self.child.stdin.as_mut().unwrap(), "{req}").unwrap();
+        loop {
+            let mut l = String::new();
+            if self.r.read_line(&mut l).unwrap_or(0) == 0 {
+                return Value::Null;
+            }
+            let v: Value = serde_json::from_str(&l).unwrap_or(Value::Null);
+            if v["id"] == self.id {
+                return v;
+            }
+        }
+    }
+
+    /// challenge, then hello signed with `seed`'s key as pair `id`
+    fn hello(&mut self, seed: u8, id: &str) -> Value {
+        use ed25519_dalek::{Signer, SigningKey};
+        let c = self.call("pair.challenge", json!({"id": id}))["result"].clone();
+        let msg = format!("gembala-pair-v1\n{}\n{}\n{}", c["nonce"].as_str().unwrap(), c["boot"].as_str().unwrap(), c["host"].as_str().unwrap());
+        let sig = B64.encode(SigningKey::from_bytes(&[seed; 32]).sign(msg.as_bytes()).to_bytes());
+        self.call("hello", json!({"proto": 1, "client": "ui", "pair": {"id": id, "sig": sig}}))
+    }
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn pub_key(seed: u8) -> String {
+    B64.encode(ed25519_dalek::SigningKey::from_bytes(&[seed; 32]).verifying_key().to_bytes())
+}
+
+fn pair_cli(dir: &std::path::Path, seed: u8, id: &str) -> Value {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_gembala"))
+        .arg("pair")
+        .env("GEMBALA_CONFIG", dir.join("cfg/config.toml"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(c.stdin.take().unwrap(), "{}", json!({"pub": pub_key(seed), "name": format!("mac-{seed}"), "id": id})).unwrap();
+    let out = c.wait_with_output().unwrap();
+    serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
+}
+
+#[test]
+fn ssh_bridge_pairing() {
+    let dir = std::env::temp_dir().join(format!("gbl-{}-bridge", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let (a, b) = ("00000000000000a1", "00000000000000b2");
+
+    // no daemon yet: bridge starts a headless one; nobody is paired, so no signature passes
+    let mut x = Bridge::open(&dir);
+    assert_eq!(x.hello(1, a)["error"]["code"], "unauthorized");
+    drop(x);
+
+    // first pair is trusted (SEC-44 (2)) and takes effect on the running daemon
+    assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
+    let mut ok = Bridge::open(&dir);
+    let r = ok.hello(1, a);
+    assert!(r.get("result").is_some(), "{r}");
+    assert!(ok.call("pane.list", json!({})).get("result").is_some());
+
+    // a nonce is used once; another key under the same id fails; hello without a challenge fails
+    let mut x = Bridge::open(&dir);
+    let c = x.call("pair.challenge", json!({"id": a}))["result"].clone();
+    assert!(c["nonce"].is_string() && c["pairs_fp"].is_string());
+    assert_eq!(x.hello(2, a)["error"]["code"], "unauthorized");
+    let mut x = Bridge::open(&dir);
+    assert_eq!(x.call("hello", json!({"proto": 1, "pair": {"id": a, "sig": "AAAA"}}))["error"]["code"], "unauthorized");
+
+    // the second Mac waits for approval from the paired one
+    assert_eq!(pair_cli(&dir, 2, b)["status"], "pending");
+    let mut x = Bridge::open(&dir);
+    assert_eq!(x.hello(2, b)["error"]["code"], "unauthorized");
+    let l = ok.call("pair.list", json!({}));
+    assert_eq!(l["result"]["pending"][0]["id"], b, "{l}");
+    let fp = l["result"]["fp"].clone();
+    assert!(ok.call("pair.approve", json!({"id": b}))["result"]["active"][1]["id"] == b);
+    let mut x = Bridge::open(&dir);
+    assert!(x.hello(2, b).get("result").is_some());
+
+    // SEC-44 (3): rewriting the file under a running daemon changes nothing until a restart
+    std::fs::write(dir.join("cfg/pairs.json"), json!({"active": [{"id": "00000000000000c3", "key": pub_key(3)}], "pending": []}).to_string()).unwrap();
+    let mut x = Bridge::open(&dir);
+    assert!(x.hello(1, a).get("result").is_some());
+    let mut x = Bridge::open(&dir);
+    assert_eq!(x.hello(3, "00000000000000c3")["error"]["code"], "unauthorized");
+    assert_ne!(ok.call("pair.list", json!({}))["result"]["fp"], fp); // b was approved since `fp`
+
+    let _ = ok.call("daemon.stop", json!({}));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pair_challenge_only_on_headless() {
+    let d = start("nopair");
+    let mut c = Cli::connect(&d, "ui.sock");
+    assert_eq!(c.call("pair.challenge", json!({"id": "00000000000000a1"}))["error"]["code"], "hello_required");
+    let mut c = Cli::ui(&d);
+    assert_eq!(c.call("pair.list", json!({}))["error"]["code"], "not_headless");
+}

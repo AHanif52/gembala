@@ -265,6 +265,10 @@ struct State {
     panes: Mutex<HashMap<u64, Arc<Pane>>>,
     next: AtomicU64,
     secret: Option<String>,
+    /// FR-114: started by `gembala bridge` on a host, no UI launched it; its UI channel takes paired Macs only (SEC-44)
+    headless: bool,
+    /// SEC-44 (3): read at start; while it has active pairs the file's active list is ignored until a restart
+    pairs: Mutex<crate::pair::Pairs>,
     /// SEC-20: UI signature requirement (from the daemon's own certificate); `None` = secret only
     ui_req: Option<String>,
     pane_sock: String,
@@ -331,7 +335,7 @@ type Res = Result<Value, &'static str>;
 /// FR-62: (running block + its start time, manual agent block waiting for its resume command)
 type OpenBlocks = (Option<(history::Block, std::time::Instant)>, Option<history::Block>);
 
-pub fn run(dir: &Path, secret: Option<String>, on_ready: impl FnOnce()) -> io::Result<()> {
+pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl FnOnce()) -> io::Result<()> {
     // FR-62: SIGTERM (kill, logout, laptop restart) is blocked before any thread starts, so every thread inherits that and
     // only `on_sigterm` takes it. Pane processes start with a clean mask (std resets it when spawning).
     let term = unsafe {
@@ -374,6 +378,8 @@ pub fn run(dir: &Path, secret: Option<String>, on_ready: impl FnOnce()) -> io::R
         panes: Mutex::default(),
         next: AtomicU64::new(1),
         secret,
+        headless,
+        pairs: Mutex::new(if headless { crate::pair::load(&crate::pair::path()) } else { Default::default() }),
         ui_req: crate::sign::ui_requirement(),
         pane_sock: pane_path.to_string_lossy().into_owned(),
         ui_clients: AtomicUsize::new(0),
@@ -537,6 +543,8 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
     let _close = CloseAfterFlush(tx.clone(), s.try_clone()?);
     let mut r = BufReader::new(s);
     let mut ready = false;
+    // FR-114 (SEC-44): the nonce this connection's next hello must sign; taken by that hello, so one nonce one try
+    let mut nonce: Option<String> = None;
     // pane channel: identity is fixed once at hello (getsid or token), not from message content
     let mut ident: Option<u64> = None;
     let mut _ui: Option<UiClient> = None;
@@ -557,7 +565,14 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
         };
         let (id, method, p) = (&req["id"], req["method"].as_str().unwrap_or(""), &req["params"]);
         if !ready {
-            let r = if method == "hello" { hello(&st, chan, peer, signed, tainted, p) } else { Err("hello_required") };
+            // a daemon older than FR-114 answers this with `hello_required`: the app tells the user to update the host
+            if method == "pair.challenge" && chan == Chan::Ui && st.headless {
+                let r = pair_challenge(&st);
+                nonce = r.as_ref().ok().and_then(|v| v["nonce"].as_str().map(String::from));
+                reply(&tx, id, r);
+                continue;
+            }
+            let r = if method == "hello" { hello(&st, chan, peer, signed, tainted, nonce.take().as_deref(), p) } else { Err("hello_required") };
             ready = r.is_ok();
             ident = r.as_ref().ok().and_then(|v| v["pane"].as_u64());
             if ready && chan == Chan::Ui {
@@ -785,7 +800,70 @@ fn agy_idle_status(current: &str, login_cleared: bool) -> Option<&'static str> {
     if login_cleared { Some("idle") } else { matches!(current, "working" | "blocked").then_some("done") }
 }
 
-fn hello(st: &State, chan: Chan, peer: i32, signed: bool, tainted: bool, p: &Value) -> Res {
+/// FR-114: the host's name in the signed payload, so a signature for one host isn't accepted by another.
+fn host_name() -> String {
+    let mut b = [0u8; 256];
+    if unsafe { libc::gethostname(b.as_mut_ptr().cast(), b.len()) } != 0 {
+        return String::new();
+    }
+    let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+    String::from_utf8_lossy(&b[..n]).into_owned()
+}
+
+/// SEC-44: a Mac pairing while the daemon runs with no active pair is the trusted first one (TOFU), so an empty active
+/// list is read from the file again; once there is one, only a restart reads the file's active list.
+fn pair_challenge(st: &State) -> Res {
+    let mut ps = st.pairs.lock().unwrap();
+    if ps.active.is_empty() {
+        *ps = crate::pair::load(&crate::pair::path());
+    }
+    let mut b = [0u8; 32];
+    File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).map_err(|_| "io")?;
+    Ok(json!({"nonce": B64.encode(b), "boot": st.boot, "host": host_name(), "pairs_fp": crate::pair::fingerprint(&ps.active)}))
+}
+
+/// SEC-44: `{"id","sig"}` signed over this connection's nonce by an active pair's key.
+fn paired(st: &State, nonce: Option<&str>, p: &Value) -> bool {
+    let (Some(nonce), Some(id), Some(sig)) = (nonce, p["id"].as_str(), p["sig"].as_str()) else { return false };
+    let ps = st.pairs.lock().unwrap();
+    ps.active.iter().find(|q| q.id == id).is_some_and(|q| crate::pair::verify(q, nonce, &st.boot, &host_name(), sig))
+}
+
+/// Pending requests come from the file (`gembala pair` writes them while the daemon runs); active pairs only change
+/// here, under the same file lock, so memory and file stay one list.
+fn pair_method(st: &State, m: &str, p: &Value) -> Res {
+    if !st.headless {
+        return Err("not_headless");
+    }
+    let path = crate::pair::path();
+    let mut mem = st.pairs.lock().unwrap();
+    crate::pair::locked(&path, || {
+        let mut file = crate::pair::load(&path);
+        file.active = mem.active.clone();
+        if m != "pair.list" {
+            let id = p["id"].as_str().unwrap_or_default();
+            let found = match m {
+                "pair.approve" => file.pending.iter().position(|q| q.id == id).map(|i| {
+                    let q = file.pending.remove(i);
+                    file.active.retain(|a| a.id != q.id && a.key != q.key);
+                    file.active.push(q);
+                }),
+                "pair.reject" => file.pending.iter().position(|q| q.id == id).map(|i| drop(file.pending.remove(i))),
+                // removing the last one puts the host back to "first pair is trusted" (BRD FR-114 (7), SEC-44 (2))
+                _ => file.active.iter().position(|q| q.id == id).map(|i| drop(file.active.remove(i))),
+            };
+            if found.is_none() {
+                return Ok(Err("not_found"));
+            }
+            crate::pair::save(&path, &file)?;
+        }
+        *mem = file;
+        Ok(Ok(crate::pair::public(&mem)))
+    })
+    .map_err(|_| "io")?
+}
+
+fn hello(st: &State, chan: Chan, peer: i32, signed: bool, tainted: bool, nonce: Option<&str>, p: &Value) -> Res {
     if p["proto"].as_u64() != Some(PROTO) {
         return Err("version_mismatch");
     }
@@ -803,7 +881,8 @@ fn hello(st: &State, chan: Chan, peer: i32, signed: bool, tainted: bool, p: &Val
                     || match (&st.secret, p["secret"].as_str()) {
                         (Some(a), Some(b)) => ct_eq(a.as_bytes(), b.as_bytes()),
                         _ => false,
-                    });
+                    }
+                    || (st.headless && paired(st, nonce, &p["pair"])));
             if pane.is_some() || !ok {
                 return Err("unauthorized");
             }
@@ -899,6 +978,8 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
         "cc.sessions" => structured::sessions(st, p),
         "cc.resume" => structured::resume(st, p),
         "cc.stale" => structured::stale(st, p),
+        // FR-114 (SEC-44 (2)): devices of this host, approved or removed from a paired UI (layar 47)
+        "pair.list" | "pair.approve" | "pair.reject" | "pair.remove" => pair_method(st, m, p),
         "pane.list" => {
             let panes = st.panes.lock().unwrap();
             let mut ids: Vec<_> = panes.keys().copied().collect();
@@ -3942,9 +4023,12 @@ fn idle_exit(st: Arc<State>) {
     let mut strikes = 0;
     loop {
         thread::sleep(Duration::from_secs(every));
-        let busy = st.panes.lock().unwrap().values().any(|p| match &p.kind { PaneKind::Terminal(t) => pty::busy(&t.master, t.sid).is_some(), PaneKind::Structured(cc) => cc.pid.load(Ordering::Acquire) > 0 }) || !st.harness.lock().unwrap().is_empty();
+        // FR-114: a host's panes are left running while the laptop is closed, so any pane keeps a headless daemon up
+        let busy = if st.headless { !st.panes.lock().unwrap().is_empty() } else { st.panes.lock().unwrap().values().any(|p| match &p.kind { PaneKind::Terminal(t) => pty::busy(&t.master, t.sid).is_some(), PaneKind::Structured(cc) => cc.pid.load(Ordering::Acquire) > 0 }) } || !st.harness.lock().unwrap().is_empty();
         strikes = if st.ui_clients.load(Ordering::Relaxed) == 0 && !busy { strikes + 1 } else { 0 };
-        if strikes >= 2 {
+        // headless and empty: 10 minutes, so the next `bridge` usually finds it alive
+        let limit = if st.headless { (600 / every.max(1)).max(2) } else { 2 };
+        if strikes >= limit {
             eprintln!("daemon exit: no UI and every pane idle");
             save_logs(&st, &mut HashMap::new());
             std::process::exit(0);

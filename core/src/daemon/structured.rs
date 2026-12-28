@@ -1606,7 +1606,7 @@ mod tests {
 
     fn state() -> Arc<State> {
         Arc::new(State {
-            panes: Mutex::default(), next: AtomicU64::new(1), secret: None, ui_req: None,
+            panes: Mutex::default(), next: AtomicU64::new(1), secret: None, headless: false, pairs: Mutex::default(), ui_req: None,
             pane_sock: String::new(), ui_clients: AtomicUsize::new(0), ui_txs: Mutex::default(),
             ui_next: AtomicU64::new(1), config: Mutex::new(Value::Null),
             profiles: Mutex::new(profile::builtin()), accounts: Mutex::default(), addons: Mutex::default(),

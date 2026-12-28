@@ -19,6 +19,7 @@ mod msg;
 mod os;
 mod omp_rpc;
 mod outbox;
+mod pair;
 mod profile;
 mod pty;
 mod recipe;
@@ -29,11 +30,15 @@ mod snap;
 mod tasks;
 
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::fd::FromRawFd;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: gembala daemon [--secret-fd N | --secret-sock <path>]
+const USAGE: &str = "usage: gembala daemon [--secret-fd N | --secret-sock <path> | --headless]
+       gembala bridge
+       gembala --version
+       gembala pair < {\"pub\":…,\"name\":…,\"id\":…}
+       gembala unpair <id>
        gembala send <pane> <message…> [--queue] [--note] [--parent <msg_id>] [--reply-to <msg_id>] [--model <id>] [--effort <level>]
        gembala wait [<pane>] [--reply <msg_id> [--while-working]] [--pattern <regex>] [--timeout <seconds>]
        gembala read <pane> [-n <lines>]
@@ -50,6 +55,18 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str).unwrap_or_default() {
         "daemon" => daemon(&args[1..]),
+        // FR-114: the add-host check reads the host's version over ssh
+        "--version" | "version" => {
+            println!("gembala {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
+        // FR-114: run on a host by `ssh -T <host> gembala bridge`; the app's UI channel over ssh stdio
+        "bridge" => bridge(),
+        "pair" => pair_cli(),
+        "unpair" => match &args[1..] {
+            [id] => unpair_cli(id),
+            _ => usage(),
+        },
         "hook" => hook(&args[1..]),
         // FR-98, SEC-20: runs an agent inside a Landlock domain (internal, not in USAGE; a wrapper prefix)
         "jail" => jail::main(&args[1..]),
@@ -83,8 +100,14 @@ enum Handoff {
 /// `--secret-fd N`: inherited descriptor (test scripts, UI fallback). `--secret-sock <path>`: socket owned by the UI when the daemon
 /// runs as a helper app through `open` (FR-20); the secret is only written when the socket owner is this bundle's `gembala-ui`.
 fn daemon(args: &[String]) -> ExitCode {
+    let mut headless = false;
     let handoff = match args {
         [] => None,
+        // FR-114: no UI launched it, so no secret; the UI channel takes paired Macs only (SEC-44)
+        [f] if f == "--headless" => {
+            headless = true;
+            None
+        }
         [f, n] if f == "--secret-fd" => match n.parse::<i32>() {
             Ok(n) if n > 2 => Some(Handoff::Fd(n)),
             _ => return usage(),
@@ -96,7 +119,7 @@ fn daemon(args: &[String]) -> ExitCode {
     let res = rundir::ensure_private_dir(&dir).and_then(|_| {
         let secret = handoff.as_ref().map(|_| daemon::new_secret()).transpose()?;
         let s = secret.clone();
-        daemon::run(&dir, secret, move || {
+        daemon::run(&dir, secret, headless, move || {
             let (Some(h), Some(s)) = (handoff, s) else { return };
             if let Err(e) = hand_over(h, &s) {
                 // without a handover nobody can use the UI channel: the daemon is useless
@@ -491,6 +514,120 @@ fn hand_over(h: Handoff, secret: &str) -> std::io::Result<()> {
 fn usage() -> ExitCode {
     eprintln!("{USAGE}");
     ExitCode::from(2)
+}
+
+/// FR-114: stdio <-> the host daemon's UI channel, starting a headless daemon when none runs. Only carries bytes: the
+/// pair proof and every other check are the daemon's (SEC-44).
+fn bridge() -> ExitCode {
+    let dir = daemon::default_dir();
+    let s = match ipc::ui_stream(&dir).or_else(|_| start_headless(&dir)) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("gembala bridge: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (Ok(mut from), Ok(mut to)) = (s.try_clone(), s.try_clone()) else { return ExitCode::FAILURE };
+    std::thread::spawn(move || {
+        pump(&mut std::io::stdin().lock(), &mut to);
+        let _ = s.shutdown(std::net::Shutdown::Write); // ssh closed: the daemon sees the client leave
+    });
+    pump(&mut from, &mut std::io::stdout().lock());
+    ExitCode::SUCCESS
+}
+
+/// Forward each read as it comes. Not `io::copy`: on Linux it splices stdin into the socket in the kernel, and a
+/// request sat there until ssh closed stdin (found on a real Ubuntu host, 28 Dec 2026).
+fn pump(r: &mut impl Read, w: &mut impl Write) {
+    let mut buf = [0u8; 16 * 1024];
+    while let Ok(n) = r.read(&mut buf) {
+        if n == 0 || w.write_all(&buf[..n]).and_then(|_| w.flush()).is_err() {
+            break;
+        }
+    }
+}
+
+fn start_headless(dir: &std::path::Path) -> std::io::Result<std::os::unix::net::UnixStream> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    rundir::ensure_private_dir(dir)?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let log = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(dir.join("headless.log"))?;
+    let mut c = Command::new(std::env::current_exe()?);
+    c.args(["daemon", "--headless"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
+    // own session: the daemon and its panes outlive this ssh session's bridge
+    unsafe {
+        c.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+    }
+    c.spawn()?;
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if let Ok(s) = ipc::ui_stream(dir) {
+            return Ok(s);
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "headless daemon did not start"))
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// FR-114 (SEC-44 (1)): one JSON line on stdin, never arguments, so the key doesn't show in a process list. Prints
+/// `{"status":"paired"|"pending"}` or `{"error":…}`.
+fn pair_cli() -> ExitCode {
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+    let path = pair::path();
+    let r = pair::request(&line, now_secs()).and_then(|p| {
+        pair::locked(&path, || {
+            let mut ps = pair::load(&path);
+            let status = pair::add(&mut ps, p);
+            pair::save(&path, &ps).map(|_| status)
+        })
+        .map_err(|_| "io")
+    });
+    match r {
+        Ok(s) => {
+            println!("{}", serde_json::json!({"status": s}));
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            println!("{}", serde_json::json!({"error": e}));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Manual cleanup on the host. A running daemon keeps its active list until it restarts (SEC-44 (3)); the app removes
+/// a pair through `pair.remove` instead.
+fn unpair_cli(id: &str) -> ExitCode {
+    let path = pair::path();
+    let r = pair::locked(&path, || {
+        let mut ps = pair::load(&path);
+        let n = ps.active.len() + ps.pending.len();
+        ps.active.retain(|p| p.id != id);
+        ps.pending.retain(|p| p.id != id);
+        let gone = n != ps.active.len() + ps.pending.len();
+        if gone {
+            pair::save(&path, &ps)?;
+        }
+        Ok(gone)
+    });
+    match r {
+        Ok(true) => {
+            eprintln!("dihapus; daemon yang sedang jalan baru lupa setelah restart");
+            ExitCode::SUCCESS
+        }
+        Ok(false) => {
+            eprintln!("id {id} tidak ada");
+            ExitCode::FAILURE
+        }
+        Err(e) => {
+            eprintln!("gembala unpair: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(test)]
