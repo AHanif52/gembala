@@ -36,6 +36,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: gembala daemon [--secret-fd N | --secret-sock <path> | --headless]
        gembala bridge
+       gembala --version
        gembala pair < {\"pub\":…,\"name\":…,\"id\":…}
        gembala unpair <id>
        gembala send <pane> <message…> [--queue] [--note] [--parent <msg_id>] [--reply-to <msg_id>] [--model <id>] [--effort <level>]
@@ -54,6 +55,11 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str).unwrap_or_default() {
         "daemon" => daemon(&args[1..]),
+        // FR-114: the add-host check reads the host's version over ssh
+        "--version" | "version" => {
+            println!("gembala {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
         // FR-114: run on a host by `ssh -T <host> gembala bridge`; the app's UI channel over ssh stdio
         "bridge" => bridge(),
         "pair" => pair_cli(),
