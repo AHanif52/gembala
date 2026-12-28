@@ -433,7 +433,7 @@ fn pair_key(host: &str) -> io::Result<SigningKey> {
 /// SEC-44: per-host 16-hex pair id in the login store; created on first use.
 fn pair_id(host: &str) -> io::Result<String> {
     let account = format!("pair-id:{host}");
-    if let Some(id) = secret_get(&account).filter(|s| !s.is_empty()) {
+    if let Some(id) = secret_get(&account).filter(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
         return Ok(id);
     }
     let id: String = random_bytes::<8>()?.iter().map(|b| format!("{b:02x}")).collect();
@@ -471,7 +471,13 @@ fn parse_pair_response(stdout: &[u8]) -> io::Result<String> {
     let text = String::from_utf8_lossy(stdout);
     let first = text.lines().next().unwrap_or("");
     let v: Value = serde_json::from_str(first).map_err(|_| err("invalid_pair_response"))?;
-    v["status"].as_str().map(str::to_string).ok_or_else(|| err("missing_pair_status"))
+    if let Some(status) = v["status"].as_str() {
+        return Ok(status.to_string());
+    }
+    if let Some(code) = v["error"].as_str() {
+        return Err(err(code));
+    }
+    Err(err("missing_pair_status"))
 }
 
 /// FR-114 / SEC-44: register this Mac's public key on `name` via `ssh -T <name> gembala pair`.
@@ -495,6 +501,11 @@ pub fn pair_host(name: &str) -> io::Result<String> {
     }
     let out = child.wait_with_output()?;
     if !out.status.success() {
+        if let Err(e) = parse_pair_response(&out.stdout)
+            && !matches!(e.to_string().as_str(), "invalid_pair_response" | "missing_pair_status")
+        {
+            return Err(e);
+        }
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(err(if stderr.is_empty() { format!("ssh exited with {}", out.status) } else { stderr }));
     }
@@ -641,7 +652,8 @@ impl Client {
         }
         let v: Value = serde_json::from_str(&l).map_err(|_| err("bad_challenge"))?;
         let Some(res) = v.get("result") else {
-            return Err(err(v["error"]["code"].as_str().unwrap_or("error")));
+            let code = v["error"]["code"].as_str().unwrap_or("error");
+            return Err(err(if code == "hello_required" { "host_outdated" } else { code }));
         };
         let (Some(nonce), Some(boot), Some(host), Some(pairs_fp)) =
             (res["nonce"].as_str(), res["boot"].as_str(), res["host"].as_str(), res["pairs_fp"].as_str())
@@ -652,7 +664,7 @@ impl Client {
         let hello = json!({
             "id": 1,
             "method": "hello",
-            "params": {"proto": 2, "client": "ui", "pair": {"id": pair_id, "sig": STANDARD.encode(sig.to_bytes())}}
+            "params": {"proto": 1, "client": "ui", "pair": {"id": pair_id, "sig": STANDARD.encode(sig.to_bytes())}}
         });
         writeln!(w, "{hello}").and_then(|()| w.flush())?;
         l.clear();
@@ -818,7 +830,7 @@ mod tests {
             let hello: Value = serde_json::from_str(&l).unwrap();
             assert_eq!(hello["id"], 1);
             assert_eq!(hello["method"], "hello");
-            assert_eq!(hello["params"]["proto"], 2);
+            assert_eq!(hello["params"]["proto"], 1);
             assert_eq!(hello["params"]["client"], "ui");
             assert_eq!(hello["params"]["pair"]["id"], "0123456789abcdef");
             let sig_bytes: [u8; 64] = STANDARD.decode(hello["params"]["pair"]["sig"].as_str().unwrap()).unwrap().try_into().unwrap();
@@ -827,7 +839,7 @@ mod tests {
             assert!(vk.verify(expected.as_bytes(), &sig).is_ok());
 
             // (e) hello result
-            writeln!(s2c_w, "{}", json!({"id": 1, "result": {"proto": 2, "boot": boot, "signed": false}})).unwrap();
+            writeln!(s2c_w, "{}", json!({"id": 1, "result": {"proto": 1, "boot": boot, "signed": false}})).unwrap();
 
             // push one event and answer one normal RPC call
             writeln!(s2c_w, "{}", json!({"event": "pane.output", "pane": 7})).unwrap();
@@ -876,6 +888,25 @@ mod tests {
         assert_eq!(err.to_string(), "unauthorized");
     }
 
+    /// FR-114: pre-FR-114 host replies `hello_required` to `pair.challenge` → mapped to `host_outdated`.
+    #[test]
+    fn host_handshake_host_lama_jadi_host_outdated() {
+        let (c2s_r, c2s_w) = io::pipe().unwrap();
+        let (s2c_r, mut s2c_w) = io::pipe().unwrap();
+        let key = SigningKey::from_bytes(&[9u8; 32]);
+
+        let server = thread::spawn(move || {
+            let mut r = BufReader::new(c2s_r);
+            let mut l = String::new();
+            r.read_line(&mut l).unwrap();
+            writeln!(s2c_w, "{}", json!({"id": 0, "error": {"code": "hello_required"}})).unwrap();
+        });
+
+        let err = Client::open_host(s2c_r, Box::new(c2s_w), "abcdef0123456789", &key, Arc::new(|_| {}), Arc::default()).err().unwrap();
+        server.join().unwrap();
+        assert_eq!(err.to_string(), "host_outdated");
+    }
+
     #[test]
     fn host_name_dan_pair_response() {
         assert!(host_name_ok("devbox"));
@@ -885,6 +916,8 @@ mod tests {
         }
         assert_eq!(parse_pair_response(b"{\"status\":\"paired\"}\n").unwrap(), "paired");
         assert_eq!(parse_pair_response(b"{\"status\":\"pending\"}\n").unwrap(), "pending");
+        assert_eq!(parse_pair_response(b"{\"error\":\"bad_key\"}\n").err().unwrap().to_string(), "bad_key");
+        assert_eq!(parse_pair_response(b"{\"error\":\"bad_id\"}\n").err().unwrap().to_string(), "bad_id");
         assert!(parse_pair_response(b"not-json").is_err());
         assert!(parse_pair_response(b"{\"ok\":true}").is_err());
     }
