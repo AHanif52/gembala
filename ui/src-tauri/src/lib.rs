@@ -294,17 +294,31 @@ async fn daemon_call(app: tauri::AppHandle, method: String, params: Value, host:
     .map_err(|e| e.to_string())?
 }
 
+/// FR-114: probe SSH reachability, remote `gembala` path/version, linger, and OS.
+#[tauri::command]
+async fn host_check(name: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || daemon::check_host(&name).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// FR-114 / SEC-44: forget a remote host's pairing key and id from the login store.
+#[tauri::command]
+fn host_forget(name: String) -> Result<(), String> {
+    daemon::forget_host(&name).map_err(|e| e.to_string())
+}
+
 /// FR-114 / SEC-44: pair this Mac with a remote SSH host (`gembala pair`).
 #[tauri::command]
-async fn host_pair(name: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || daemon::pair_host(&name).map_err(|e| e.to_string()))
+async fn host_pair(name: String, bin: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || daemon::pair_host(&name, bin.as_deref()).map_err(|e| e.to_string()))
         .await
         .map_err(|e| e.to_string())?
 }
 
 /// FR-114 / SEC-44: open an SSH bridge client to `name` and register it in the daemon map.
 #[tauri::command]
-async fn host_connect(app: tauri::AppHandle, name: String, interactive: Option<bool>) -> Result<Value, String> {
+async fn host_connect(app: tauri::AppHandle, name: String, interactive: Option<bool>, bin: Option<String>) -> Result<Value, String> {
     if !daemon::host_name_ok(&name) {
         return Err("invalid_host".into());
     }
@@ -315,7 +329,7 @@ async fn host_connect(app: tauri::AppHandle, name: String, interactive: Option<b
         let emit: daemon::OnEvent = Arc::new(move |v| {
             let _ = app2.emit("daemon", tag_host(v, &host_ev));
         });
-        let c = Arc::new(daemon::connect_host(&name, emit, interactive).map_err(|e| e.to_string())?);
+        let c = Arc::new(daemon::connect_host(&name, emit, interactive, bin.as_deref()).map_err(|e| e.to_string())?);
         let pairs_fp = c.pairs_fp.clone();
         let stderr = c.stderr.lock().unwrap().trim().to_string();
         let old = app.state::<Daemon>().0.lock().unwrap().insert(name, c);
@@ -959,7 +973,7 @@ pub fn run() {
                 w.app_handle().exit(0);
             }
         })
-        .invoke_handler(tauri::generate_handler![daemon_call, host_pair, host_connect, host_disconnect, quit, open_url, md_file_action, reveal_dir, shortcuts, badge, attention, forget_secret, save_paste, forget_paste, notify_pane, withdraw, pick_files, pick_folder, resolve_paths, copy_text, paste_text, shot_window, list_dir, list_commands, shell_history, git_branches, npm_scripts, proc_list, system_lang, take_opened])
+        .invoke_handler(tauri::generate_handler![daemon_call, host_check, host_forget, host_pair, host_connect, host_disconnect, quit, open_url, md_file_action, reveal_dir, shortcuts, badge, attention, forget_secret, save_paste, forget_paste, notify_pane, withdraw, pick_files, pick_folder, resolve_paths, copy_text, paste_text, shot_window, list_dir, list_commands, shell_history, git_branches, npm_scripts, proc_list, system_lang, take_opened])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|app, ev| {

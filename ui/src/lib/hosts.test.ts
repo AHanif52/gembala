@@ -1,0 +1,104 @@
+// @ts-nocheck -- run by `npm test` (node --test), not part of the app build
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { evaluateHostFlow, hostNameOk, needsInteractiveSsh, parseHostVersion, shortFp } from "./hosts.ts";
+
+test("hostNameOk rejects invalid and reserved names", () => {
+  assert.equal(hostNameOk("devbox"), true);
+  assert.equal(hostNameOk("aufa@10.0.4.12"), true);
+  for (const bad of ["", "   ", "local", "-oProxyCommand=id", "dev box", "a\nb"]) {
+    assert.equal(hostNameOk(bad), false, bad);
+  }
+});
+
+test("parseHostVersion and shortFp", () => {
+  assert.equal(parseHostVersion("gembala 0.1.18"), "0.1.18");
+  assert.equal(parseHostVersion("v0.2.0"), "0.2.0");
+  assert.equal(parseHostVersion(""), "");
+  assert.equal(shortFp("deadbeef0123456789"), "deadbeef");
+});
+
+test("SSH interactive failure offers terminal command `ssh <name> true`", () => {
+  assert.equal(needsInteractiveSsh("Host key verification failed."), true);
+  assert.equal(needsInteractiveSsh("Permission denied (publickey,password)."), true);
+  assert.equal(needsInteractiveSsh("BatchMode enabled, cannot prompt"), true);
+  assert.equal(needsInteractiveSsh("ssh: Could not resolve hostname nope"), false);
+
+  const v = evaluateHostFlow({ name: "devbox", appVer: "0.1.18", checkError: "Host key verification failed.\n" });
+  assert.equal(v.card, "ssh_interactive");
+  assert.equal(v.terminalCmd, "ssh devbox true");
+  assert.equal(v.steps[0].state, "fail");
+  assert.equal(v.canAdd, false);
+  assert.equal(v.canRetry, true);
+
+  const dns = evaluateHostFlow({ name: "nope", appVer: "0.1.18", checkError: "Could not resolve hostname nope" });
+  assert.equal(dns.card, "ssh_error");
+  assert.equal(dns.terminalCmd, undefined);
+});
+
+test("missing gembala shows install card; older version or host_outdated shows outdated card", () => {
+  const missing = evaluateHostFlow({
+    name: "devbox",
+    appVer: "0.1.18",
+    check: { ssh: true, gembala: "", version: "", linger: "yes", os: "Linux" },
+  });
+  assert.equal(missing.card, "install");
+  assert.equal(missing.steps[0].state, "ok");
+  assert.equal(missing.steps[1].state, "fail");
+  assert.equal(missing.canAdd, false);
+
+  const oldVer = evaluateHostFlow({
+    name: "devbox",
+    appVer: "0.1.18",
+    check: { ssh: true, gembala: "/usr/local/bin/gembala", version: "gembala 0.1.17", linger: "yes", os: "Linux" },
+  });
+  assert.equal(oldVer.card, "outdated");
+  assert.equal(oldVer.steps[1].state, "fail");
+  assert.equal(oldVer.bin, "/usr/local/bin/gembala");
+
+  const outdatedConnect = evaluateHostFlow({
+    name: "devbox",
+    appVer: "0.1.18",
+    check: { ssh: true, gembala: "/usr/local/bin/gembala", version: "", linger: "yes", os: "Linux" },
+    pairError: "host_outdated",
+  });
+  assert.equal(outdatedConnect.card, "outdated");
+  assert.equal(outdatedConnect.steps[1].state, "fail");
+});
+
+test("linger=no warns but still allows pairing and adding", () => {
+  const v = evaluateHostFlow({
+    name: "devbox",
+    appVer: "0.1.18",
+    check: { ssh: true, gembala: "/home/u/.local/bin/gembala", version: "0.1.18", linger: "no", os: "Linux" },
+    pairStatus: "paired",
+  });
+  assert.equal(v.steps[2].state, "warn");
+  assert.equal(v.steps[3].state, "ok");
+  assert.equal(v.card, "linger");
+  assert.equal(v.canAdd, true);
+  assert.equal(v.bin, "/home/u/.local/bin/gembala");
+});
+
+test("pending and paired flows", () => {
+  const pending = evaluateHostFlow({
+    name: "devbox",
+    appVer: "0.1.18",
+    check: { ssh: true, gembala: "/usr/local/bin/gembala", version: "0.1.18", linger: "yes", os: "Linux" },
+    pairStatus: "pending",
+  });
+  assert.equal(pending.card, "pair_pending");
+  assert.equal(pending.steps[3].state, "warn");
+  assert.equal(pending.canAdd, false);
+  assert.equal(pending.canRetry, true);
+
+  const ok = evaluateHostFlow({
+    name: "devbox",
+    appVer: "0.1.18",
+    check: { ssh: true, gembala: "/usr/local/bin/gembala", version: "0.1.18", linger: "unknown", os: "Linux" },
+    pairStatus: "paired",
+  });
+  assert.equal(ok.card, "paired");
+  assert.equal(ok.steps.every((s) => s.state === "ok"), true);
+  assert.equal(ok.canAdd, true);
+});

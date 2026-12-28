@@ -1,0 +1,443 @@
+<script lang="ts">
+  // FR-114 / SEC-44: Add SSH host dialog (mockups 43 + 44).
+  import { invoke } from "@tauri-apps/api/core";
+  import { evaluateHostFlow, hostNameOk, LINGER_CMD, type HostCheck } from "./hosts";
+  import { errText, t } from "./i18n/state.svelte";
+
+  let {
+    appVer,
+    onTerminal,
+    onAdded,
+    onClose,
+  }: {
+    appVer: string;
+    onTerminal: (cmd: string) => void;
+    onAdded: (h: { name: string; bin: string }) => void;
+    onClose: () => void;
+  } = $props();
+
+  let name = $state("");
+  let checking = $state(false);
+  let pairing = $state(false);
+  let check = $state<HostCheck | null>(null);
+  let checkError = $state("");
+  let pairStatus = $state<"paired" | "pending" | null>(null);
+  let pairError = $state("");
+  let copied = $state("");
+  let connectedHere = $state("");
+  let runSeq = 0;
+
+  const trimmed = $derived(name.trim());
+  const valid = $derived(hostNameOk(trimmed));
+  const busy = $derived(checking || pairing);
+  const view = $derived(
+    evaluateHostFlow({
+      name: trimmed,
+      appVer,
+      checking,
+      pairing,
+      check,
+      checkError,
+      pairStatus,
+      pairError,
+    }),
+  );
+
+  function dropTempConn() {
+    if (!connectedHere) return;
+    const h = connectedHere;
+    connectedHere = "";
+    invoke("host_disconnect", { name: h }).catch(() => {});
+  }
+
+  function resetState() {
+    runSeq += 1;
+    checking = false;
+    pairing = false;
+    check = null;
+    checkError = "";
+    pairStatus = null;
+    pairError = "";
+    copied = "";
+    dropTempConn();
+  }
+
+  function cancel() {
+    dropTempConn();
+    onClose();
+  }
+
+  async function copyCmd(cmd: string) {
+    const ok = await invoke("copy_text", { text: cmd }).then(() => true, () => false);
+    copied = ok ? cmd : "";
+  }
+
+  async function runCheck() {
+    if (!valid || busy) return;
+    resetState();
+    const seq = runSeq;
+    const target = trimmed;
+    checking = true;
+    let res: HostCheck;
+    try {
+      res = await invoke<HostCheck>("host_check", { name: target });
+    } catch (e) {
+      if (seq !== runSeq) return;
+      checking = false;
+      checkError = String(e);
+      return;
+    }
+    if (seq !== runSeq) return;
+    checking = false;
+    check = res;
+
+    // Evaluate check before pairing: missing binary or older version stops here.
+    const afterCheck = evaluateHostFlow({ name: target, appVer, check: res });
+    if (afterCheck.card === "install" || afterCheck.card === "outdated") return;
+
+    pairing = true;
+    try {
+      const status = await invoke<string>("host_pair", { name: target, bin: afterCheck.bin });
+      if (seq !== runSeq) return;
+      if (status === "pending") {
+        pairStatus = "pending";
+        pairing = false;
+        return;
+      }
+      // Verify the bridge handshake immediately so pre-FR-114 daemons surface `host_outdated` here.
+      await invoke("host_connect", { name: target, interactive: false, bin: afterCheck.bin });
+      if (seq !== runSeq) {
+        invoke("host_disconnect", { name: target }).catch(() => {});
+        return;
+      }
+      connectedHere = target;
+      pairStatus = "paired";
+    } catch (e) {
+      if (seq !== runSeq) return;
+      pairError = String(e);
+    } finally {
+      if (seq === runSeq) pairing = false;
+    }
+  }
+
+  function finish() {
+    if (!view.canAdd) return;
+    connectedHere = ""; // hand the live connection over to the caller
+    onAdded({ name: trimmed, bin: view.bin });
+  }
+
+  function stepLabel(id: "ssh" | "gembala" | "linger" | "pair"): string {
+    const h = trimmed || "host";
+    if (id === "ssh") return t("host.step.ssh");
+    if (id === "gembala") return t("host.step.gembala", { host: h });
+    if (id === "linger") return t("host.step.linger");
+    return t("host.step.pair", { host: h });
+  }
+
+  const glyph = (st: string) => (st === "ok" ? "✓" : st === "fail" ? "✕" : st === "warn" ? "!" : st === "busy" ? "◌" : "○");
+
+  function onKey(e: KeyboardEvent) {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      cancel();
+    } else if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      if (view.canAdd) finish();
+      else runCheck();
+    }
+  }
+</script>
+
+<div class="veil" role="presentation" onpointerdown={cancel}></div>
+<div class="card" role="dialog" aria-modal="true" aria-label={t("host.title")} tabindex="-1" onkeydown={onKey}>
+  <div class="head"><strong>{t("host.title")}</strong></div>
+  <p class="hint">{t("host.sub")}</p>
+
+  <div class="line">
+    <!-- svelte-ignore a11y_autofocus -->
+    <input
+      class="grow mono"
+      bind:value={name}
+      oninput={resetState}
+      placeholder={t("host.inputPh")}
+      aria-label={t("host.inputAria")}
+      spellcheck="false"
+      autofocus
+    />
+    <button class="mini" disabled={!valid || busy} onclick={runCheck}>
+      {view.canRetry ? t("host.checkAgain") : t("host.check")}
+    </button>
+  </div>
+
+  <ul class="steps">
+    {#each view.steps as s (s.id)}
+      <li class={s.state}>
+        <span class="ico">{glyph(s.state)}</span>
+        <span class="lbl">{stepLabel(s.id)}</span>
+        <span class="det mono">{s.detail || (s.state === "idle" ? "—" : "")}</span>
+      </li>
+    {/each}
+  </ul>
+
+  {#if view.card === "ssh_interactive"}
+    <div class="box warn">
+      <p>{t("host.card.sshAuth")}</p>
+      {#if view.detail}<pre class="mono">{view.detail}</pre>{/if}
+      {#if view.terminalCmd}
+        <div class="box-acts">
+          <button class="mini go" onclick={() => onTerminal(view.terminalCmd!)}>{t("host.card.openTerm")}</button>
+        </div>
+      {/if}
+    </div>
+  {:else if view.card === "ssh_error"}
+    <div class="box bad">
+      <p>{t("host.card.sshErr", { host: trimmed })}</p>
+      {#if view.detail}<pre class="mono">{view.detail}</pre>{/if}
+    </div>
+  {:else if view.card === "install"}
+    <div class="box bad">
+      <p>{t("host.card.install", { ver: appVer, host: trimmed })}</p>
+      {#if view.os === "Darwin"}
+        {@const cmd = "brew install ahanif52/gembala/gembala"}
+        <div class="cmdrow">
+          <code class="mono">{cmd}</code>
+          <button class="mini" onclick={() => copyCmd(cmd)}>{copied === cmd ? t("common.copied") : t("host.copy")}</button>
+        </div>
+      {/if}
+      <p class="sub">{t("host.card.installNote")}</p>
+    </div>
+  {:else if view.card === "outdated"}
+    <div class="box bad">
+      <p>{t("host.card.outdated", { ver: appVer, host: trimmed })}</p>
+      {#if view.os === "Darwin"}
+        {@const cmd = "brew upgrade gembala"}
+        <div class="cmdrow">
+          <code class="mono">{cmd}</code>
+          <button class="mini" onclick={() => copyCmd(cmd)}>{copied === cmd ? t("common.copied") : t("host.copy")}</button>
+        </div>
+      {/if}
+    </div>
+  {:else if view.card === "linger"}
+    <div class="box warn">
+      <p>{t("host.card.linger", { host: trimmed })}</p>
+      <div class="cmdrow">
+        <code class="mono">{LINGER_CMD}</code>
+        <button class="mini" onclick={() => copyCmd(LINGER_CMD)}>{copied === LINGER_CMD ? t("common.copied") : t("host.copy")}</button>
+      </div>
+    </div>
+  {:else if view.card === "pair_pending"}
+    <div class="box warn">
+      <p>{t("host.card.pending")}</p>
+    </div>
+  {:else if view.card === "pair_error"}
+    <div class="box bad">
+      <p>{t("host.card.pairErr", { err: errText(view.detail) })}</p>
+    </div>
+  {:else if view.card === "paired"}
+    <div class="box info">
+      <p>{t("host.card.paired", { host: trimmed })}</p>
+    </div>
+  {/if}
+
+  <div class="acts">
+    <button class="mini" onclick={cancel}>{t("common.cancel")} <span class="k">Esc</span></button>
+    {#if view.canAdd}
+      <button class="mini go" onclick={finish}>{t("host.add")} <span class="k">Enter</span></button>
+    {:else}
+      <button class="mini go" disabled={!valid || busy} onclick={runCheck}>
+        {view.canRetry ? t("host.checkAgain") : t("host.check")} <span class="k">Enter</span>
+      </button>
+    {/if}
+  </div>
+</div>
+
+<style>
+  .veil {
+    position: absolute;
+    inset: 0;
+    z-index: 7;
+    background: rgba(0, 0, 0, 0.35);
+  }
+  .card {
+    position: absolute;
+    left: 50%;
+    top: 48px;
+    transform: translateX(-50%);
+    z-index: 8;
+    width: min(520px, 92%);
+    max-height: calc(100% - 96px);
+    overflow: auto;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 16px 18px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--card);
+    color: var(--fg);
+    font: 13px system-ui, -apple-system, sans-serif;
+  }
+  .head {
+    font-size: 14px;
+  }
+  .hint {
+    margin: 0;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+  .line {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  input {
+    box-sizing: border-box;
+    padding: 6px 8px;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    background: var(--bg);
+    color: var(--fg);
+    font: 13px system-ui, -apple-system, sans-serif;
+  }
+  .grow {
+    flex: 1;
+    min-width: 0;
+  }
+  .mono {
+    font: 12px "SF Mono", Menlo, monospace;
+  }
+  .steps {
+    list-style: none;
+    margin: 2px 0;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .steps li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+  }
+  .steps li.idle {
+    color: var(--muted);
+  }
+  .steps .ico {
+    width: 14px;
+    text-align: center;
+    flex: none;
+  }
+  .steps li.ok .ico {
+    color: var(--tx-green, #16a34a);
+  }
+  .steps li.fail .ico,
+  .steps li.fail .lbl {
+    color: var(--tx-red, #dc2626);
+  }
+  .steps li.warn .ico {
+    color: var(--tx-amber, #d97706);
+  }
+  .steps li.busy .ico {
+    color: var(--accent, #3b82f6);
+  }
+  .steps .lbl {
+    flex: 1;
+    min-width: 0;
+  }
+  .steps .det {
+    color: var(--muted);
+    max-width: 210px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--bg);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+  .box p {
+    margin: 0;
+  }
+  .box .sub {
+    color: var(--muted);
+  }
+  .box.bad {
+    border-color: var(--tx-red, #dc2626);
+  }
+  .box.warn {
+    border-color: var(--tx-amber, #d97706);
+  }
+  .box.info {
+    color: var(--muted);
+  }
+  .box pre {
+    margin: 0;
+    padding: 6px 8px;
+    max-height: 120px;
+    overflow: auto;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--card);
+    color: var(--muted);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .cmdrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--card);
+  }
+  .cmdrow code {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--fg);
+  }
+  .box-acts {
+    display: flex;
+    justify-content: flex-start;
+  }
+  .acts {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .mini {
+    padding: 4px 10px;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    background: var(--bg);
+    color: var(--fg);
+    font: 12px system-ui, -apple-system, sans-serif;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .mini:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .mini.go {
+    border-color: var(--accent, #3b82f6);
+  }
+  .k {
+    margin-left: 4px;
+    color: var(--muted);
+    font-size: 11px;
+  }
+</style>

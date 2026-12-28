@@ -9,6 +9,7 @@
   import { pretty, type Account, type Agent, type Config, type Profile, type Ui } from "./config";
   import { newer, type Upd } from "./update";
   import { lineDiff } from "./diff";
+  import { shortFp, type HostItem, type PairList } from "./hosts";
   import RecipeSummary from "./RecipeSummary.svelte";
   import type { AiAsk, AiDraft } from "./harness";
   import { errText, loc, t, tn, tOr } from "./i18n/state.svelte";
@@ -35,6 +36,10 @@
     onreport = () => {},
     onresetHints = () => {},
     onwhatsnew = () => {},
+    hosts = [],
+    onAddHost = () => {},
+    onRemoveHost = () => {},
+    onReconnect = () => {},
   }: {
     cfg: Config;
     workspaces?: { id: string; name: string; accounts?: Record<string, string> }[]; // FR-78: MCP and plugins per workspace
@@ -56,6 +61,10 @@
     onreport?: () => void; // FR-100: open the report dialog
     onresetHints?: () => void; // FR-101: show the one-time helper hint again
     onwhatsnew?: () => void; // FR-103: reopen bundled release notes
+    hosts?: HostItem[]; // FR-114: configured remote SSH hosts
+    onAddHost?: () => void;
+    onRemoveHost?: (name: string) => void;
+    onReconnect?: (name: string) => void;
   } = $props();
 
   // FR-61: Claude Code accounts (own config folder through CLAUDE_CONFIG_DIR); Utama is always there
@@ -237,7 +246,35 @@
     await invoke("quit");
   }
 
-  const SECTIONS = ["umum", "tampilan", "agent", "pintasan", "toolbar", "harness", "telegram", "keamanan", "proses", "versi", "diagnostik"] as const;
+  const SECTIONS = ["umum", "tampilan", "agent", "pintasan", "toolbar", "harness", "telegram", "host", "keamanan", "proses", "versi", "diagnostik"] as const;
+  // FR-114: paired devices and remote daemon version per connected SSH host
+  let hostPairs = $state<Record<string, PairList>>({});
+  let hostVer = $state<Record<string, string>>({});
+  let hostErr = $state("");
+  let hostDelAsk = $state("");
+  let devDelAsk = $state("");
+  const hostStateCls = (s: HostItem["state"]) => (s === "ok" ? "approved" : s === "outdated" ? "broken" : "changed");
+  const pairDate = (since: number) => (since ? new Date(since * 1000).toLocaleDateString(loc(), { day: "numeric", month: "short", year: "numeric" }) : "");
+  async function loadHostPairs(name: string) {
+    const [pl, info] = await Promise.all([
+      call("pair.list", {}, name).catch(() => null),
+      call("daemon.info", {}, name).catch(() => null),
+    ]);
+    if (pl && Array.isArray(pl.active)) hostPairs = { ...hostPairs, [name]: pl };
+    if (info?.daemon) hostVer = { ...hostVer, [name]: String(info.daemon) };
+  }
+  async function pairAct(host: string, method: "pair.approve" | "pair.reject" | "pair.remove", id: string) {
+    hostErr = "";
+    devDelAsk = "";
+    const r = await call(method, { id }, host).catch((e) => ({ error: String(e) }));
+    if (r?.error) return void (hostErr = errText(r.error, r.args));
+    if (r && Array.isArray(r.active)) hostPairs = { ...hostPairs, [host]: r };
+    else loadHostPairs(host);
+  }
+  $effect(() => {
+    if (sec !== "host") return;
+    for (const h of hosts) if (h.state === "ok") loadHostPairs(h.name);
+  });
   // FR-60: Gembala-owned processes, refreshed every 2 seconds while this section is open
   type Proc = { pid: number; ppid: number; rss_kb: number; cpu: number; role: string; name: string };
   // label: set.proc.role.<role>, keterangan: set.proc.role.<role>Sub
@@ -1431,6 +1468,85 @@
           {#if tgErr || tg.error}<span class="m err" role="alert">{tgErr || errText(tg.error)}</span>{/if}
           <p class="warnbox">⚠ {t("set.tg.risk")}</p>
         {/if}
+      {:else if sec === "host"}
+        <!-- FR-114 / SEC-44: SSH hosts and paired devices (mockups 46 + 47) -->
+        <h4>
+          {t("set.host.title")}<span class="hint">{t("set.host.sub")}</span>
+          <button class="mini pri" onclick={onAddHost}>{t("set.host.add")}</button>
+        </h4>
+        {#if hostErr}<div class="errs" role="alert"><span>{hostErr}</span></div>{/if}
+        <section>
+          {#each hosts as h (h.name)}
+            {@const sub = [hostVer[h.name] ? `gembala ${hostVer[h.name]}` : "", h.bin && h.bin !== "gembala" ? h.bin : ""].filter(Boolean).join(" · ")}
+            <div class="row">
+              <span>
+                <span class="name">{h.name} <span class="st {hostStateCls(h.state)}">{t(`set.host.st.${h.state}`)}</span></span>
+                {#if sub}<small>{sub}</small>{/if}
+              </span>
+              {#if hostDelAsk === h.name}
+                <span class="acts">
+                  {t("set.host.removeAsk", { host: h.name })}
+                  <button class="mini" onclick={() => (hostDelAsk = "")}>{t("common.cancel")}</button>
+                  <button class="mini danger" onclick={() => ((hostDelAsk = ""), onRemoveHost(h.name))}>{t("set.host.remove")}</button>
+                </span>
+              {:else}
+                <span class="acts">
+                  {#if h.state === "lost" || h.state === "outdated"}
+                    <button class="mini" onclick={() => onReconnect(h.name)}>{t("set.host.reconnect")}</button>
+                  {/if}
+                  <button class="mini danger" onclick={() => (hostDelAsk = h.name)}>{t("set.host.remove")}</button>
+                </span>
+              {/if}
+            </div>
+          {:else}
+            <div class="row"><span>{t("set.host.empty")}</span></div>
+          {/each}
+        </section>
+        {#each hosts.filter((h) => h.state === "ok") as h (h.name)}
+          {@const pl = hostPairs[h.name]}
+          <h4>
+            {t("set.host.devices", { host: h.name })}<span class="hint">{t("set.host.devicesSub")}</span>
+            {#if pl?.fp}<span class="m hfp">{t("set.host.fp", { fp: shortFp(pl.fp) })}</span>{/if}
+          </h4>
+          <section>
+            {#if !pl}
+              <div class="row"><span>{t("common.loading")}</span></div>
+            {:else if !pl.active.length && !pl.pending.length}
+              <div class="row"><span>{t("set.host.noDevices")}</span></div>
+            {:else}
+              {#each pl.active as p (p.id)}
+                {@const dk = `${h.name}:${p.id}`}
+                <div class="row">
+                  <span>
+                    <span class="name">{p.name || p.id} <span class="st approved">{t("set.host.paired")}</span>{#if p.since}<span class="st">{pairDate(p.since)}</span>{/if}</span>
+                    <small><code>{p.id}</code></small>
+                  </span>
+                  <span class="acts">
+                    {#if devDelAsk === dk}
+                      <button class="mini" onclick={() => (devDelAsk = "")}>{t("common.cancel")}</button>
+                      <button class="mini danger" onclick={() => pairAct(h.name, "pair.remove", p.id)}>{t("set.host.removeDevSure")}</button>
+                    {:else}
+                      <button class="mini" onclick={() => (devDelAsk = dk)}>{t("set.host.removeDev")}</button>
+                    {/if}
+                  </span>
+                </div>
+              {/each}
+              {#each pl.pending as p (p.id)}
+                <div class="row">
+                  <span>
+                    <span class="name">{p.name || p.id} <span class="st changed">{t("set.host.pending")}</span>{#if p.since}<span class="st">{pairDate(p.since)}</span>{/if}</span>
+                    <small>{t("set.host.pendingSub")}</small>
+                  </span>
+                  <span class="acts">
+                    <button class="mini" onclick={() => pairAct(h.name, "pair.reject", p.id)}>{t("set.host.reject")}</button>
+                    <button class="mini pri" onclick={() => pairAct(h.name, "pair.approve", p.id)}>{t("set.host.approve")}</button>
+                  </span>
+                </div>
+              {/each}
+            {/if}
+          </section>
+        {/each}
+        <p class="note">{t("set.host.note")}</p>
       {:else if sec === "keamanan"}
         <!-- Gembala.pen 36: values come from the daemon's rules, not retyped; cross-workspace exception
              belum ada di daemon (msg.rs same_workspace), jadi tombol "+ Pengecualian" tidak dibuat -->
@@ -1911,6 +2027,10 @@
   h4 > .hint {
     color: var(--muted);
     font-size: 12px;
+    font-weight: 400;
+  }
+  h4 > .hfp {
+    margin-left: auto;
     font-weight: 400;
   }
   /* Gembala.pen 31: back to the parent page from the account sub-page */

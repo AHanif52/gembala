@@ -407,6 +407,89 @@ pub(crate) fn host_name_ok(name: &str) -> bool {
     !name.is_empty() && name != "local" && !name.starts_with('-') && !name.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// FR-114: remote `gembala` binary path; defaults to `"gembala"`, custom paths must be absolute and shell-safe.
+pub(crate) fn remote_bin(bin: Option<&str>) -> io::Result<&str> {
+    let Some(b) = bin.filter(|s| !s.is_empty() && *s != "gembala") else {
+        return Ok("gembala");
+    };
+    if b.starts_with('/') && b.bytes().all(|c| c.is_ascii_alphanumeric() || b"/._-+@:".contains(&c)) {
+        Ok(b)
+    } else {
+        Err(err("invalid_bin"))
+    }
+}
+
+const HOST_CHECK_SCRIPT: &str = r#"g=$(command -v gembala 2>/dev/null || true)
+if [ -z "$g" ]; then
+  for p in "$HOME/.local/bin/gembala" /usr/local/bin/gembala; do
+    if [ -x "$p" ]; then g=$p; break; fi
+  done
+fi
+v=""
+if [ -n "$g" ]; then
+  v=$("$g" --version 2>/dev/null | head -n 1 || true)
+fi
+l=$(loginctl show-user "${USER:-$(id -un)}" -p Linger --value 2>/dev/null | head -n 1 || true)
+case "$l" in yes|no) ;; *) l=unknown ;; esac
+o=$(uname -s 2>/dev/null || true)
+esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\r\n'; }
+printf '{"ssh":true,"gembala":"%s","version":"%s","linger":"%s","os":"%s"}\n' "$(esc "$g")" "$(esc "$v")" "$l" "$(esc "$o")"
+"#;
+
+fn parse_host_check(stdout: &[u8]) -> io::Result<Value> {
+    let text = String::from_utf8_lossy(stdout);
+    let v = text
+        .lines()
+        .rev()
+        .find_map(|l| serde_json::from_str::<Value>(l.trim()).ok().filter(|v| v.get("ssh").and_then(Value::as_bool) == Some(true)))
+        .ok_or_else(|| err("invalid_host_check"))?;
+    let linger = match v["linger"].as_str() {
+        Some("yes") => "yes",
+        Some("no") => "no",
+        _ => "unknown",
+    };
+    Ok(json!({
+        "ssh": true,
+        "gembala": v["gembala"].as_str().unwrap_or(""),
+        "version": v["version"].as_str().unwrap_or(""),
+        "linger": linger,
+        "os": v["os"].as_str().unwrap_or(""),
+    }))
+}
+
+/// FR-114: probe SSH reachability, remote `gembala` path/version, systemd linger, and OS in one round trip.
+pub fn check_host(name: &str) -> io::Result<Value> {
+    if !host_name_ok(name) {
+        return Err(err("invalid_host"));
+    }
+    let mut child = Command::new("/usr/bin/ssh")
+        .args(["-T", "-o", "BatchMode=yes", "--", name, "sh", "-s"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(HOST_CHECK_SCRIPT.as_bytes())?;
+    }
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        let cap = out.stderr.len().min(16 * 1024);
+        let stderr = String::from_utf8_lossy(&out.stderr[..cap]).trim().to_string();
+        return Err(err(if stderr.is_empty() { format!("ssh exited with {}", out.status) } else { stderr }));
+    }
+    parse_host_check(&out.stdout)
+}
+
+/// FR-114 / SEC-44: forget this host's pairing key and id from the login store.
+pub fn forget_host(name: &str) -> io::Result<()> {
+    if !host_name_ok(name) {
+        return Err(err("invalid_host"));
+    }
+    secret_forget(&format!("pair:{name}"));
+    secret_forget(&format!("pair-id:{name}"));
+    Ok(())
+}
+
 fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
     let mut buf = [0u8; N];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut buf)?;
@@ -480,18 +563,19 @@ fn parse_pair_response(stdout: &[u8]) -> io::Result<String> {
     Err(err("missing_pair_status"))
 }
 
-/// FR-114 / SEC-44: register this Mac's public key on `name` via `ssh -T <name> gembala pair`.
+/// FR-114 / SEC-44: register this Mac's public key on `name` via `ssh -T <name> <bin> pair`.
 /// Returns `"paired"` or `"pending"`. Private key never leaves the login store / memory.
-pub fn pair_host(name: &str) -> io::Result<String> {
+pub fn pair_host(name: &str, bin: Option<&str>) -> io::Result<String> {
     if !host_name_ok(name) {
         return Err(err("invalid_host"));
     }
+    let bin = remote_bin(bin)?;
     let id = pair_id(name)?;
     let key = pair_key(name)?;
     let pub_b64 = STANDARD.encode(key.verifying_key().to_bytes());
     let req = json!({"pub": pub_b64, "name": machine_name(), "id": id});
     let mut child = Command::new("/usr/bin/ssh")
-        .args(["-T", "--", name, "gembala", "pair"])
+        .args(["-T", "--", name, bin, "pair"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -529,16 +613,17 @@ fn drain_stderr<R: Read>(mut r: R, buf: &Mutex<String>) {
     }
 }
 
-/// FR-114 / SEC-44: connect to a remote host's daemon over `ssh -T ... gembala bridge`.
-pub fn connect_host(name: &str, on_event: OnEvent, interactive: bool) -> io::Result<Client> {
+/// FR-114 / SEC-44: connect to a remote host's daemon over `ssh -T ... <bin> bridge`.
+pub fn connect_host(name: &str, on_event: OnEvent, interactive: bool, bin: Option<&str>) -> io::Result<Client> {
     if !host_name_ok(name) {
         return Err(err("invalid_host"));
     }
+    let bin = remote_bin(bin)?;
     let id = pair_id(name)?;
     let key = pair_key(name)?;
     let batch = if interactive { "BatchMode=no" } else { "BatchMode=yes" };
     let mut child = Command::new("/usr/bin/ssh")
-        .args(["-T", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", "-o", batch, "--", name, "gembala", "bridge"])
+        .args(["-T", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", "-o", batch, "--", name, bin, "bridge"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -920,5 +1005,35 @@ mod tests {
         assert_eq!(parse_pair_response(b"{\"error\":\"bad_id\"}\n").err().unwrap().to_string(), "bad_id");
         assert!(parse_pair_response(b"not-json").is_err());
         assert!(parse_pair_response(b"{\"ok\":true}").is_err());
+    }
+
+    #[test]
+    fn host_check_parse_dan_validasi_bin() {
+        assert_eq!(remote_bin(None).unwrap(), "gembala");
+        assert_eq!(remote_bin(Some("")).unwrap(), "gembala");
+        assert_eq!(remote_bin(Some("gembala")).unwrap(), "gembala");
+        assert_eq!(remote_bin(Some("/home/u/.local/bin/gembala")).unwrap(), "/home/u/.local/bin/gembala");
+        for bad in ["relative/gembala", "/bin/gembala;id", "/bin/gem bala", "/bin/gembala\nid", "-oProxy=x"] {
+            assert!(remote_bin(Some(bad)).is_err(), "{bad}");
+        }
+
+        let raw = b"Welcome banner\n{\"ssh\":true,\"gembala\":\"/usr/local/bin/gembala\",\"version\":\"gembala 0.1.18\",\"linger\":\"yes\",\"os\":\"Linux\"}\n";
+        let got = parse_host_check(raw).unwrap();
+        assert_eq!(got, json!({"ssh": true, "gembala": "/usr/local/bin/gembala", "version": "gembala 0.1.18", "linger": "yes", "os": "Linux"}));
+
+        let weird = parse_host_check(b"{\"ssh\":true,\"linger\":\"weird\"}\n").unwrap();
+        assert_eq!(weird["linger"], "unknown");
+        assert_eq!(weird["gembala"], "");
+        assert!(parse_host_check(b"not json").is_err());
+        assert!(parse_host_check(b"{\"ssh\":false}").is_err());
+
+        // run the actual POSIX check script against local /bin/sh to verify it emits valid JSON
+        let mut child = Command::new("/bin/sh").arg("-s").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(HOST_CHECK_SCRIPT.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let parsed = parse_host_check(&out.stdout).unwrap();
+        assert_eq!(parsed["ssh"], true);
+        assert!(!parsed["os"].as_str().unwrap().is_empty());
     }
 }
