@@ -78,6 +78,25 @@ pub fn bind_abstract(name: &str) -> io::Result<std::os::unix::net::UnixListener>
     Ok(unsafe { std::os::unix::net::UnixListener::from_raw_fd(fd) })
 }
 
+/// The daemon's UI channel in `dir`: the abstract socket `ui.addr` names (Linux lapis 1), else `ui.sock`. Same lookup as
+/// the app's (`ui/src-tauri/src/daemon.rs` `ui_stream`); `gembala bridge` (FR-114) uses it on a host.
+pub fn ui_stream(dir: &std::path::Path) -> io::Result<UnixStream> {
+    #[cfg(target_os = "linux")]
+    if let Ok(s) = std::fs::read_to_string(dir.join("ui.addr")) {
+        use std::os::fd::FromRawFd;
+        if let Ok((sa, len)) = addr(s.trim()) {
+            let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+            if fd != -1 {
+                if unsafe { libc::connect(fd, (&raw const sa).cast(), len) } == 0 {
+                    return Ok(unsafe { UnixStream::from_raw_fd(fd) });
+                }
+                unsafe { libc::close(fd) };
+            }
+        }
+    }
+    UnixStream::connect(dir.join("ui.sock"))
+}
+
 /// `SO_PEERPIDFD` (Linux 6.5+): a pidfd pins the pid, so `/proc/<pid>` can't be reused by another process between
 /// `SO_PEERCRED` and the reads below.
 #[cfg(target_os = "linux")]
