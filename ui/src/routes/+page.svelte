@@ -47,9 +47,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { resolveLang, waitingReasonKey } from "$lib/i18n";
   import { errText, i18n, loc, t as tt, tn as ttn, tOr } from "$lib/i18n/state.svelte";
   import type { Key } from "$lib/i18n";
+  import { cleanHosts, nextSlot, retryIn, slotOf, type Host, type HostState } from "$lib/remote";
 
   type Tab = { id: string; title: string; tree: Node; focus: number; color?: string; parent?: string; opener?: number; helpersOpen?: boolean; restOpen?: boolean; shellsOpen?: boolean; grid?: string[]; gridRows?: boolean; gridRatio?: { x: number; y: number } };
-  type Ws = { id: string; name: string; root: string; tabs: Tab[]; collapsed?: boolean; accounts?: Record<string, string>; color?: string | null; brief?: string }; // FR-61: default account per agent; FR-44: block color; FR-13: brief
+  type Ws = { id: string; name: string; root: string; tabs: Tab[]; collapsed?: boolean; accounts?: Record<string, string>; color?: string | null; brief?: string; host?: string }; // FR-61: default account per agent; FR-44: block color; FR-13: brief; FR-114: on an SSH host
   /// Per-pane data to restore (FR-45): profile and folder, no screen content (SEC-13).
   type Meta = {
     profile: string;
@@ -144,6 +145,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const tabStatus = (t: Tab) => worst(panes(t.tree));
 
   let wss = $state<Ws[]>([]);
+  // FR-114: SSH hosts (saved in the layout) and their connection; a host pane's id carries its slot ($lib/remote)
+  let hosts = $state<Host[]>([]);
+  let hostState = $state<Record<string, HostState>>({});
+  let hostTry = $state<Record<string, { n: number; at: number; why: string }>>({}); // reconnect try count, next try (ms), last ssh error
+  const hostOf = (p: number) => (slotOf(p) ? hosts.find((h) => h.slot === slotOf(p)) : undefined);
+  /// the pane lives on a host this window can't reach now: its screen stays as last seen (mockup 45)
+  const paneCut = (p: number) => { const h = hostOf(p); return !!h && hostState[h.name] !== "ok"; };
   let at = $state({ ws: 0, tab: 0 });
   let meta = $state<Record<number, Meta>>({});
   let blockedAt = $state<Record<number, number>>({}); // FR-65: sejak kapan pane butuh izin
@@ -1193,7 +1201,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const acct = (opts.account as string | undefined) || w?.accounts?.[agent === "shell" ? "claude" : agent] || undefined;
     // FR-13: the workspace brief goes into the launch hint of every agent in that workspace
     const brief = agent !== "shell" ? w?.brief : undefined;
-    const r = await call("pane.create", { workspace: ws?.id, ...opts, session, account: acct, brief });
+    // FR-114: a host workspace opens its panes on that host (the reply's id already carries the host's slot)
+    const r = await call("pane.create", { workspace: ws?.id, ...opts, session, account: acct, brief }, w?.host);
     // FR-13: a read-only role on an agent without tool limits = only a hint, flagged in the pane head
     const roleWarn = ["koordinator", "planner", "reviewer"].includes(opts.role as string) && agent !== "claude";
     meta[r.pane] = { profile, cwd: null, agent, name: r.name, aliases: r.aliases, session, sig: sig(profile), acct, roleWarn, hist: r.hist, saver: r.saver === true };
@@ -1705,14 +1714,18 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
   /// FR-46: confirm only when a process is still running
   async function askQuitAll() {
-    const ids: number[] = await call("pane.list");
-    const infos = await Promise.all(ids.map((pane) => call("pane.info", { pane })));
-    quitAsk = infos.filter((i) => i.busy).length;
+    // FR-114: "all" = this Mac and every connected host (decided 28 Dec 2026); a host pane id routes by itself
+    const on = hosts.filter((h) => hostState[h.name] === "ok").map((h) => h.name);
+    const lists: number[][] = await Promise.all([call("pane.list"), ...on.map((h) => call("pane.list", {}, h).catch(() => []))]);
+    const infos = await Promise.all(lists.flat().map((pane) => call("pane.info", { pane }).catch(() => null)));
+    quitAsk = infos.filter((i) => i?.busy).length;
     if (!quitAsk) quitAll();
   }
 
   async function quitAll() {
     quitAsk = 0;
+    const on = hosts.filter((h) => hostState[h.name] === "ok").map((h) => h.name);
+    await Promise.all(on.map((h) => call("daemon.stop", {}, h).catch(() => {})));
     await call("daemon.stop").catch(() => {});
     await invoke("quit");
   }
@@ -2564,6 +2577,22 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     await newTab(undefined, wss.length - 1);
   }
 
+  /// FR-114: a workspace on a host starts in the host's home (no folder picker: it would show this Mac's folders)
+  async function addHostWorkspace(host: string) {
+    wss.push({ id: uid(), name: host, root: "~", tabs: [], color: nextColor(wss), host });
+    await newTab(undefined, wss.length - 1);
+  }
+
+  /// FR-114: sidebar groups, this Mac first (mockup 42); none while no host is added
+  const hostGroups = $derived([{ key: "", name: tt("host.thisMac") }, ...hosts.map((h) => ({ key: h.name, name: h.name }))]);
+  const hostLine = (name: string) => {
+    const st = hostState[name];
+    if (st === "ok") return tt("host.on");
+    if (st === "outdated") return tt("host.outdated");
+    if (st === "connecting") return tt("host.connecting");
+    return tt("host.lostRetry", { s: Math.max(0, Math.ceil(((hostTry[name]?.at ?? now) - now) / 1000)) });
+  };
+
   async function askRemoveWorkspace(wi: number) {
     if (wss.length < 2) return;
     const ids = withUnder(wss[wi].tabs.flatMap((t) => panes(t.tree))).filter((p) => !dead[p]);
@@ -2634,6 +2663,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         color: COLORS.some((c) => c === w.color) ? w.color : w.color === null ? null : undefined,
         // FR-61: only valid account ids (checked again by the daemon when opening a pane)
         brief: typeof w.brief === "string" && w.brief.trim() ? w.brief.slice(0, 4000) : undefined,
+        host: typeof w.host === "string" && hosts.some((h) => h.name === w.host) ? w.host : undefined,
         accounts: Object.fromEntries(Object.entries(w.accounts ?? {}).filter(([k, v]) => /^[a-z]+$/.test(k) && typeof v === "string" && /^[a-z0-9-]{1,32}$/.test(v))),
         tabs: w.tabs
           .filter((t: any) => typeof t?.id === "string" && valid(t.tree))
@@ -2662,6 +2692,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     boot = (await call("daemon.info")).boot;
     const saved = await call("layout.load");
     const alive = new Set<number>(await call("pane.list"));
+    hosts = cleanHosts(saved?.hosts);
     const restored = sanitize(saved);
     if (restored.length) {
       const sameBoot = saved.boot === boot;
@@ -2670,6 +2701,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       for (const w of restored)
         for (const t of w.tabs)
           for (const p of panes(t.tree)) {
+            // FR-114: a host pane outlives this Mac's daemon; connectHost decides whether it's still there
+            if (hostOf(p)) {
+              meta[p] = oldMeta[p] ?? { profile: "shell", cwd: null, agent: "", name: "" };
+              continue;
+            }
             if (sameBoot && alive.has(p)) {
               meta[p] = oldMeta[p] ?? { profile: "shell", cwd: null, agent: "", name: "" };
               alive.delete(p);
@@ -2701,7 +2737,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       const a = saved.at ?? {};
       at = wss[a.ws]?.tabs[a.tab] ? { ws: a.ws, tab: a.tab } : { ws: 0, tab: 0 };
       if (typeof saved.side === "number") sideW = Math.min(480, Math.max(160, saved.side));
-      if (typeof saved.panel === "number") panelW = Math.min(1600, Math.max(320, saved.panel));      return;
+      if (typeof saved.panel === "number") panelW = Math.min(1600, Math.max(320, saved.panel));
+      for (const h of hosts) void connectHost(h);
+      return;
     }
     wss = [{ id: uid(), name: "default", root: "~", tabs: [], color: FIRST }];
     const ids = [...alive];
@@ -2710,6 +2748,57 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     at = { ws: 0, tab: 0 };
     freshInstall = true; // FR-103: this is the "new install" the welcome card below belongs to
     welcome = await call("agents.detect", {}).catch(() => []);
+  }
+
+  /// FR-114: connect (or reconnect) a host. Its panes in the layout that the host no longer has close like exited
+  /// panes; the ones it still has attach again; the ones the layout lost show in the host's workspace.
+  async function connectHost(h: Host) {
+    if (hostState[h.name] === "connecting") return;
+    hostState[h.name] = "connecting";
+    try {
+      await invoke("host_connect", { name: h.name, slot: h.slot, bin: h.bin ?? null });
+      const ids: number[] = await call("pane.list", {}, h.name);
+      hostState[h.name] = "ok";
+      delete hostTry[h.name];
+      const mine = wss.flatMap((w) => w.tabs.flatMap((t) => panes(t.tree))).filter((p) => slotOf(p) === h.slot);
+      for (const p of mine) ids.includes(p) ? tiles[p]?.reattach() : onexit(p);
+      const extra = ids.filter((p) => !mine.includes(p));
+      if (!extra.length) return;
+      let w = wss.find((x) => x.host === h.name);
+      if (!w) wss.push((w = { id: uid(), name: h.name, root: "~", tabs: [], color: nextColor(wss), host: h.name }));
+      for (const p of extra) w.tabs.push({ id: uid(), title: "", tree: { pane: p }, focus: p });
+    } catch (e) {
+      const why = errText(e);
+      hostState[h.name] = why.includes("host_outdated") ? "outdated" : "lost";
+      const n = (hostTry[h.name]?.n ?? -1) + 1;
+      hostTry[h.name] = { n, at: Date.now() + retryIn(n) * 1000, why };
+    }
+  }
+
+  /// FR-114: ssh dropped. The panes keep running on the host; tries again by itself (poll), or now from the card.
+  function hostLost(name: string) {
+    if (!hosts.some((h) => h.name === name)) return;
+    hostState[name] = "lost";
+    hostTry[name] = { n: 0, at: Date.now() + retryIn(0) * 1000, why: hostTry[name]?.why ?? "" };
+  }
+
+  /// FR-114: paired through the dialog (HostDialog): saved with a new slot, then connected
+  function addHost(name: string, bin?: string) {
+    if (!hosts.some((h) => h.name === name)) hosts.push(bin ? { name, bin, slot: nextSlot(hosts) } : { name, slot: nextSlot(hosts) });
+    void connectHost(hosts.find((h) => h.name === name)!);
+  }
+
+  /// FR-114: forget a host. `host_forget` takes this Mac's pair off the host while connected, then drops the Keychain
+  /// keys; the host's panes keep running there until stopped.
+  async function removeHost(name: string) {
+    if (!hosts.some((x) => x.name === name)) return;
+    await invoke("host_forget", { name }).catch(() => {});
+    await invoke("host_disconnect", { name }).catch(() => {});
+    for (const w of wss) if (w.host === name) for (const t of [...w.tabs]) for (const p of panes(t.tree)) onexit(p);
+    wss = wss.filter((w) => w.host !== name || w.tabs.length);
+    hosts = hosts.filter((x) => x.name !== name);
+    delete hostState[name];
+    delete hostTry[name];
   }
 
   // FR-65, FR-99 P2: "Butuh lu" = every pane needing permission, the message cards waiting for a human, and a harness run
@@ -3114,7 +3203,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   // save the layout half a second after the last change (SEC-13: no screen content)
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => {
-    const body = JSON.stringify({ version: 1, boot, at, side: sideW, panel: panelW, workspaces: wss, panes: Object.fromEntries(Object.entries(meta).map(([id, { waitingShell, reason, ...pane }]) => [id, pane])) });
+    const body = JSON.stringify({ version: 1, boot, at, side: sideW, panel: panelW, hosts, workspaces: wss, panes: Object.fromEntries(Object.entries(meta).map(([id, { waitingShell, reason, ...pane }]) => [id, pane])) });
     if (!wss.length || !boot) return;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => call("layout.save", { layout: JSON.parse(body) }).catch(() => {}), 500);
@@ -3123,7 +3212,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   // folder and process of each pane for the tab title, subtitle, and agent icon (FR-52)
   async function poll() {
     now = Date.now();
-    const ids = Object.keys(meta).map(Number).filter((p) => !dead[p]);
+    // FR-114: a lost host tries again on its own schedule; an outdated one waits for an update
+    for (const h of hosts) if (hostState[h.name] === "lost" && now >= (hostTry[h.name]?.at ?? 0)) void connectHost(h);
+    const ids = Object.keys(meta).map(Number).filter((p) => !dead[p] && !paneCut(p));
     // sent all at once (the daemon client multiplexes by id), not waiting one by one (TECH 19 Responsive)
     const infos = await Promise.all(ids.map((p) => call("pane.info", { pane: p }).catch(() => null)));
     for (const [k, p] of ids.entries()) {
@@ -3222,7 +3313,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
           });
         }
       }
-      if (payload.event === "daemon.lost") onLost();
+      // FR-114: a host's ssh dropping is that host's business; only this Mac's daemon going is the old "lost"
+      if (payload.event === "daemon.lost") payload.host && payload.host !== "local" ? hostLost(payload.host) : onLost();
       if (payload.event === "msg.event") (onMsgEvent(payload.params), refreshMsgs().then(sweep));
       if (payload.event === "harness.state") onRun(payload.params);
       if (payload.event === "harness.notice") runNotice(payload.params);
@@ -3378,7 +3470,22 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     <!-- FR-44/FR-65/FR-99 P2: the wait strip has its own component; the pane and flow actions stay with this page. -->
     <NeedStrip rows={needList} {simple} nextKey={combo("pane.attention.next")} titleOf={needTitle} iconOf={needIcon} dotOf={dotOf}
       paramsOf={rowParams} subOf={needSub} ageOf={(at) => ago(now - at)} onneed={goNeed} onsend={sendNow} />
+    {#each hosts.length ? hostGroups : [{ key: "", name: "" }] as g (g.key)}
+    {#if hosts.length}
+      <!-- FR-114: host = top level of the sidebar (mockup 42); click a cut host = try now -->
+      <div class="hostg" class:cut={!!g.key && hostState[g.key] !== "ok"}>
+        <span class="hico" aria-hidden="true">{g.key ? "▤" : "▭"}</span>
+        <span class="hname" title={g.key}>{g.name}</span>
+        {#if g.key}
+          {@const st = hostState[g.key]}
+          <button class="hst {st ?? 'lost'}" title={hostTry[g.key]?.why || g.key}
+            onclick={() => st !== "ok" && st !== "connecting" && connectHost(hosts.find((h) => h.name === g.key)!)}>{hostLine(g.key)}</button>
+          <button class="hadd" title={tt("host.addWs")} aria-label={tt("host.addWs")} disabled={st !== "ok"} onclick={() => addHostWorkspace(g.key)}>+</button>
+        {/if}
+      </div>
+    {/if}
     {#each wss as w, wi (w.id)}
+    {#if (w.host ?? "") === g.key}
       <!-- FR-44: click the title = expand/collapse; rename through right click or the palette -->
       {@const liftWs = dragging?.kind === "ws" && dragging.wi === wi}
       <!-- FR-44: colored workspace block (mockup-warna-tab variant D) -->
@@ -3506,6 +3613,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         {/each}
       {/if}
       </div>
+    {/if}
+    {/each}
     {/each}
     <!-- FR-99 P1: used rarely, so it sits quietly under the list -->
     <button class="add wsnew" onclick={addWorkspace}>+ {simple ? tt("side.addProject") : "Workspace"}</button>
@@ -3796,6 +3905,18 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                   document.querySelector<HTMLTextAreaElement>(`[data-editor="${pane}"]`)?.focus();
                   return true;
                 }} />
+              {/if}
+              {#if paneCut(pane)}
+                {@const h = hostOf(pane)!}
+                <!-- FR-114 mockup 45: the host keeps the pane running; this is the last screen seen -->
+                <div class="hostcut" role="alert">
+                  <b>{tt(hostState[h.name] === "outdated" ? "host.cutOldTitle" : "host.cutTitle", { host: h.name })}</b>
+                  <p>{tt(hostState[h.name] === "outdated" ? "host.cutOldBody" : "host.cutBody", { host: h.name, pane: meta[pane]?.name ?? "" })}</p>
+                  {#if hostState[h.name] !== "outdated"}
+                    <code>{hostLine(h.name)}{hostTry[h.name]?.n ? ` · ${tt("host.try", { n: hostTry[h.name].n + 1 })}` : ""}{hostTry[h.name]?.why ? `\n${hostTry[h.name].why.split("\n")[0].slice(0, 160)}` : ""}</code>
+                  {/if}
+                  <button disabled={hostState[h.name] === "connecting"} onclick={() => connectHost(h)}>{tt("host.connectNow")}</button>
+                </div>
               {/if}
               </div>
             </div>
@@ -5511,6 +5632,101 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     display: flex;
     flex-direction: column;
     gap: 2px;
+  }
+  /* FR-114 mockup 45: card over a host pane whose ssh is down */
+  .hostcut {
+    position: absolute;
+    left: 50%;
+    top: 30%;
+    transform: translateX(-50%);
+    z-index: 5;
+    width: min(380px, 90%);
+    box-sizing: border-box;
+    padding: 14px 16px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--fg);
+    font: 13px system-ui, -apple-system, sans-serif;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  }
+  .hostcut p {
+    margin: 8px 0;
+    color: var(--muted);
+    line-height: 1.45;
+  }
+  .hostcut code {
+    display: block;
+    font-family: "SF Mono", Menlo, monospace;
+    white-space: pre-wrap;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .hostcut button {
+    display: block;
+    margin: 10px 0 0 auto;
+    padding: 5px 12px;
+    border: 1px solid #3b82f6;
+    border-radius: 5px;
+    background: none;
+    color: var(--fg);
+    font: inherit;
+    cursor: pointer;
+  }
+  /* FR-114: host header above its workspaces (mockup 42) */
+  .hostg {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 10px 2px 2px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .hostg .hico {
+    color: var(--muted);
+  }
+  .hostg .hname {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .hostg .hst {
+    margin-left: auto;
+    border: 0;
+    background: none;
+    padding: 0;
+    font: inherit;
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .hostg .hst::before {
+    content: "●";
+    margin-right: 4px;
+    color: #f59e0b;
+  }
+  .hostg .hst.ok::before {
+    color: #22c55e;
+  }
+  .hostg .hst.connecting::before {
+    color: var(--muted);
+  }
+  .hostg.cut .hst {
+    cursor: pointer;
+  }
+  .hostg .hadd {
+    border: 0;
+    background: none;
+    padding: 0 2px;
+    font: inherit;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .hostg .hadd:disabled {
+    opacity: 0.4;
+    cursor: default;
   }
   .wsg.red { --c: #ef4444; }
   .wsg.orange { --c: #f97316; }

@@ -13,6 +13,11 @@ const LOCAL: &str = "local";
 
 struct Daemon(Mutex<HashMap<String, Arc<daemon::Client>>>);
 
+/// FR-114: a host pane's id in the webview = slot × SLOT + its id on the host, so the UI keeps one numeric pane id
+/// space. The slot is the UI's (saved with the host in layout.json); a local daemon run never reaches SLOT panes.
+const SLOT: u64 = 1_000_000;
+struct Slots(Mutex<HashMap<u64, String>>);
+
 /// The webview may only call pane methods; other human actions are added per feature.
 const ALLOWED: &[&str] =
     &["pane.list", "pane.create", "pane.write", "pane.resize", "pane.attach", "pane.close", "pane.info", "pane.kill", "daemon.stop", "config.get", "config.set", "agents.detect", "daemon.info", "layout.load", "layout.save", "daemon.reset", "git.status", "git.diff", "md.read", "md.write", "pane.rename", "pane.agent_output", "profile.save", "profile.reset", "keys.set",
@@ -247,6 +252,31 @@ fn tag_host(mut v: Value, host: &str) -> Value {
     v
 }
 
+/// Rewrite pane ids in a host's reply or event (`enc`) or in a request to it (`!enc`).
+/// ponytail: pane ids are found by key (pane, from_pane, to_pane); messaging between hosts comes later.
+fn map_panes(v: &mut Value, slot: u64, enc: bool) {
+    match v {
+        Value::Object(m) => {
+            for (k, x) in m.iter_mut() {
+                match (k.as_str(), x.as_u64()) {
+                    ("pane" | "from_pane" | "to_pane", Some(n)) => *x = json!(map_pane(n, slot, enc)),
+                    _ => map_panes(x, slot, enc),
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| map_panes(x, slot, enc)),
+        _ => {}
+    }
+}
+
+fn map_pane(n: u64, slot: u64, enc: bool) -> u64 {
+    match (enc, n) {
+        (_, 0) => 0, // "no pane"
+        (true, n) => slot * SLOT + n,
+        (false, n) => n % SLOT,
+    }
+}
+
 fn get_host(clients: &HashMap<String, Arc<daemon::Client>>, host: &str) -> Result<Arc<daemon::Client>, String> {
     clients
         .get(host)
@@ -260,9 +290,27 @@ async fn daemon_call(app: tauri::AppHandle, method: String, params: Value, host:
     if !ALLOWED.contains(&method.as_str()) {
         return Err("method_not_allowed".into());
     }
-    let host = host.filter(|h| !h.is_empty()).unwrap_or_else(|| LOCAL.into());
     tauri::async_runtime::spawn_blocking(move || {
+        // FR-114: a host pane's id picks its host; otherwise `host`, default this Mac
+        let slots = app.state::<Slots>();
+        let (host, slot) = {
+            let slots = slots.0.lock().unwrap();
+            match params["pane"].as_u64().filter(|n| *n >= SLOT) {
+                Some(n) => (slots.get(&(n / SLOT)).cloned().ok_or("host_not_connected")?, n / SLOT),
+                None => match host.filter(|h| !h.is_empty() && h != LOCAL) {
+                    Some(h) => {
+                        let slot = slots.iter().find(|(_, v)| **v == h).map(|(k, _)| *k).ok_or("host_not_connected")?;
+                        (h, slot)
+                    }
+                    None => (LOCAL.to_string(), 0),
+                },
+            }
+        };
         let st = app.state::<Daemon>();
+        let mut params = params;
+        if slot != 0 {
+            map_panes(&mut params, slot, false);
+        }
         let c = if host == LOCAL {
             let app2 = app.clone();
             let mut map = st.0.lock().unwrap();
@@ -284,7 +332,14 @@ async fn daemon_call(app: tauri::AppHandle, method: String, params: Value, host:
         } else {
             get_host(&st.0.lock().unwrap(), &host)?
         };
-        let r = c.call(&method, params)?;
+        let mut r = c.call(&method, params)?;
+        if slot != 0 {
+            match r.as_array_mut() {
+                // pane.list: bare ids
+                Some(ids) if method == "pane.list" => ids.iter_mut().for_each(|x| *x = json!(map_pane(x.as_u64().unwrap_or(0), slot, true))),
+                _ => map_panes(&mut r, slot, true),
+            }
+        }
         if host == LOCAL && method == "config.get" {
             apply_keys(&app, &r["values"]);
         }
@@ -329,20 +384,30 @@ async fn host_pair(name: String, bin: Option<String>) -> Result<String, String> 
 
 /// FR-114 / SEC-44: open an SSH bridge client to `name` and register it in the daemon map.
 #[tauri::command]
-async fn host_connect(app: tauri::AppHandle, name: String, interactive: Option<bool>, bin: Option<String>) -> Result<Value, String> {
+async fn host_connect(app: tauri::AppHandle, name: String, slot: u64, interactive: Option<bool>, bin: Option<String>) -> Result<Value, String> {
     if !daemon::host_name_ok(&name) {
         return Err("invalid_host".into());
+    }
+    if slot == 0 || slot >= SLOT {
+        return Err("invalid_slot".into());
     }
     let interactive = interactive.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
         let app2 = app.clone();
         let host_ev = name.clone();
-        let emit: daemon::OnEvent = Arc::new(move |v| {
+        let emit: daemon::OnEvent = Arc::new(move |mut v| {
+            map_panes(&mut v, slot, true);
             let _ = app2.emit("daemon", tag_host(v, &host_ev));
         });
         let c = Arc::new(daemon::connect_host(&name, emit, interactive, bin.as_deref()).map_err(|e| e.to_string())?);
         let pairs_fp = c.pairs_fp.clone();
         let stderr = c.stderr.lock().unwrap().trim().to_string();
+        {
+            let st = app.state::<Slots>();
+            let mut slots = st.0.lock().unwrap();
+            slots.retain(|_, v| *v != name);
+            slots.insert(slot, name.clone());
+        }
         let old = app.state::<Daemon>().0.lock().unwrap().insert(name, c);
         if let Some(old) = old {
             old.close();
@@ -360,6 +425,7 @@ async fn host_disconnect(app: tauri::AppHandle, name: String) -> Result<(), Stri
         return Err("cannot_disconnect_local".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Slots>().0.lock().unwrap().retain(|_, v| *v != name);
         let old = app.state::<Daemon>().0.lock().unwrap().remove(&name);
         if let Some(c) = old {
             c.close();
@@ -953,6 +1019,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(Daemon(Mutex::new(HashMap::new())))
+        .manage(Slots(Mutex::new(HashMap::new())))
         .manage(OpenedQ(Mutex::new(Opened::default())))
         // FR-40: clicking a banner = window shows + moves to its pane (notification id = pane id, see `notify_pane`).
         // ponytail: the plugin waits for clicks on one thread per banner until the banner leaves Notification Center
@@ -1213,6 +1280,21 @@ mod tests {
         for bad in ["..", "../../etc", "/etc", "audit/../../..", "Audit"] {
             assert!(super::reveal_target("/u/cfg/config.toml", bad).is_err(), "{bad}");
         }
+    }
+
+    /// FR-114: a host pane id = slot × SLOT + its id there, both ways, nested too.
+    #[test]
+    fn id_pane_host_dikodekan_per_slot() {
+        let mut ev = json!({"event": "pane.output", "params": {"pane": 7, "data": "x"}});
+        super::map_panes(&mut ev, 3, true);
+        assert_eq!(ev["params"]["pane"], 3_000_007);
+        let mut req = json!({"pane": 3_000_007, "text": "ls"});
+        super::map_panes(&mut req, 3, false);
+        assert_eq!(req, json!({"pane": 7, "text": "ls"}));
+        // nested ids and "no pane" (0); non-numeric "pane" values stay
+        let mut r = json!({"closes": [{"from_pane": 2, "to_pane": 0}], "pane": "nama"});
+        super::map_panes(&mut r, 1, true);
+        assert_eq!(r, json!({"closes": [{"from_pane": 1_000_002, "to_pane": 0}], "pane": "nama"}));
     }
 
     /// FR-114: client map returns `host_not_connected` for missing or dead hosts and tags events with `host`.

@@ -711,6 +711,8 @@
         sized = true;
         // the pane left while this screen was away (a `pane.lag` or a reconnect whose pane.exit was missed): drop it
         if (String(e).includes("no_such_pane")) return onexit(pane);
+        // FR-114: the host isn't connected; the page shows its card over this screen and attaches again on connect
+        if (String(e).includes("host_not_connected")) return;
         term.write(`\x1b[31m${t("tile.attachFailed", { pane, why: errText(e) })}\x1b[0m\r\n`);
       } finally {
         attaching = false;
