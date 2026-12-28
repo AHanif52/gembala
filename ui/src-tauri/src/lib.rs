@@ -5,10 +5,13 @@ mod i18n;
 mod md_ext;
 
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};
 
-struct Daemon(Mutex<Option<Arc<daemon::Client>>>);
+const LOCAL: &str = "local";
+
+struct Daemon(Mutex<HashMap<String, Arc<daemon::Client>>>);
 
 /// The webview may only call pane methods; other human actions are added per feature.
 const ALLOWED: &[&str] =
@@ -235,40 +238,108 @@ fn reveal_dir(app: tauri::AppHandle, config: String, sub: String) -> Result<(), 
     app.opener().reveal_item_in_dir(&dir).map_err(|e| e.to_string())
 }
 
+fn tag_host(mut v: Value, host: &str) -> Value {
+    if let Some(m) = v.as_object_mut() {
+        m.insert("host".into(), Value::String(host.into()));
+    }
+    v
+}
+
+fn get_host(clients: &HashMap<String, Arc<daemon::Client>>, host: &str) -> Result<Arc<daemon::Client>, String> {
+    clients
+        .get(host)
+        .filter(|c| c.alive.load(std::sync::atomic::Ordering::Relaxed))
+        .cloned()
+        .ok_or_else(|| "host_not_connected".into())
+}
+
 #[tauri::command]
-async fn daemon_call(app: tauri::AppHandle, method: String, params: Value) -> Result<Value, String> {
+async fn daemon_call(app: tauri::AppHandle, method: String, params: Value, host: Option<String>) -> Result<Value, String> {
     if !ALLOWED.contains(&method.as_str()) {
         return Err("method_not_allowed".into());
     }
+    let host = host.filter(|h| !h.is_empty()).unwrap_or_else(|| LOCAL.into());
     tauri::async_runtime::spawn_blocking(move || {
         let st = app.state::<Daemon>();
-        let app2 = app.clone();
-        let c = {
-            let mut slot = st.0.lock().unwrap();
-            match slot.as_ref().filter(|c| c.alive.load(std::sync::atomic::Ordering::Relaxed)) {
-                Some(c) => c.clone(),
+        let c = if host == LOCAL {
+            let app2 = app.clone();
+            let mut map = st.0.lock().unwrap();
+            match get_host(&map, LOCAL) {
+                Ok(c) => c,
                 // not connected yet, or the daemon died: connect/launch again (criterion 17)
-                None => {
+                Err(_) => {
                     let emit: daemon::OnEvent = Arc::new(move |v| {
                         if v["event"] == "config.changed" {
                             apply_keys(&app2, &v["params"]["values"]);
                         }
-                        let _ = app2.emit("daemon", v);
+                        let _ = app2.emit("daemon", tag_host(v, LOCAL));
                     });
                     let c = Arc::new(daemon::connect(emit).map_err(|e| e.to_string())?);
-                    *slot = Some(c.clone());
+                    map.insert(LOCAL.into(), c.clone());
                     c
                 }
             }
+        } else {
+            get_host(&st.0.lock().unwrap(), &host)?
         };
         let r = c.call(&method, params)?;
-        if method == "config.get" {
+        if host == LOCAL && method == "config.get" {
             apply_keys(&app, &r["values"]);
         }
         Ok(r)
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// FR-114 / SEC-44: pair this Mac with a remote SSH host (`gembala pair`).
+#[tauri::command]
+async fn host_pair(name: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || daemon::pair_host(&name).map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// FR-114 / SEC-44: open an SSH bridge client to `name` and register it in the daemon map.
+#[tauri::command]
+async fn host_connect(app: tauri::AppHandle, name: String, interactive: Option<bool>) -> Result<Value, String> {
+    if !daemon::host_name_ok(&name) {
+        return Err("invalid_host".into());
+    }
+    let interactive = interactive.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        let app2 = app.clone();
+        let host_ev = name.clone();
+        let emit: daemon::OnEvent = Arc::new(move |v| {
+            let _ = app2.emit("daemon", tag_host(v, &host_ev));
+        });
+        let c = Arc::new(daemon::connect_host(&name, emit, interactive).map_err(|e| e.to_string())?);
+        let pairs_fp = c.pairs_fp.clone();
+        let stderr = c.stderr.lock().unwrap().trim().to_string();
+        let old = app.state::<Daemon>().0.lock().unwrap().insert(name, c);
+        if let Some(old) = old {
+            old.close();
+        }
+        Ok(json!({"pairs_fp": pairs_fp, "stderr": stderr}))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// FR-114: close and remove a remote SSH host client from the daemon map.
+#[tauri::command]
+async fn host_disconnect(app: tauri::AppHandle, name: String) -> Result<(), String> {
+    if name == LOCAL {
+        return Err("cannot_disconnect_local".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let old = app.state::<Daemon>().0.lock().unwrap().remove(&name);
+        if let Some(c) = old {
+            c.close();
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Shortcuts in effect + `[keys]` problems, for Settings > Shortcuts (FR-39).
@@ -854,7 +925,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .manage(Daemon(Mutex::new(None)))
+        .manage(Daemon(Mutex::new(HashMap::new())))
         .manage(OpenedQ(Mutex::new(Opened::default())))
         // FR-40: clicking a banner = window shows + moves to its pane (notification id = pane id, see `notify_pane`).
         // ponytail: the plugin waits for clicks on one thread per banner until the banner leaves Notification Center
@@ -886,7 +957,7 @@ pub fn run() {
                 w.app_handle().exit(0);
             }
         })
-        .invoke_handler(tauri::generate_handler![daemon_call, quit, open_url, md_file_action, reveal_dir, shortcuts, badge, attention, forget_secret, save_paste, forget_paste, notify_pane, withdraw, pick_files, pick_folder, resolve_paths, copy_text, paste_text, shot_window, list_dir, list_commands, shell_history, git_branches, npm_scripts, proc_list, system_lang, take_opened])
+        .invoke_handler(tauri::generate_handler![daemon_call, host_pair, host_connect, host_disconnect, quit, open_url, md_file_action, reveal_dir, shortcuts, badge, attention, forget_secret, save_paste, forget_paste, notify_pane, withdraw, pick_files, pick_folder, resolve_paths, copy_text, paste_text, shot_window, list_dir, list_commands, shell_history, git_branches, npm_scripts, proc_list, system_lang, take_opened])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|app, ev| {
@@ -913,7 +984,7 @@ fn on_exit(app: &tauri::AppHandle) {
     if DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
-    let Some(c) = app.state::<Daemon>().0.lock().unwrap().clone() else { return };
+    let Some(c) = app.state::<Daemon>().0.lock().unwrap().get(LOCAL).cloned() else { return };
     let values = c.call("config.get", json!({})).map(|v| v["values"].clone()).unwrap_or_default();
     if values["ui"]["on_quit"] == "stop" {
         let _ = c.call("daemon.stop", json!({}));
@@ -1115,5 +1186,23 @@ mod tests {
         for bad in ["..", "../../etc", "/etc", "audit/../../..", "Audit"] {
             assert!(super::reveal_target("/u/cfg/config.toml", bad).is_err(), "{bad}");
         }
+    }
+
+    /// FR-114: client map returns `host_not_connected` for missing or dead hosts and tags events with `host`.
+    #[test]
+    fn peta_klien_host_dan_tag_event() {
+        let mut map = std::collections::HashMap::new();
+        assert_eq!(super::get_host(&map, "devbox").err().as_deref(), Some("host_not_connected"));
+
+        let live = std::sync::Arc::new(super::daemon::Client::dummy_for_test(true));
+        let dead = std::sync::Arc::new(super::daemon::Client::dummy_for_test(false));
+        map.insert("devbox".into(), live);
+        map.insert("stale".into(), dead);
+
+        assert!(super::get_host(&map, "devbox").is_ok());
+        assert_eq!(super::get_host(&map, "stale").err().as_deref(), Some("host_not_connected"));
+
+        assert_eq!(super::tag_host(json!({"event": "pane.output", "pane": 1}), "local"), json!({"event": "pane.output", "pane": 1, "host": "local"}));
+        assert_eq!(super::tag_host(json!({"event": "daemon.lost"}), "devbox"), json!({"event": "daemon.lost", "host": "devbox"}));
     }
 }

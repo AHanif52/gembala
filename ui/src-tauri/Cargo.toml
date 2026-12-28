@@ -19,6 +19,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 base64 = "0.23.1"
+# FR-114 / SEC-44: Ed25519 pairing signatures for remote SSH hosts
+ed25519-dalek = "2.2"
 # peer pid of the socket (SEC-20): `LOCAL_PEERPID` on macOS, `SO_PEERCRED` on Linux — both from libc
 libc = "0.2.191"
 serde_json = "1.0.154"

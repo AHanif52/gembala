@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export const call = (method: string, params: object = {}) => invoke<any>("daemon_call", { method, params });
+export const call = (method: string, params: object = {}, host?: string) =>
+  invoke<any>("daemon_call", host ? { method, params, host } : { method, params });
 
 export function b64(bytes: Uint8Array): string {
   let s = "";

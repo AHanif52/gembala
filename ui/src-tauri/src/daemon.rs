@@ -1,14 +1,16 @@
 //! UI channel client (TECH section 8, T1): secret from the login store (macOS Keychain, Linux Secret Service); when the
 //! daemon isn't running, the UI launches it and receives the secret through `hand.sock` (a pipe in the fallback).
 
+use base64::{Engine, engine::general_purpose::STANDARD};
+use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 #[cfg(target_os = "macos")]
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -52,9 +54,14 @@ pub struct Client {
     pub alive: Arc<std::sync::atomic::AtomicBool>,
     /// SEC-20: the daemon recognizes this UI from its code signature (the secret isn't used)
     pub signed: bool,
-    w: Mutex<UnixStream>,
+    /// FR-114 / SEC-44: SHA-256 fingerprint of the remote host's active pair list (`None` for local).
+    pub pairs_fp: Option<String>,
+    /// FR-114: captured SSH stderr for diagnostics/dialogs (empty for local).
+    pub stderr: Arc<Mutex<String>>,
+    w: Mutex<Box<dyn Write + Send>>,
     pending: Arc<Mutex<HashMap<u64, Sender<Value>>>>,
     next: Mutex<u64>,
+    child: Mutex<Option<Child>>,
 }
 
 fn err(msg: impl Into<String>) -> io::Error {
@@ -395,6 +402,201 @@ fn spawn_child(exe: &std::path::Path) -> io::Result<String> {
     Ok(secret)
 }
 
+/// FR-114: reject empty, reserved `"local"`, leading `-` (SSH option injection), or whitespace/control chars.
+pub(crate) fn host_name_ok(name: &str) -> bool {
+    !name.is_empty() && name != "local" && !name.starts_with('-') && !name.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn random_bytes<const N: usize>() -> io::Result<[u8; N]> {
+    let mut buf = [0u8; N];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut buf)?;
+    Ok(buf)
+}
+
+fn decode_pair_key(b64: &str) -> io::Result<SigningKey> {
+    let raw = STANDARD.decode(b64.trim()).map_err(|_| err("invalid_pair_key"))?;
+    let seed: [u8; 32] = raw.try_into().map_err(|_| err("invalid_pair_key"))?;
+    Ok(SigningKey::from_bytes(&seed))
+}
+
+/// SEC-44: per-host Ed25519 private key in the login store (base64 32-byte seed); created on first use.
+fn pair_key(host: &str) -> io::Result<SigningKey> {
+    let account = format!("pair:{host}");
+    if let Some(b64) = secret_get(&account) {
+        return decode_pair_key(&b64);
+    }
+    let seed = random_bytes::<32>()?;
+    secret_set(&account, &STANDARD.encode(seed)).map_err(err)?;
+    Ok(SigningKey::from_bytes(&seed))
+}
+
+/// SEC-44: per-host 16-hex pair id in the login store; created on first use.
+fn pair_id(host: &str) -> io::Result<String> {
+    let account = format!("pair-id:{host}");
+    if let Some(id) = secret_get(&account).filter(|s| !s.is_empty()) {
+        return Ok(id);
+    }
+    let id: String = random_bytes::<8>()?.iter().map(|b| format!("{b:02x}")).collect();
+    secret_set(&account, &id).map_err(err)?;
+    Ok(id)
+}
+
+/// SEC-44: exact UTF-8 payload signed in the challenge-response handshake (TECH 62.3).
+fn pair_payload(nonce: &str, boot: &str, host: &str) -> String {
+    format!("gembala-pair-v1\n{nonce}\n{boot}\n{host}")
+}
+
+fn machine_name() -> String {
+    #[cfg(target_os = "macos")]
+    if let Ok(out) = Command::new("/usr/sbin/scutil").args(["--get", "ComputerName"]).output()
+        && out.status.success()
+    {
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    if let Ok(out) = Command::new("hostname").output()
+        && out.status.success()
+    {
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    "gembala".into()
+}
+
+fn parse_pair_response(stdout: &[u8]) -> io::Result<String> {
+    let text = String::from_utf8_lossy(stdout);
+    let first = text.lines().next().unwrap_or("");
+    let v: Value = serde_json::from_str(first).map_err(|_| err("invalid_pair_response"))?;
+    v["status"].as_str().map(str::to_string).ok_or_else(|| err("missing_pair_status"))
+}
+
+/// FR-114 / SEC-44: register this Mac's public key on `name` via `ssh -T <name> gembala pair`.
+/// Returns `"paired"` or `"pending"`. Private key never leaves the login store / memory.
+pub fn pair_host(name: &str) -> io::Result<String> {
+    if !host_name_ok(name) {
+        return Err(err("invalid_host"));
+    }
+    let id = pair_id(name)?;
+    let key = pair_key(name)?;
+    let pub_b64 = STANDARD.encode(key.verifying_key().to_bytes());
+    let req = json!({"pub": pub_b64, "name": machine_name(), "id": id});
+    let mut child = Command::new("/usr/bin/ssh")
+        .args(["-T", "--", name, "gembala", "pair"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        writeln!(stdin, "{req}")?;
+    }
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(err(if stderr.is_empty() { format!("ssh exited with {}", out.status) } else { stderr }));
+    }
+    parse_pair_response(&out.stdout)
+}
+
+fn drain_stderr<R: Read>(mut r: R, buf: &Mutex<String>) {
+    const MAX: usize = 16 * 1024;
+    let mut tmp = [0u8; 1024];
+    loop {
+        match r.read(&mut tmp) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let mut s = buf.lock().unwrap();
+                if s.len() < MAX {
+                    let take = (MAX - s.len()).min(n);
+                    s.push_str(&String::from_utf8_lossy(&tmp[..take]));
+                }
+            }
+        }
+    }
+}
+
+/// FR-114 / SEC-44: connect to a remote host's daemon over `ssh -T ... gembala bridge`.
+pub fn connect_host(name: &str, on_event: OnEvent, interactive: bool) -> io::Result<Client> {
+    if !host_name_ok(name) {
+        return Err(err("invalid_host"));
+    }
+    let id = pair_id(name)?;
+    let key = pair_key(name)?;
+    let batch = if interactive { "BatchMode=no" } else { "BatchMode=yes" };
+    let mut child = Command::new("/usr/bin/ssh")
+        .args(["-T", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", "-o", batch, "--", name, "gembala", "bridge"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdin = child.stdin.take().ok_or_else(|| err("ssh stdin unavailable"))?;
+    let stdout = child.stdout.take().ok_or_else(|| err("ssh stdout unavailable"))?;
+    let stderr = Arc::new(Mutex::new(String::new()));
+    let stderr_t = child.stderr.take().map(|pipe| {
+        let buf = stderr.clone();
+        thread::spawn(move || drain_stderr(pipe, &buf))
+    });
+    match Client::open_host(stdout, Box::new(stdin), &id, &key, on_event, stderr.clone()) {
+        Ok(c) => {
+            *c.child.lock().unwrap() = Some(child);
+            Ok(c)
+        }
+        Err(e) => {
+            let io_drop = matches!(e.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe);
+            if io_drop {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+                while std::time::Instant::now() < deadline {
+                    if child.try_wait().ok().flatten().is_some() {
+                        break;
+                    }
+                    thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+            if child.try_wait().ok().flatten().is_none() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            if let Some(t) = stderr_t {
+                let _ = t.join();
+            }
+            let detail = stderr.lock().unwrap().trim().to_string();
+            if io_drop && !detail.is_empty() {
+                Err(err(detail))
+            } else {
+                Err(e)
+            }
+        }
+    }
+}
+
+fn spawn_reader<R: Read + Send + 'static>(
+    r: BufReader<R>,
+    on_event: OnEvent,
+    pending: Arc<Mutex<HashMap<u64, Sender<Value>>>>,
+    alive: Arc<std::sync::atomic::AtomicBool>,
+) {
+    thread::spawn(move || {
+        for l in r.lines() {
+            let Ok(v) = serde_json::from_str::<Value>(&l.unwrap_or_default()) else { break };
+            match v["id"].as_u64() {
+                Some(id) => {
+                    if let Some(tx) = pending.lock().unwrap().remove(&id) {
+                        let _ = tx.send(v);
+                    }
+                }
+                None => on_event(v),
+            }
+        }
+        // calls still waiting are cancelled, not left hanging forever
+        alive.store(false, std::sync::atomic::Ordering::Relaxed);
+        pending.lock().unwrap().clear();
+        on_event(json!({"event": "daemon.lost"}));
+    });
+}
+
 impl Client {
     fn open(s: UnixStream, secret: &str, on_event: OnEvent) -> io::Result<Client> {
         Self::open_with(s, secret, on_event, daemon_exe().as_deref())
@@ -403,7 +605,7 @@ impl Client {
     fn open_with(s: UnixStream, secret: &str, on_event: OnEvent, daemon: Option<&std::path::Path>) -> io::Result<Client> {
         verify_daemon(&s, daemon)?;
         let mut r = BufReader::new(s.try_clone()?);
-        let mut w = s;
+        let mut w: Box<dyn Write + Send> = Box::new(s);
         let hello = json!({"id": 0, "method": "hello", "params": {"proto": 1, "client": "ui", "secret": secret}});
         writeln!(w, "{hello}")?;
         let mut l = String::new();
@@ -415,28 +617,57 @@ impl Client {
             return Err(err(format!("hello rejected: {}", v["error"]["code"])));
         }
         let pending: Arc<Mutex<HashMap<u64, Sender<Value>>>> = Arc::default();
-        let p2 = pending.clone();
         let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let alive2 = alive.clone();
-        thread::spawn(move || {
-            for l in r.lines() {
-                let Ok(v) = serde_json::from_str::<Value>(&l.unwrap_or_default()) else { break };
-                match v["id"].as_u64() {
-                    Some(id) => {
-                        if let Some(tx) = p2.lock().unwrap().remove(&id) {
-                            let _ = tx.send(v);
-                        }
-                    }
-                    None => on_event(v),
-                }
-            }
-            // calls still waiting are cancelled, not left hanging forever
-            alive2.store(false, std::sync::atomic::Ordering::Relaxed);
-            p2.lock().unwrap().clear();
-            on_event(json!({"event": "daemon.lost"}));
-        });
+        spawn_reader(r, on_event, pending.clone(), alive.clone());
         let signed = v["result"]["signed"].as_bool() == Some(true);
-        Ok(Client { alive, signed, w: Mutex::new(w), pending, next: Mutex::new(1) })
+        Ok(Client { alive, signed, pairs_fp: None, stderr: Arc::default(), w: Mutex::new(w), pending, next: Mutex::new(1), child: Mutex::new(None) })
+    }
+
+    /// FR-114 / SEC-44: challenge-response handshake over an arbitrary read/write pipe (`ssh ... gembala bridge`).
+    fn open_host<R: Read + Send + 'static>(
+        r: R,
+        mut w: Box<dyn Write + Send>,
+        pair_id: &str,
+        key: &SigningKey,
+        on_event: OnEvent,
+        stderr: Arc<Mutex<String>>,
+    ) -> io::Result<Client> {
+        let mut r = BufReader::new(r);
+        let chal = json!({"id": 0, "method": "pair.challenge", "params": {"id": pair_id}});
+        writeln!(w, "{chal}").and_then(|()| w.flush())?;
+        let mut l = String::new();
+        if r.read_line(&mut l)? == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        let v: Value = serde_json::from_str(&l).map_err(|_| err("bad_challenge"))?;
+        let Some(res) = v.get("result") else {
+            return Err(err(v["error"]["code"].as_str().unwrap_or("error")));
+        };
+        let (Some(nonce), Some(boot), Some(host), Some(pairs_fp)) =
+            (res["nonce"].as_str(), res["boot"].as_str(), res["host"].as_str(), res["pairs_fp"].as_str())
+        else {
+            return Err(err("bad_challenge"));
+        };
+        let sig = key.sign(pair_payload(nonce, boot, host).as_bytes());
+        let hello = json!({
+            "id": 1,
+            "method": "hello",
+            "params": {"proto": 2, "client": "ui", "pair": {"id": pair_id, "sig": STANDARD.encode(sig.to_bytes())}}
+        });
+        writeln!(w, "{hello}").and_then(|()| w.flush())?;
+        l.clear();
+        if r.read_line(&mut l)? == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        let v: Value = serde_json::from_str(&l).map_err(|_| err("bad_hello"))?;
+        if v.get("result").is_none() {
+            return Err(err(v["error"]["code"].as_str().unwrap_or("error")));
+        }
+        let pending: Arc<Mutex<HashMap<u64, Sender<Value>>>> = Arc::default();
+        let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        spawn_reader(r, on_event, pending.clone(), alive.clone());
+        let signed = v["result"]["signed"].as_bool() == Some(true);
+        Ok(Client { alive, signed, pairs_fp: Some(pairs_fp.to_string()), stderr, w: Mutex::new(w), pending, next: Mutex::new(1), child: Mutex::new(None) })
     }
 
     pub fn call(&self, method: &str, params: Value) -> Result<Value, String> {
@@ -448,11 +679,47 @@ impl Client {
         let (tx, rx) = channel();
         self.pending.lock().unwrap().insert(id, tx);
         let req = json!({"id": id, "method": method, "params": params});
-        writeln!(self.w.lock().unwrap(), "{req}").map_err(|e| e.to_string())?;
+        {
+            let mut w = self.w.lock().unwrap();
+            writeln!(w, "{req}").and_then(|()| w.flush()).map_err(|e| e.to_string())?;
+        }
         let v = rx.recv().map_err(|_| "daemon putus".to_string())?;
         match v.get("result") {
             Some(r) => Ok(r.clone()),
             None => Err(v["error"]["code"].as_str().unwrap_or("error").to_string()),
+        }
+    }
+
+    /// Tear down a remote SSH bridge client and cancel any in-flight calls.
+    pub fn close(&self) {
+        self.alive.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.pending.lock().unwrap().clear();
+        if let Some(mut c) = self.child.lock().unwrap().take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dummy_for_test(alive: bool) -> Client {
+        Client {
+            alive: Arc::new(std::sync::atomic::AtomicBool::new(alive)),
+            signed: false,
+            pairs_fp: None,
+            stderr: Arc::default(),
+            w: Mutex::new(Box::new(io::sink())),
+            pending: Arc::default(),
+            next: Mutex::new(1),
+            child: Mutex::new(None),
+        }
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.child.get_mut().unwrap().take() {
+            let _ = c.kill();
+            let _ = c.wait();
         }
     }
 }
@@ -460,6 +727,7 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ed25519_dalek::{Signature, Verifier};
 
     #[test]
     fn daemon_peer_checked_before_secret() {
@@ -502,5 +770,122 @@ mod tests {
         assert!(peer_code_ok(&a, &format!(r#"cdhash H"{hash}""#)));
         assert!(!peer_code_ok(&a, r#"cdhash H"0000000000000000000000000000000000000000""#));
         assert!(!peer_code_ok(&a, "bukan requirement"));
+    }
+
+    /// SEC-44: signed payload format and Ed25519 verification round-trip.
+    #[test]
+    fn pair_payload_dan_tanda_tangan() {
+        let seed = [7u8; 32];
+        let key = decode_pair_key(&STANDARD.encode(seed)).unwrap();
+        assert!(decode_pair_key("not-base64!").is_err());
+        assert!(decode_pair_key(&STANDARD.encode([1u8; 16])).is_err());
+
+        let payload = pair_payload("YWJjMTIz==", "boot-1234", "devbox-id");
+        assert_eq!(payload, "gembala-pair-v1\nYWJjMTIz==\nboot-1234\ndevbox-id");
+
+        let sig = key.sign(payload.as_bytes());
+        assert_eq!(sig.to_bytes().len(), 64);
+        assert!(key.verifying_key().verify(payload.as_bytes(), &sig).is_ok());
+        assert!(key.verifying_key().verify(b"gembala-pair-v1\nYWJjMTIz==\nother-boot\ndevbox-id", &sig).is_err());
+    }
+
+    /// FR-114 / SEC-44: Client over unidirectional pipes completes challenge-response, exposes pairs_fp, and serves calls + events.
+    #[test]
+    fn host_handshake_dan_call_lewat_pipa() {
+        let (c2s_r, c2s_w) = io::pipe().unwrap();
+        let (s2c_r, mut s2c_w) = io::pipe().unwrap();
+        let key = SigningKey::from_bytes(&[42u8; 32]);
+        let vk = key.verifying_key();
+
+        let server = thread::spawn(move || {
+            let mut r = BufReader::new(c2s_r);
+            let mut l = String::new();
+            // (a) pair.challenge
+            r.read_line(&mut l).unwrap();
+            let req: Value = serde_json::from_str(&l).unwrap();
+            assert_eq!(req, json!({"id": 0, "method": "pair.challenge", "params": {"id": "0123456789abcdef"}}));
+
+            // (b) challenge result
+            let nonce = "dGVzdC1ub25jZS0zMmJ5dGVzAAAAAAAAAAAAAAAAAAA=";
+            let boot = "aabbccdd11223344";
+            let host = "daemon-host-1";
+            let fp = "deadbeef01234567";
+            writeln!(s2c_w, "{}", json!({"id": 0, "result": {"nonce": nonce, "boot": boot, "host": host, "pairs_fp": fp}})).unwrap();
+
+            // (d) hello with signature
+            l.clear();
+            r.read_line(&mut l).unwrap();
+            let hello: Value = serde_json::from_str(&l).unwrap();
+            assert_eq!(hello["id"], 1);
+            assert_eq!(hello["method"], "hello");
+            assert_eq!(hello["params"]["proto"], 2);
+            assert_eq!(hello["params"]["client"], "ui");
+            assert_eq!(hello["params"]["pair"]["id"], "0123456789abcdef");
+            let sig_bytes: [u8; 64] = STANDARD.decode(hello["params"]["pair"]["sig"].as_str().unwrap()).unwrap().try_into().unwrap();
+            let sig = Signature::from_bytes(&sig_bytes);
+            let expected = format!("gembala-pair-v1\n{nonce}\n{boot}\n{host}");
+            assert!(vk.verify(expected.as_bytes(), &sig).is_ok());
+
+            // (e) hello result
+            writeln!(s2c_w, "{}", json!({"id": 1, "result": {"proto": 2, "boot": boot, "signed": false}})).unwrap();
+
+            // push one event and answer one normal RPC call
+            writeln!(s2c_w, "{}", json!({"event": "pane.output", "pane": 7})).unwrap();
+            l.clear();
+            r.read_line(&mut l).unwrap();
+            let call: Value = serde_json::from_str(&l).unwrap();
+            assert_eq!(call["method"], "pane.list");
+            writeln!(s2c_w, "{}", json!({"id": call["id"], "result": [7]})).unwrap();
+        });
+
+        let events = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let ev2 = events.clone();
+        let client = Client::open_host(s2c_r, Box::new(c2s_w), "0123456789abcdef", &key, Arc::new(move |v| ev2.lock().unwrap().push(v)), Arc::default()).unwrap();
+        assert_eq!(client.pairs_fp.as_deref(), Some("deadbeef01234567"));
+        assert_eq!(client.call("pane.list", json!({})).unwrap(), json!([7]));
+        server.join().unwrap();
+        // wait briefly for reader thread to process the event + EOF
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while client.alive.load(std::sync::atomic::Ordering::Relaxed) && std::time::Instant::now() < deadline {
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let got = events.lock().unwrap();
+        assert!(got.iter().any(|e| e["event"] == "pane.output" && e["pane"] == 7), "{got:?}");
+        assert!(got.iter().any(|e| e["event"] == "daemon.lost"), "{got:?}");
+    }
+
+    /// FR-114 / SEC-44: rejected hello returns Err with the daemon error code.
+    #[test]
+    fn host_handshake_hello_gagal() {
+        let (c2s_r, c2s_w) = io::pipe().unwrap();
+        let (s2c_r, mut s2c_w) = io::pipe().unwrap();
+        let key = SigningKey::from_bytes(&[9u8; 32]);
+
+        let server = thread::spawn(move || {
+            let mut r = BufReader::new(c2s_r);
+            let mut l = String::new();
+            r.read_line(&mut l).unwrap();
+            writeln!(s2c_w, "{}", json!({"id": 0, "result": {"nonce": "bm9uY2U=", "boot": "b1", "host": "h1", "pairs_fp": "ff"}})).unwrap();
+            l.clear();
+            r.read_line(&mut l).unwrap();
+            writeln!(s2c_w, "{}", json!({"id": 1, "error": {"code": "unauthorized"}})).unwrap();
+        });
+
+        let err = Client::open_host(s2c_r, Box::new(c2s_w), "abcdef0123456789", &key, Arc::new(|_| {}), Arc::default()).err().unwrap();
+        server.join().unwrap();
+        assert_eq!(err.to_string(), "unauthorized");
+    }
+
+    #[test]
+    fn host_name_dan_pair_response() {
+        assert!(host_name_ok("devbox"));
+        assert!(host_name_ok("user@10.0.0.2"));
+        for bad in ["", "local", "-oProxyCommand=id", "dev box", "dev\nbox"] {
+            assert!(!host_name_ok(bad), "{bad}");
+        }
+        assert_eq!(parse_pair_response(b"{\"status\":\"paired\"}\n").unwrap(), "paired");
+        assert_eq!(parse_pair_response(b"{\"status\":\"pending\"}\n").unwrap(), "pending");
+        assert!(parse_pair_response(b"not-json").is_err());
+        assert!(parse_pair_response(b"{\"ok\":true}").is_err());
     }
 }
