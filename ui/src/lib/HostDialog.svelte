@@ -24,7 +24,6 @@
   let pairStatus = $state<"paired" | "pending" | null>(null);
   let pairError = $state("");
   let copied = $state("");
-  let connectedHere = $state("");
   let runSeq = 0;
 
   const trimmed = $derived(name.trim());
@@ -43,13 +42,6 @@
     }),
   );
 
-  function dropTempConn() {
-    if (!connectedHere) return;
-    const h = connectedHere;
-    connectedHere = "";
-    invoke("host_disconnect", { name: h }).catch(() => {});
-  }
-
   function resetState() {
     runSeq += 1;
     checking = false;
@@ -59,12 +51,6 @@
     pairStatus = null;
     pairError = "";
     copied = "";
-    dropTempConn();
-  }
-
-  function cancel() {
-    dropTempConn();
-    onClose();
   }
 
   async function copyCmd(cmd: string) {
@@ -99,19 +85,7 @@
     try {
       const status = await invoke<string>("host_pair", { name: target, bin: afterCheck.bin });
       if (seq !== runSeq) return;
-      if (status === "pending") {
-        pairStatus = "pending";
-        pairing = false;
-        return;
-      }
-      // Verify the bridge handshake immediately so pre-FR-114 daemons surface `host_outdated` here.
-      await invoke("host_connect", { name: target, interactive: false, bin: afterCheck.bin });
-      if (seq !== runSeq) {
-        invoke("host_disconnect", { name: target }).catch(() => {});
-        return;
-      }
-      connectedHere = target;
-      pairStatus = "paired";
+      pairStatus = status === "pending" ? "pending" : "paired";
     } catch (e) {
       if (seq !== runSeq) return;
       pairError = String(e);
@@ -122,7 +96,6 @@
 
   function finish() {
     if (!view.canAdd) return;
-    connectedHere = ""; // hand the live connection over to the caller
     onAdded({ name: trimmed, bin: view.bin });
   }
 
@@ -139,7 +112,7 @@
   function onKey(e: KeyboardEvent) {
     if (e.key === "Escape") {
       e.stopPropagation();
-      cancel();
+      onClose();
     } else if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       if (view.canAdd) finish();
@@ -148,7 +121,7 @@
   }
 </script>
 
-<div class="veil" role="presentation" onpointerdown={cancel}></div>
+<div class="veil" role="presentation" onpointerdown={onClose}></div>
 <div class="card" role="dialog" aria-modal="true" aria-label={t("host.title")} tabindex="-1" onkeydown={onKey}>
   <div class="head"><strong>{t("host.title")}</strong></div>
   <p class="hint">{t("host.sub")}</p>
@@ -240,7 +213,7 @@
   {/if}
 
   <div class="acts">
-    <button class="mini" onclick={cancel}>{t("common.cancel")} <span class="k">Esc</span></button>
+    <button class="mini" onclick={onClose}>{t("common.cancel")} <span class="k">Esc</span></button>
     {#if view.canAdd}
       <button class="mini go" onclick={finish}>{t("host.add")} <span class="k">Enter</span></button>
     {:else}

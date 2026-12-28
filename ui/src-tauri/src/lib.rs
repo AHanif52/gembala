@@ -302,10 +302,21 @@ async fn host_check(name: String) -> Result<Value, String> {
         .map_err(|e| e.to_string())?
 }
 
-/// FR-114 / SEC-44: forget a remote host's pairing key and id from the login store.
+/// FR-114 / SEC-44: if connected, remove this Mac's pair id from the host (ignoring errors), then forget both Keychain items.
 #[tauri::command]
-fn host_forget(name: String) -> Result<(), String> {
-    daemon::forget_host(&name).map_err(|e| e.to_string())
+async fn host_forget(app: tauri::AppHandle, name: String) -> Result<(), String> {
+    if !daemon::host_name_ok(&name) {
+        return Err("invalid_host".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let client = get_host(&app.state::<Daemon>().0.lock().unwrap(), &name).ok();
+        if let (Some(c), Some(id)) = (client, daemon::existing_pair_id(&name)) {
+            let _ = c.call("pair.remove", json!({"id": id}));
+        }
+        daemon::forget_host(&name).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// FR-114 / SEC-44: pair this Mac with a remote SSH host (`gembala pair`).

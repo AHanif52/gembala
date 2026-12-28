@@ -515,13 +515,17 @@ fn pair_key(host: &str) -> io::Result<SigningKey> {
 
 /// SEC-44: per-host 16-hex pair id in the login store; created on first use.
 fn pair_id(host: &str) -> io::Result<String> {
-    let account = format!("pair-id:{host}");
-    if let Some(id) = secret_get(&account).filter(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
+    if let Some(id) = existing_pair_id(host) {
         return Ok(id);
     }
     let id: String = random_bytes::<8>()?.iter().map(|b| format!("{b:02x}")).collect();
-    secret_set(&account, &id).map_err(err)?;
+    secret_set(&format!("pair-id:{host}"), &id).map_err(err)?;
     Ok(id)
+}
+
+/// SEC-44: read an existing 16-hex pair id from the login store without creating one.
+pub(crate) fn existing_pair_id(host: &str) -> Option<String> {
+    secret_get(&format!("pair-id:{host}")).filter(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// SEC-44: exact UTF-8 payload signed in the challenge-response handshake (TECH 62.3).
@@ -591,6 +595,9 @@ pub fn pair_host(name: &str, bin: Option<&str>) -> io::Result<String> {
             return Err(e);
         }
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if stderr.contains("usage: gembala") && !stderr.contains("gembala pair") {
+            return Err(err("host_outdated"));
+        }
         return Err(err(if stderr.is_empty() { format!("ssh exited with {}", out.status) } else { stderr }));
     }
     parse_pair_response(&out.stdout)
