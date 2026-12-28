@@ -30,7 +30,7 @@ mod snap;
 mod tasks;
 
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::fd::FromRawFd;
 use std::process::ExitCode;
 
@@ -529,20 +529,30 @@ fn bridge() -> ExitCode {
     };
     let (Ok(mut from), Ok(mut to)) = (s.try_clone(), s.try_clone()) else { return ExitCode::FAILURE };
     std::thread::spawn(move || {
-        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut to);
+        pump(&mut std::io::stdin().lock(), &mut to);
         let _ = s.shutdown(std::net::Shutdown::Write); // ssh closed: the daemon sees the client leave
     });
-    let mut out = std::io::stdout().lock();
-    let _ = std::io::copy(&mut from, &mut out);
-    let _ = out.flush();
+    pump(&mut from, &mut std::io::stdout().lock());
     ExitCode::SUCCESS
+}
+
+/// Forward each read as it comes. Not `io::copy`: on Linux it splices stdin into the socket in the kernel, and a
+/// request sat there until ssh closed stdin (found on a real Ubuntu host, 28 Dec 2026).
+fn pump(r: &mut impl Read, w: &mut impl Write) {
+    let mut buf = [0u8; 16 * 1024];
+    while let Ok(n) = r.read(&mut buf) {
+        if n == 0 || w.write_all(&buf[..n]).and_then(|_| w.flush()).is_err() {
+            break;
+        }
+    }
 }
 
 fn start_headless(dir: &std::path::Path) -> std::io::Result<std::os::unix::net::UnixStream> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     rundir::ensure_private_dir(dir)?;
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("headless.log"))?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let log = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(dir.join("headless.log"))?;
     let mut c = Command::new(std::env::current_exe()?);
     c.args(["daemon", "--headless"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
     // own session: the daemon and its panes outlive this ssh session's bridge
