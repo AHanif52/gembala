@@ -5,6 +5,7 @@
   import StructuredPane, { forget as forgetCc } from "$lib/StructuredPane.svelte";
   import { agentOpen } from "$lib/commandcode";
   import Settings from "$lib/Settings.svelte";
+  import HostDialog from "$lib/HostDialog.svelte";
 import changelog from "../../../CHANGELOG.md?raw";
 import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew";
   import Rail from "$lib/Rail.svelte";
@@ -148,6 +149,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   // FR-114: SSH hosts (saved in the layout) and their connection; a host pane's id carries its slot ($lib/remote)
   let hosts = $state<Host[]>([]);
   let hostState = $state<Record<string, HostState>>({});
+  let hostAsk = $state(false); // FR-114 mockup 43: add-host dialog
   let hostTry = $state<Record<string, { n: number; at: number; why: string }>>({}); // reconnect try count, next try (ms), last ssh error
   const hostOf = (p: number) => (slotOf(p) ? hosts.find((h) => h.slot === slotOf(p)) : undefined);
   /// the pane lives on a host this window can't reach now: its screen stays as last seen (mockup 45)
@@ -2782,6 +2784,14 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     hostTry[name] = { n: 0, at: Date.now() + retryIn(0) * 1000, why: hostTry[name]?.why ?? "" };
   }
 
+  /// FR-114: ssh needs a human once (host key, password): a plain terminal on this Mac answers it, then "check again"
+  async function hostTerminal(cmd: string) {
+    hostAsk = false;
+    const wi = Math.max(0, wss.findIndex((w) => !w.host));
+    const id = await newTab(undefined, wi);
+    toShell(id, cmd, true);
+  }
+
   /// FR-114: paired through the dialog (HostDialog): saved with a new slot, then connected
   function addHost(name: string, bin?: string) {
     if (!hosts.some((h) => h.name === name)) hosts.push(bin ? { name, bin, slot: nextSlot(hosts) } : { name, slot: nextSlot(hosts) });
@@ -4636,7 +4646,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   <Settings {cfg} {meta} {tg} {upd} {aiOpen} drafts={aiDrafts} onai={startAi} onbuilder={(id: string, tpl = "") => ((settingsOpen = false), openRecipeTab(id, tpl))} ondraft={(d: string) => (aiDrafts = aiDrafts.filter((x) => x.draft !== d))}
     onpane={(p: number) => ((settingsOpen = false), meta[p] && !dead[p] && jumpTo(p))} start={settingsSec} workspaces={wss.map((w) => ({ id: w.id, name: w.name, accounts: w.accounts }))} onclose={() => ((settingsOpen = false), (settingsSec = "umum"), (aiOpen = null))} onquitall={askQuitAll} onlogin={loginAccount} onreport={() => ((settingsOpen = false), (reportDraft = { title: "", body: "" }))}
     oninstall={(a: Pick<Agent, "name" | "install">) => ((settingsOpen = false), installInTerminal(a))} onguide={(agent: string) => (GUIDE[agent] ? () => (linkAsk = GUIDE[agent]) : undefined)}
-    onresetHints={() => { helperTip = true; hintReset += 1; try { localStorage.removeItem(TIP_KEY); } catch {} }} onwhatsnew={() => (settingsOpen = false, openWhatsNew())} />
+    onresetHints={() => { helperTip = true; hintReset += 1; try { localStorage.removeItem(TIP_KEY); } catch {} }} onwhatsnew={() => (settingsOpen = false, openWhatsNew())}
+    hosts={hosts.map((h) => ({ name: h.name, bin: h.bin ?? "", state: hostState[h.name] ?? "connecting" }))} onAddHost={() => ((settingsOpen = false), (hostAsk = true))}
+    onRemoveHost={removeHost} onReconnect={(n: string) => { const h = hosts.find((x) => x.name === n); if (h) void connectHost(h); }} />
+{/if}
+{#if hostAsk}
+  <HostDialog {appVer} onTerminal={hostTerminal} onClose={() => (hostAsk = false)}
+    onAdded={(h: { name: string; bin: string }) => ((hostAsk = false), addHost(h.name, h.bin.startsWith("/") ? h.bin : undefined))} />
 {/if}
 
 <!-- 3b: builder tabs stay mounted (their edits survive a switch to a pane tab) and are only shown while current -->
