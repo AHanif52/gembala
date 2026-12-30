@@ -553,6 +553,7 @@ export default {
   "host.connecting": "connecting…",
   "host.outdated": "needs update",
   "host.lostRetry": "cut · retry in {s}s",
+  "host.stillRunning": "still running on {host}",
   "host.try": "try {n}",
   "host.addWs": "New workspace on this host",
   "host.cutTitle": "Connection to {host} is down",

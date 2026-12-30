@@ -545,6 +545,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "host.connecting": "nyambung…",
   "host.outdated": "perlu update",
   "host.lostRetry": "putus · coba lagi {s} dtk",
+  "host.stillRunning": "masih jalan di {host}",
   "host.try": "percobaan ke-{n}",
   "host.addWs": "Workspace baru di host ini",
   "host.cutTitle": "Koneksi ke {host} putus",

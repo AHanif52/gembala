@@ -6,6 +6,7 @@ export const SLOT = 1_000_000;
 /// A host as saved in layout.json: ssh name (alias or user@host), gembala path there when not on PATH, id slot.
 export type Host = { name: string; bin?: string; slot: number };
 export type HostState = "connecting" | "ok" | "lost" | "outdated";
+export type HostTry = { n: number; at: number; why: string };
 
 export const slotOf = (pane: number) => (pane >= SLOT ? Math.floor(pane / SLOT) : 0);
 export const nextSlot = (hosts: Host[]) => Math.max(0, ...hosts.map((h) => h.slot)) + 1;
@@ -27,3 +28,12 @@ export function cleanHosts(v: unknown): Host[] {
 
 /// Seconds before reconnect try `n` (0 = first): 5, 10, 20, 40, then every 60.
 export const retryIn = (n: number) => Math.min(60, 5 * 2 ** Math.max(0, n));
+
+/// Next reconnect attempt after a failure; `reset` (manual "Connect now") restarts backoff from attempt 0.
+export const nextRetry = (prev: HostTry | undefined, now: number, why: string, reset = false): HostTry => {
+  const n = reset ? 0 : (prev?.n ?? -1) + 1;
+  return { n, at: now + retryIn(n) * 1000, why };
+};
+
+/// True while an SSH host is disconnected or reconnecting (its panes still run on the host).
+export const isHostCut = (state: HostState | undefined) => state !== "ok" && state !== "outdated";

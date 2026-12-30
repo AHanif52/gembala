@@ -48,7 +48,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { resolveLang, waitingReasonKey } from "$lib/i18n";
   import { errText, i18n, loc, t as tt, tn as ttn, tOr } from "$lib/i18n/state.svelte";
   import type { Key } from "$lib/i18n";
-  import { cleanHosts, nextSlot, retryIn, slotOf, type Host, type HostState } from "$lib/remote";
+  import { cleanHosts, isHostCut, nextRetry, nextSlot, slotOf, type Host, type HostState, type HostTry } from "$lib/remote";
 
   type Tab = { id: string; title: string; tree: Node; focus: number; color?: string; parent?: string; opener?: number; helpersOpen?: boolean; restOpen?: boolean; shellsOpen?: boolean; grid?: string[]; gridRows?: boolean; gridRatio?: { x: number; y: number } };
   type Ws = { id: string; name: string; root: string; tabs: Tab[]; collapsed?: boolean; accounts?: Record<string, string>; color?: string | null; brief?: string; host?: string }; // FR-61: default account per agent; FR-44: block color; FR-13: brief; FR-114: on an SSH host
@@ -150,7 +150,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let hosts = $state<Host[]>([]);
   let hostState = $state<Record<string, HostState>>({});
   let hostAsk = $state(false); // FR-114 mockup 43: add-host dialog
-  let hostTry = $state<Record<string, { n: number; at: number; why: string }>>({}); // reconnect try count, next try (ms), last ssh error
+  let hostTry = $state<Record<string, HostTry>>({}); // reconnect try count, next try (ms), last ssh error
   const hostOf = (p: number) => (slotOf(p) ? hosts.find((h) => h.slot === slotOf(p)) : undefined);
   /// the pane lives on a host this window can't reach now: its screen stays as last seen (mockup 45)
   const paneCut = (p: number) => { const h = hostOf(p); return !!h && hostState[h.name] !== "ok"; };
@@ -2754,8 +2754,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
   /// FR-114: connect (or reconnect) a host. Its panes in the layout that the host no longer has close like exited
   /// panes; the ones it still has attach again; the ones the layout lost show in the host's workspace.
-  async function connectHost(h: Host) {
+  /// `reset = true` (user clicked "Connect now") tries immediately and restarts backoff on failure.
+  async function connectHost(h: Host, reset = false) {
     if (hostState[h.name] === "connecting") return;
+    if (reset) delete hostTry[h.name];
     hostState[h.name] = "connecting";
     try {
       await invoke("host_connect", { name: h.name, slot: h.slot, bin: h.bin ?? null });
@@ -2772,8 +2774,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     } catch (e) {
       const why = errText(e);
       hostState[h.name] = why.includes("host_outdated") ? "outdated" : "lost";
-      const n = (hostTry[h.name]?.n ?? -1) + 1;
-      hostTry[h.name] = { n, at: Date.now() + retryIn(n) * 1000, why };
+      now = Date.now();
+      hostTry[h.name] = nextRetry(hostTry[h.name], now, why, reset);
     }
   }
 
@@ -2781,8 +2783,19 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   function hostLost(name: string) {
     if (!hosts.some((h) => h.name === name)) return;
     hostState[name] = "lost";
-    hostTry[name] = { n: 0, at: Date.now() + retryIn(0) * 1000, why: hostTry[name]?.why ?? "" };
+    now = Date.now();
+    hostTry[name] = nextRetry(undefined, now, hostTry[name]?.why ?? "", true);
   }
+
+  // FR-114: tick the reconnect countdown every second while a host is down, and retry right on schedule
+  $effect(() => {
+    if (!hosts.some((h) => hostState[h.name] === "lost")) return;
+    const t = setInterval(() => {
+      now = Date.now();
+      for (const h of hosts) if (hostState[h.name] === "lost" && now >= (hostTry[h.name]?.at ?? 0)) void connectHost(h);
+    }, 1000);
+    return () => clearInterval(t);
+  });
 
   /// FR-114: ssh needs a human once (host key, password): a plain terminal on this Mac answers it, then "check again"
   async function hostTerminal(cmd: string) {
@@ -3489,8 +3502,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         {#if g.key}
           {@const st = hostState[g.key]}
           <button class="hst {st ?? 'lost'}" title={hostTry[g.key]?.why || g.key}
-            onclick={() => st !== "ok" && st !== "connecting" && connectHost(hosts.find((h) => h.name === g.key)!)}>{hostLine(g.key)}</button>
-          <button class="hadd" title={tt("host.addWs")} aria-label={tt("host.addWs")} disabled={st !== "ok"} onclick={() => addHostWorkspace(g.key)}>+</button>
+            onclick={() => st !== "ok" && st !== "connecting" && connectHost(hosts.find((h) => h.name === g.key)!, true)}>{hostLine(g.key)}</button>
+          {#if st === "ok"}<button class="hadd" title={tt("host.addWs")} aria-label={tt("host.addWs")} onclick={() => addHostWorkspace(g.key)}>+</button>{/if}
         {/if}
       </div>
     {/if}
@@ -3498,6 +3511,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     {#if (w.host ?? "") === g.key}
       <!-- FR-44: click the title = expand/collapse; rename through right click or the palette -->
       {@const liftWs = dragging?.kind === "ws" && dragging.wi === wi}
+      {@const hostCut = !!w.host && isHostCut(hostState[w.host])}
       <!-- FR-44: colored workspace block (mockup-warna-tab variant D) -->
       <div class="wsg {w.color ?? ''}">
       <div class="ws" data-wi={wi} data-k="{w.id}:h" class:lift={liftWs} class:target={dragging?.kind === "tab" && dragging.over.wi === wi && dragging.wi !== wi}
@@ -3568,11 +3582,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
           {@const p = row.pane!}
           {@const ps = stat(p)}
           {@const pa = paneAgent(p)}
-          <button class="tab helper" class:spine={row.spine} class:blocked={ps === "blocked"} class:approve={ps === "approve"} class:on={at.ws === wi && at.tab === ti && t.focus === p} onclick={() => jumpTo(p)}>
-            <span class="tt"><span class="dot {ps || 'idle'}" aria-hidden="true"></span>{#if pa}<span class="aico {pa}" title={pa}>{GLYPH[pa]}</span>{/if}{meta[p]?.name}{pa ? ` · ${agentLabel(p)}` : meta[p]?.busy ? ` · ${meta[p].busy}` : ""}</span>
-            <span class="sub"><span class="st {ps}">{!pa && meta[p]?.busy && ps !== "blocked" ? tt("helper.workingFor", { time: ago(now - (meta[p].since ?? now)) }) : helperStatus(p)}</span>{ps === "blocked" || ps === "approve" ? ` · ${tt("helper.open")}` : ""}{acctOf(p) ? ` · ${acctOf(p)}` : ""}</span>
-            {#if meta[p]?.subagents}<span class="sub">└ {ttn("split.subagents", meta[p].subagents ?? 0)}</span>{/if}
-            {#if ui.sidebar_preview && previews[p] && ps !== "blocked"}<span class="sub">{previews[p]}</span>{/if}
+          <button class="tab helper" class:hcut={hostCut} class:spine={row.spine} class:blocked={!hostCut && ps === "blocked"} class:approve={!hostCut && ps === "approve"} class:on={at.ws === wi && at.tab === ti && t.focus === p} onclick={() => jumpTo(p)}>
+            <span class="tt"><span class="dot {hostCut ? 'idle' : ps || 'idle'}" aria-hidden="true"></span>{#if pa}<span class="aico {pa}" title={pa}>{GLYPH[pa]}</span>{/if}{meta[p]?.name}{pa ? ` · ${agentLabel(p)}` : meta[p]?.busy ? ` · ${meta[p].busy}` : ""}</span>
+            {#if hostCut}
+              <span class="sub">{tt("host.stillRunning", { host: w.host! })}</span>
+            {:else}
+              <span class="sub"><span class="st {ps}">{!pa && meta[p]?.busy && ps !== "blocked" ? tt("helper.workingFor", { time: ago(now - (meta[p].since ?? now)) }) : helperStatus(p)}</span>{ps === "blocked" || ps === "approve" ? ` · ${tt("helper.open")}` : ""}{acctOf(p) ? ` · ${acctOf(p)}` : ""}</span>
+              {#if meta[p]?.subagents}<span class="sub">└ {ttn("split.subagents", meta[p].subagents ?? 0)}</span>{/if}
+              {#if ui.sidebar_preview && previews[p] && ps !== "blocked"}<span class="sub">{previews[p]}</span>{/if}
+            {/if}
           </button>
         {:else if row.kind === "fold"}
           <button class="helper-fold" aria-expanded={!!t.shellsOpen} onclick={() => (t.shellsOpen = !t.shellsOpen)}>{t.shellsOpen ? "▾" : "▸"} {tt("split.shells", { n: row.count ?? 0 })}</button>
@@ -3582,7 +3600,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         {@const st = row.child ? stat(t.focus) : tabStatus(t)}
         <!-- FR-101 item 1 (TECH 29): a tab split by hand lists its agents as rows below the title, like helpers -->
         {@const sp = row.child ? null : splitRows(panes(t.tree), (p) => !!paneAgent(p), (p) => !!meta[p]?.busy || meta[p]?.status === "blocked")}
-        <button class="tab {t.color ?? ''}" class:helper={!!row.child} class:nested={row.pane !== undefined} class:arrow={row.pane !== undefined && !row.grouped} class:on={at.ws === wi && at.tab === ti && !showKey} class:blocked={st === "blocked"} class:approve={st === "approve"} data-wi={wi} data-ti={ti}
+        <button class="tab {t.color ?? ''}" class:hcut={hostCut} class:helper={!!row.child} class:nested={row.pane !== undefined} class:arrow={row.pane !== undefined && !row.grouped} class:on={at.ws === wi && at.tab === ti && !showKey} class:blocked={!hostCut && st === "blocked"} class:approve={!hostCut && st === "approve"} data-wi={wi} data-ti={ti}
           class:lift={(dragging?.kind === "tab" && dragging.wi === wi && dragging.ti === ti) || (dragging?.kind === "ws" && dragging.wi === wi)}
           data-k={t.id} title={row.child ? tt("helper.shortcut", { next: combo("tab.helper.next"), prev: combo("tab.helper.prev") }) : undefined}
           onpointerdown={(e) => (row.child ? startHelperDrag(e, w, wi, t) : startDrag(e, "tab", wi, ti))} oncontextmenu={(e) => tabMenu(e, wi, t)}
@@ -3594,7 +3612,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
           {:else}
             {@const ag = panes(t.tree).map(agentOf).find(Boolean) ?? ""}
             {#if sp}<span class="tt">{title(t)}</span>{:else}
-            <span class="tt">{#if row.child || ag || stText(st)}<span class="dot {st || 'idle'}" aria-hidden="true"></span>{/if}{#if ag}<span class="aico {ag}" title={ag}>{GLYPH[ag]}</span>{/if}{#if hasGridOf(t)}<span class="gico" title={tt("grid.tabTip")}>▦</span>{/if}<span class="cname" title={row.child ? title(t) : undefined}>{ag && !simple && meta[t.focus]?.name && meta[t.focus].name !== title(t) ? `${meta[t.focus].name} · ` : ""}{title(t)}</span>{#if row.child && !row.grouped}<span class="htag">{tt("helper.tag")}</span>{/if}{#if mdPanel && mdDirty && panes(t.tree).includes(mdPanel.pane)}<span class="md-dot">● md</span>{/if}{#if row.child}{#if st === "blocked" || st === "approve"}<span class="hopen">{tt("helper.openShort")}</span>{:else}<span class="cst st {st}">{helperStatus(t.focus)}</span>{/if}{/if}</span>{/if}
+            <span class="tt">{#if row.child || ag || stText(st)}<span class="dot {hostCut ? 'idle' : st || 'idle'}" aria-hidden="true"></span>{/if}{#if ag}<span class="aico {ag}" title={ag}>{GLYPH[ag]}</span>{/if}{#if hasGridOf(t)}<span class="gico" title={tt("grid.tabTip")}>▦</span>{/if}<span class="cname" title={row.child ? title(t) : undefined}>{ag && !simple && meta[t.focus]?.name && meta[t.focus].name !== title(t) ? `${meta[t.focus].name} · ` : ""}{title(t)}</span>{#if row.child && !row.grouped}<span class="htag">{tt("helper.tag")}</span>{/if}{#if mdPanel && mdDirty && panes(t.tree).includes(mdPanel.pane)}<span class="md-dot">● md</span>{/if}{#if row.child && !hostCut}{#if st === "blocked" || st === "approve"}<span class="hopen">{tt("helper.openShort")}</span>{:else}<span class="cst st {st}">{helperStatus(t.focus)}</span>{/if}{/if}</span>{/if}
             <span class="n"><span class="k">{!row.child && n >= 0 && n < 9 ? combo(`tab.goto.${n + 1}`) : ""}</span><span class="x" role="button" tabindex="-1" aria-label={tt("side.closeTab", { name: title(t) })}
                 onclick={(e) => (e.stopPropagation(), closeTabs(wi, [t]))} onkeydown={(e) => e.key === "Enter" && closeTabs(wi, [t])}>×</span></span>
             {@const g = meta[t.focus]?.git}
@@ -3602,10 +3620,14 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
             <!-- agents already show as an icon; other processes (npm, vim) are still named -->
             {@const idle = meta[t.focus]?.agent === "shell" && !meta[t.focus]?.busy ? meta[t.focus]?.shell : ""}
             {@const rest = [g?.repo ? (simple ? tt("helper.branch", { name: g.branch }) : g.branch) : "", where(meta[t.focus]?.cwd, w.root), ...agents.filter((a) => !AGENTS.includes(a!)), acctOf(t.focus), idle].filter((x) => x && x !== title(t)).join(" · ")}
-            {#if !sp && !row.child && (ag || stText(st) || rest)}
-              <span class="sub" title={home(meta[t.focus]?.cwd)}>{#if panes(t.tree).length > 1}<!-- satu titik per pane: pane selesai tidak menutupi pane lain yang masih bekerja -->{#each panes(t.tree) as p (p)}<span class="dot pdot {stat(p) || 'idle'}" title="{meta[p]?.name} {helperStatus(p)}"></span>{/each}{/if}{#if row.child || ag || stText(st)}<span class="st {st}">{helperStatus(t.focus)}</span>{/if}{st === "blocked" || st === "approve" ? ` · ${tt("helper.open")}` : ""}{#if rest}{row.child || ag || stText(st) || panes(t.tree).length > 1 ? " · " : ""}{rest}{/if}</span>
+            {#if hostCut && !sp}
+              <span class="sub" title={home(meta[t.focus]?.cwd)}>{#if !row.child && panes(t.tree).length > 1}{#each panes(t.tree) as p (p)}<span class="dot pdot {stat(p) || 'idle'}" title="{meta[p]?.name} {helperStatus(p)}"></span>{/each}{/if}{tt("host.stillRunning", { host: w.host! })}</span>
+            {:else}
+              {#if !sp && !row.child && (ag || stText(st) || rest)}
+                <span class="sub" title={home(meta[t.focus]?.cwd)}>{#if panes(t.tree).length > 1}<!-- satu titik per pane: pane selesai tidak menutupi pane lain yang masih bekerja -->{#each panes(t.tree) as p (p)}<span class="dot pdot {stat(p) || 'idle'}" title="{meta[p]?.name} {helperStatus(p)}"></span>{/each}{/if}{#if row.child || ag || stText(st)}<span class="st {st}">{helperStatus(t.focus)}</span>{/if}{st === "blocked" || st === "approve" ? ` · ${tt("helper.open")}` : ""}{#if rest}{row.child || ag || stText(st) || panes(t.tree).length > 1 ? " · " : ""}{rest}{/if}</span>
+              {/if}
+              {#if ui.sidebar_preview && !sp && !row.child && previews[t.focus] && st !== "blocked"}<span class="sub">{previews[t.focus]}</span>{/if}
             {/if}
-            {#if ui.sidebar_preview && !sp && !row.child && previews[t.focus] && st !== "blocked"}<span class="sub">{previews[t.focus]}</span>{/if}
           {/if}
         </button>
         {/if}
@@ -3876,10 +3898,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                   {#if barError[pane]}<div class="berr" role="alert">{barError[pane]}</div>{/if}
                 </div>
               {/if}
-              <div class="tslot" class:withpbar={barShown(pane)}>
+              <div class="tslot" class:withpbar={barShown(pane)} class:cut={paneCut(pane)}>
               {#if active && meta[pane]?.kind === "commandcode"}
               <StructuredPane {pane} agent={meta[pane].agent === "agy" ? "agy" : meta[pane].agent === "omp" ? "omp" : "commandcode"} cwd={meta[pane].cwd ?? ""} efforts={openEfforts}
-                focused={at.ws === wi && at.tab === ti && pane === t.focus && lempar?.pane !== pane && rich?.pane !== pane}
+                focused={at.ws === wi && at.tab === ti && pane === t.focus && lempar?.pane !== pane && rich?.pane !== pane && !paneCut(pane)}
                 bind:model={() => meta[pane]?.ccModel ?? "", (x) => meta[pane] && (meta[pane].ccModel = x)}
                 bind:effort={() => meta[pane]?.ccEffort ?? "", (x) => meta[pane] && (meta[pane].ccEffort = x)}
                 onterminal={(session) => newTab(meta[pane]?.profile, wi, undefined, { cwd: meta[pane]?.cwd ?? undefined, session, resume: !!session })}
@@ -3890,7 +3912,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 }}
                 resume={meta[pane].ccResume ?? ""} onresumed={() => meta[pane] && delete meta[pane].ccResume} />
               {:else if active}
-              <Tile bind:this={tiles[pane]} {pane} codexPane={agentOf(pane) === "codex"} focused={at.ws === wi && at.tab === ti && pane === t.focus && lempar?.pane !== pane && rich?.pane !== pane && !ed} {ui} zoom={zoom + (meta[pane]?.zoom ?? 0)} {onexit} onlink={(url: string) => onlink(pane, url)}
+              <Tile bind:this={tiles[pane]} {pane} codexPane={agentOf(pane) === "codex"} focused={at.ws === wi && at.tab === ti && pane === t.focus && lempar?.pane !== pane && rich?.pane !== pane && !ed && !paneCut(pane)} {ui} zoom={zoom + (meta[pane]?.zoom ?? 0)} {onexit} onlink={(url: string) => onlink(pane, url)}
                 onpasted={(path: string) => meta[pane] && (meta[pane].pastes = [...(meta[pane].pastes ?? []), path])}
                 online={(line: string) => onLine(pane, line)} onkey={(key: string) => onMentionKey(pane, key)}
                 onprompt={(on: boolean) => ((atPrompt[pane] = on), on || (ran[pane] = true))}
@@ -3921,11 +3943,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 <!-- FR-114 mockup 45: the host keeps the pane running; this is the last screen seen -->
                 <div class="hostcut" role="alert">
                   <b>{tt(hostState[h.name] === "outdated" ? "host.cutOldTitle" : "host.cutTitle", { host: h.name })}</b>
-                  <p>{tt(hostState[h.name] === "outdated" ? "host.cutOldBody" : "host.cutBody", { host: h.name, pane: meta[pane]?.name ?? "" })}</p>
+                  <p>{tt(hostState[h.name] === "outdated" ? "host.cutOldBody" : "host.cutBody", { host: h.name, pane: paneLabel(pane) || meta[pane]?.name || "" })}</p>
                   {#if hostState[h.name] !== "outdated"}
                     <code>{hostLine(h.name)}{hostTry[h.name]?.n ? ` · ${tt("host.try", { n: hostTry[h.name].n + 1 })}` : ""}{hostTry[h.name]?.why ? `\n${hostTry[h.name].why.split("\n")[0].slice(0, 160)}` : ""}</code>
                   {/if}
-                  <button disabled={hostState[h.name] === "connecting"} onclick={() => connectHost(h)}>{tt("host.connectNow")}</button>
+                  <button disabled={hostState[h.name] === "connecting"} onclick={() => connectHost(h, true)}>{tt("host.connectNow")}</button>
                 </div>
               {/if}
               </div>
@@ -4648,7 +4670,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     oninstall={(a: Pick<Agent, "name" | "install">) => ((settingsOpen = false), installInTerminal(a))} onguide={(agent: string) => (GUIDE[agent] ? () => (linkAsk = GUIDE[agent]) : undefined)}
     onresetHints={() => { helperTip = true; hintReset += 1; try { localStorage.removeItem(TIP_KEY); } catch {} }} onwhatsnew={() => (settingsOpen = false, openWhatsNew())}
     hosts={hosts.map((h) => ({ name: h.name, bin: h.bin ?? "", state: hostState[h.name] ?? "connecting" }))} onAddHost={() => ((settingsOpen = false), (hostAsk = true))}
-    onRemoveHost={removeHost} onReconnect={(n: string) => { const h = hosts.find((x) => x.name === n); if (h) void connectHost(h); }} />
+    onRemoveHost={removeHost} onReconnect={(n: string) => { const h = hosts.find((x) => x.name === n); if (h) void connectHost(h, true); }} />
 {/if}
 {#if hostAsk}
   <HostDialog {appVer} onTerminal={hostTerminal} onClose={() => (hostAsk = false)}
@@ -5649,6 +5671,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     flex-direction: column;
     gap: 2px;
   }
+  /* FR-114 mockup 45: dim the last screen under the disconnect card; undims right away on reconnect */
+  .tslot.cut > :global(:not(.hostcut)) {
+    opacity: 0.35;
+    pointer-events: none;
+    transition: opacity 150ms ease;
+  }
+  .tab.hcut .tt {
+    opacity: 0.65;
+  }
   /* FR-114 mockup 45: card over a host pane whose ssh is down */
   .hostcut {
     position: absolute;
@@ -5661,10 +5692,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     padding: 14px 16px;
     border: 1px solid var(--line);
     border-radius: 8px;
-    background: var(--bg);
+    background: var(--card);
     color: var(--fg);
     font: 13px system-ui, -apple-system, sans-serif;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
   }
   .hostcut p {
     margin: 8px 0;
@@ -5682,38 +5713,47 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     display: block;
     margin: 10px 0 0 auto;
     padding: 5px 12px;
-    border: 1px solid #3b82f6;
+    border: 1px solid var(--tx-blue, #3b82f6);
     border-radius: 5px;
     background: none;
     color: var(--fg);
     font: inherit;
     cursor: pointer;
   }
+  .hostcut button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
   /* FR-114: host header above its workspaces (mockup 42) */
   .hostg {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     margin: 10px 2px 2px;
     font-size: 12px;
     font-weight: 600;
     color: var(--fg);
   }
   .hostg .hico {
+    flex: none;
     color: var(--muted);
   }
   .hostg .hname {
+    min-width: 48px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .hostg .hst {
     margin-left: auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     border: 0;
     background: none;
     padding: 0;
     font: inherit;
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 400;
     color: var(--muted);
     white-space: nowrap;
@@ -5739,10 +5779,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     font: inherit;
     color: var(--muted);
     cursor: pointer;
-  }
-  .hostg .hadd:disabled {
-    opacity: 0.4;
-    cursor: default;
   }
   .wsg.red { --c: #ef4444; }
   .wsg.orange { --c: #f97316; }
