@@ -71,7 +71,7 @@ export const clock = (secs: number) => `${Math.floor(secs / 60)}:${String(Math.f
 /// FR-77 (H5): an Atur pakai AI draft the page started; `ready` = the agent wrote the file
 export type AiDraft = { kind: "recipe" | "config"; draft: string; id: string; ask: string; pane: number; who: string; ready?: boolean };
 /// what "Rumuskan" asks the page to start: a recipe or config.toml draft, or an AGENTS.md/CLAUDE.md edit by the agent itself
-export type AiAsk = { target: "recipe" | "config" | "agent"; id: string; ask: string; profile: string; section: string; file: string };
+export type AiAsk = { target: "recipe" | "config" | "agent"; id: string; ask: string; profile: string; model?: string; section: string; file: string };
 
 /// FR-94 (TECH 47.2): the task text with its criteria as the bullets the daemon reads under a "Kriteria" heading. A criterion
 /// that talks about tests names `test.log` as its proof; any other has none yet, so it shows "untested" until it has one.

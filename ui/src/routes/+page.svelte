@@ -3236,7 +3236,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     settingsOpen = false;
     aiOpen = null;
     // AGENTS.md / CLAUDE.md: the agent works in the workspace folder, where the file lives
-    const pane = await newTab(r.profile, at.ws, undefined, r.target === "agent" ? { cwd: wss[at.ws]?.root } : {}).catch(() => 0);
+    // pen 180: the model picked under "Dirumusin pakai" goes on the launch (pane.create checks it)
+    const pane = await newTab(r.profile, at.ws, undefined, { ...(r.target === "agent" ? { cwd: wss[at.ws]?.root } : {}), model: r.model || undefined }).catch(() => 0);
     if (!pane) return;
     const t = wss[at.ws]?.tabs[at.tab];
     if (t) t.title = tt("hn.aiTab");

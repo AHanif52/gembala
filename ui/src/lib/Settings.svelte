@@ -539,7 +539,15 @@
     const lib = await call("recipe.library").catch(() => null);
     tpls = lib?.templates ?? [];
   }
-  let ai = $state<{ target: AiAsk["target"]; id: string; fresh: string; ask: string; profile: string; section: string; file: string } | null>(null);
+  let ai = $state<{ target: AiAsk["target"]; id: string; fresh: string; ask: string; profile: string; model: string; section: string; file: string } | null>(null);
+  /// pen 180 "Dirumusin pakai": the models the picked agent offers (models.list); empty = its own default only
+  const aiAgent = $derived(agentProfiles.find((p) => p.id === ai?.profile)?.agent ?? "");
+  let aiModels = $state<{ id: string; label: string }[]>([]);
+  $effect(() => {
+    const a = aiAgent;
+    aiModels = [];
+    if (a) call("models.list", { agent: a }).then((r) => a === aiAgent && (aiModels = Array.isArray(r?.models) ? r.models : []), () => {});
+  });
   let reviewToml = $state(false); // FR-119 pen 79: summary or the TOML diff, one at a time
   let review = $state<{ id: string; who?: string; ask?: string; draft?: AiDraft; text: string; current: string; hash: string; errors: any[]; warnings: any[]; full?: any } | null>(null);
   const agentProfiles = $derived(cfg.values.profiles.filter((p) => p.agent !== "shell"));
@@ -564,13 +572,13 @@
   }
   function openAi(id = "", target: AiAsk["target"] = "recipe", section = "") {
     go("harness");
-    ai = { target, id, fresh: "", ask: "", profile: agentProfiles.find((p) => p.agent === "claude")?.id ?? agentProfiles[0]?.id ?? "", section, file: "AGENTS.md" };
+    ai = { target, id, fresh: "", ask: "", profile: agentProfiles.find((p) => p.agent === "claude")?.id ?? agentProfiles[0]?.id ?? "", model: "", section, file: "AGENTS.md" };
   }
   const aiReady = $derived(!!ai && !!ai.ask.trim() && !!ai.profile && (ai.target !== "recipe" || !!(ai.id || slug(ai.fresh))));
   function startAi() {
     if (!ai || !aiReady) return;
     const id = ai.target === "recipe" ? ai.id || slug(ai.fresh) : ai.target === "config" ? "config.toml" : ai.file;
-    onai({ target: ai.target, id, ask: ai.ask.trim(), profile: ai.profile, section: ai.section, file: ai.file });
+    onai({ target: ai.target, id, ask: ai.ask.trim(), profile: ai.profile, model: ai.model, section: ai.section, file: ai.file });
     ai = null;
   }
   // FR-77: opened from the palette or a section header
@@ -751,7 +759,7 @@
 {/snippet}
 
 <!-- Esc with the "add account" form open closes the form, not Settings; the page key handler leaves Settings alone while a field has focus -->
-<svelte:window onkeydown={(e) => e.key === "Escape" && accOpen && (e.preventDefault(), (accOpen = false))} />
+<svelte:window onkeydown={(e) => e.key === "Escape" && (ai ? (e.preventDefault(), e.stopPropagation(), (ai = null)) : accOpen && (e.preventDefault(), (accOpen = false)))} />
 
 <div class="veil" role="presentation" onpointerdown={(e) => e.target === e.currentTarget && onclose()}>
   <div class="modal" role="dialog" aria-label={t("set.title")}>
@@ -1362,45 +1370,9 @@
           </section>
           <p class="note">{review.draft?.kind === "config" ? t("hn.set.saveNoteCfg") : t("hn.set.saveNote")}</p>
           <div class="acts">
-            {#if review.draft}<button class="mini" onclick={() => review && ((ai = { target: review.draft?.kind ?? "recipe", id: review.draft?.kind === "config" ? "" : review.id, fresh: "", ask: review.ask ?? "", profile: agentProfiles[0]?.id ?? "", section: "", file: "AGENTS.md" }), (review = null))}>{t("hn.set.editNeed")}</button>{/if}
+            {#if review.draft}<button class="mini" onclick={() => review && ((ai = { target: review.draft?.kind ?? "recipe", id: review.draft?.kind === "config" ? "" : review.id, fresh: "", ask: review.ask ?? "", profile: agentProfiles[0]?.id ?? "", model: "", section: "", file: "AGENTS.md" }), (review = null))}>{t("hn.set.editNeed")}</button>{/if}
             <button class="mini" onclick={() => (review?.draft && ondraft(review.draft.draft), (review = null))}>{review.draft ? t("hn.set.reject") : t("common.cancel")}</button>
             <button class="mini pri" disabled={review.errors.length > 0} onclick={approveReview}>{review.draft ? t("hn.set.approveSave") : t("hn.set.approve")}</button>
-          </div>
-        {:else if ai}
-          <!-- pen 20: the agent works in a visible tab and only writes the draft file -->
-          <h4>{t("hn.set.aiTitle")}</h4>
-          <section>
-            <div class="row"><span>{t("hn.set.what")}</span>
-              <span class="seg">{#each [["recipe", "hn.set.whatRecipe"], ["config", "hn.set.whatCfg"], ["agent", "hn.set.whatAgent"]] as [k, l]}
-                <button class:on={ai.target === k} onclick={() => ai && (ai.target = k as AiAsk["target"])}>{t(l as "hn.set.whatRecipe")}</button>{/each}</span></div>
-            {#if ai.target === "recipe"}
-              <div class="row"><span>{t("hn.set.which")}</span>
-                <select aria-label={t("hn.set.which")} bind:value={ai.id}>
-                  <option value="">{t("hn.set.newRecipe")}</option>
-                  {#each recipes as r (r.id)}<option value={r.id}>{r.recipe?.name || r.id}</option>{/each}
-                </select></div>
-              {#if !ai.id}<div class="row"><span>{t("hn.set.newName")}</span><input class="tin" bind:value={ai.fresh} placeholder="review-pr" aria-label={t("hn.set.newName")} /></div>{/if}
-            {:else if ai.target === "config"}
-              <div class="row"><span>{t("hn.set.cfgPart")}<small>{t("hn.set.cfgPartSub")}</small></span>
-                <select aria-label={t("hn.set.cfgPart")} bind:value={ai.section}>
-                  <option value="">{t("hn.set.cfgAny")}</option>
-                  {#each SECTIONS.filter((k) => !["harness", "keamanan", "proses", "diagnostik"].includes(k)) as k}<option value={k}>{t(`set.nav.${k}`)}</option>{/each}
-                </select></div>
-            {:else}
-              <div class="row"><span>{t("hn.set.file")}<small>{t("hn.set.fileSub")}</small></span>
-                <select aria-label={t("hn.set.file")} bind:value={ai.file}><option>AGENTS.md</option><option>CLAUDE.md</option><option>GEMINI.md</option></select></div>
-            {/if}
-            <div class="row col"><span>{t("hn.set.need")}</span>
-              <textarea class="tin" rows="4" bind:value={ai.ask} placeholder={t("hn.set.needPh")} aria-label={t("hn.set.need")}></textarea></div>
-            <div class="row"><span>{t("hn.set.with")}</span>
-              <select aria-label={t("hn.set.with")} bind:value={ai.profile}>
-                {#each agentProfiles as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
-              </select></div>
-          </section>
-          <p class="note">{ai.target === "agent" ? t("hn.set.aiNoteAgent") : ai.target === "config" ? t("hn.set.aiNoteCfg") : t("hn.set.aiNote")}</p>
-          <div class="acts">
-            <button class="mini" onclick={() => (ai = null)}>{t("common.cancel")}</button>
-            <button class="mini pri" disabled={!aiReady} onclick={startAi}>{t("hn.set.go")}</button>
           </div>
         {:else if sub}
           <!-- pen 118: when a step moves to its backup agent, and what it may cost -->
@@ -1852,6 +1824,52 @@
       {/if}
     </div>
   </div>
+  {#if ai}
+    {@const who = agentProfiles.find((p) => p.id === ai?.profile)?.name.split(",")[0] ?? ""}
+    <!-- pen 180: Atur pakai AI over Settings; the agent works in a visible tab and only writes a draft -->
+    <div class="aiveil" role="presentation">
+      <div class="aidlg" role="dialog" aria-label={t("hn.set.aiTitle")}>
+        <div class="aihead"><span class="grow"><b>{t("hn.set.aiTitle")}</b><small>{t("hn.set.aiSub", { who })}</small></span>
+          <button class="aix" aria-label={t("common.close")} onclick={() => (ai = null)}>×</button></div>
+        <b>{t("hn.set.what")}</b>
+        <div class="airow">
+          <span class="seg">{#each [["recipe", "hn.set.whatRecipe"], ["config", "hn.set.whatCfg"], ["agent", "hn.set.whatAgent"]] as [k, l]}
+            <button class:on={ai.target === k} onclick={() => ai && (ai.target = k as AiAsk["target"])}>{t(l as "hn.set.whatRecipe")}</button>{/each}</span>
+          <span class="grow"></span>
+          {#if ai.target === "recipe"}
+            <select aria-label={t("hn.set.which")} bind:value={ai.id}>
+              <option value="">{t("hn.set.newRecipe")}</option>
+              {#each recipes as r (r.id)}<option value={r.id}>{r.recipe?.name || r.id}</option>{/each}
+            </select>
+          {:else if ai.target === "config"}
+            <select aria-label={t("hn.set.cfgPart")} title={t("hn.set.cfgPartSub")} bind:value={ai.section}>
+              <option value="">{t("hn.set.cfgAny")}</option>
+              {#each SECTIONS.filter((k) => !["harness", "keamanan", "proses", "diagnostik"].includes(k)) as k}<option value={k}>{t(`set.nav.${k}`)}</option>{/each}
+            </select>
+          {:else}
+            <select aria-label={t("hn.set.file")} title={t("hn.set.fileSub")} bind:value={ai.file}><option>AGENTS.md</option><option>CLAUDE.md</option><option>GEMINI.md</option></select>
+          {/if}
+        </div>
+        {#if ai.target === "recipe" && !ai.id}<input class="tin" bind:value={ai.fresh} placeholder={t("hn.set.newName")} aria-label={t("hn.set.newName")} />{/if}
+        <b>{t("hn.set.need")}</b>
+        <!-- svelte-ignore a11y_autofocus -->
+        <textarea class="tin aiask" rows="5" bind:value={ai.ask} placeholder={t("hn.set.needPh")} aria-label={t("hn.set.need")} autofocus></textarea>
+        <b>{t("hn.set.with")}</b>
+        <div class="airow">
+          <select aria-label={t("hn.set.with")} bind:value={ai.profile} onchange={() => ai && (ai.model = "")}>
+            {#each agentProfiles as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+          </select>
+          {#if aiModels.length}<select aria-label={t("hn.set.model")} bind:value={ai.model}><option value="">{t("hn.set.modelDefault")}</option>
+            {#each aiModels as m (m.id)}<option value={m.id}>{m.label}</option>{/each}</select>{/if}
+        </div>
+        <small class="ainote"><span aria-hidden="true">ⓘ</span> {ai.target === "agent" ? t("hn.set.aiNoteAgent") : ai.target === "config" ? t("hn.set.aiNoteCfg", { who }) : t("hn.set.aiNote", { who })}</small>
+        <div class="aiacts">
+          <button class="mini" onclick={() => (ai = null)}>{t("common.cancel")}</button>
+          <button class="mini pri" disabled={!aiReady} onclick={startAi}>✦ {t("hn.set.go")}</button>
+        </div>
+      </div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -2001,6 +2019,79 @@
   .link:hover {
     color: var(--fg);
     text-decoration: underline;
+  }
+  /* pen 180: Atur pakai AI sits over Settings, same surface tokens */
+  .aiveil {
+    position: fixed;
+    inset: 0;
+    z-index: 11;
+    display: grid;
+    place-items: center;
+    background: rgba(0, 0, 0, 0.35);
+  }
+  .aidlg {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    box-sizing: border-box;
+    width: min(660px, calc(100vw - 48px));
+    padding: 20px 24px;
+    border: 1px solid color-mix(in srgb, var(--fg) 13%, var(--card));
+    border-radius: 14px;
+    background: var(--card);
+    color: var(--fg);
+    font: 13px system-ui, -apple-system, sans-serif;
+  }
+  .aihead {
+    display: flex;
+    align-items: flex-start;
+    margin-bottom: 6px;
+  }
+  .aihead .grow {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .aihead b {
+    font-size: 18px;
+  }
+  .aihead small,
+  .ainote {
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+  .aix {
+    width: 28px;
+    height: 28px;
+    border: 1px solid color-mix(in srgb, var(--fg) 13%, var(--card));
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--muted);
+    font-size: 16px;
+  }
+  .aidlg > b {
+    margin-top: 8px;
+  }
+  .airow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .aiask {
+    min-height: 110px;
+    resize: vertical;
+  }
+  .ainote {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+  }
+  .aiacts {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 6px;
   }
   .modal {
     /* FR-119 (pen 60): card surfaces and controls one step up from the dialog, in both themes */
