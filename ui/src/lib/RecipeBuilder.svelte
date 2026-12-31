@@ -353,6 +353,23 @@
   const simWorker = $derived(rec?.steps.find((s) => s.id === "execute")?.agents.find((a) => a !== limited) ?? "");
   const execName = $derived(rec ? stepName(rec.steps.find((s) => s.id === "execute") ?? rec.steps[0]) : "");
   const gates = $derived(rec ? rec.steps.filter((s) => s.gate || s.human) : []);
+  // pen 86 "Cek resep": what can be read off the recipe itself; a line shows only when it holds
+  const checkSteps = $derived(rec ? rec.steps.filter((s) => s.kind === "check" && !s.human && !s.shell) : []);
+  const worker0 = $derived(rec?.steps.find((s) => s.id === "execute")?.agents[0] ?? "");
+  /// with the first work agent at its limit, check stages left with one agent: if that one fails too, the run stops
+  const lone = $derived(limited ? checkSteps.filter((s) => s.agents.filter((a) => a !== limited && a !== simWorker).length === 1) : []);
+  const spare = $derived(lone.length ? installed.find((a) => lone.every((s) => canAddAgent(s, a.agent, lib?.agents ?? []))) ?? null : null);
+  function addSpare() {
+    if (!rec || !spare) return;
+    const ids = new Set(lone.map((s) => s.id));
+    rec.steps = rec.steps.map((s) => (ids.has(s.id) ? addAgent($state.snapshot(s) as BStep, spare.agent, lib?.agents ?? []) : s));
+  }
+  const oks = $derived(rec ? [
+    checkSteps.length > 0 && checkSteps.every((s) => s.agents.some((a) => a !== worker0)) && "rb.ok.differ",
+    rec.steps.every((s) => s.agents.every((a) => installed.some((x) => x.agent === a))) && "rb.ok.installed",
+    !diags.some((d) => d.code === "input_missing") && "rb.ok.files",
+    rec.steps.slice(0, Math.max(0, rec.steps.findIndex((s) => s.kind === "work" && !s.human))).some((s) => s.gate) && "rb.ok.gateFirst",
+  ].filter((k): k is "rb.ok.differ" => !!k) : []);
   /// a library card into slot `at` (between cards), or before Ship; a slot after Ship is refused like a drag there
   function addAt(c: BStep, at: number | null) {
     if (!rec) return;
@@ -406,9 +423,9 @@
         <select class="pick" value={a0} aria-label={t("rb.agent")} onchange={(e) => patch(i, (x) => setPrimary(x, e.currentTarget.value))}>
           {#each [...new Set([...installed.map((a) => a.agent), ...s.agents])] as a}<option value={a}>{label(a)}</option>{/each}</select>
         <span class="pair">
-          {#if flags(a0).model}<input class="pick" value={s.model} placeholder={t("rb.modelDefault")} aria-label={t("rb.model")} onchange={(e) => patch(i, (x) => setModel(x, a0, e.currentTarget.value))} />{/if}
-          {#if flags(a0).effort}<select class="pick" value={s.effort} aria-label={t("rb.effort")} onchange={(e) => patch(i, (x) => ({ ...x, effort: e.currentTarget.value }))}>
-            <option value="">{t("rb.effortDefaultShort")}</option>{#each EFFORTS as ef}<option value={ef}>{ef}</option>{/each}</select>{/if}
+          <!-- pen 86: model and effort read as one picker; it opens the stage settings where both are set -->
+          {#if flags(a0).model || flags(a0).effort}<button class="pick pbtn" aria-label={t("rb.setTitle", { name: stepName(s) })} onclick={() => (sel = sel === s.id ? null : s.id)}>
+            <span class="grow">{[flags(a0).model ? s.model || t("rb.default") : "", flags(a0).effort ? s.effort || t("rb.default") : ""].filter(Boolean).join(", ")}</span>▾</button>{/if}
         </span>
         {#if r?.moved}
           <span class="mv">→ {r.agent ? label(r.agent) : t("rb.sim.nobody")}</span>
@@ -664,8 +681,13 @@
               <div class="ck bad"><span aria-hidden="true">✕</span><span class="grow">{#if sid}<b>{stepName(rec.steps[idxOf(sid)] ?? ({ id: sid, name: sid } as BStep))}</b>: {/if}{diagText(d)}</span></div>
             {/each}
             {#each warns as w}<div class="ck warnc"><span aria-hidden="true">⚠</span><span class="grow">{diagText(w)}</span></div>{/each}
-            {#if !diags.length && !warns.length}<div class="ck okc"><span aria-hidden="true">✓</span><span class="grow">{t("rb.checkClean")}</span></div>{/if}
-            <div class="ck gate"><span aria-hidden="true">✋</span><span class="grow">{t("rb.gatesN", { n: gates.length })}<small>{gates.map(stepName).join(", ")}</small></span></div>
+            {#each lone as s (s.id)}
+              {@const one = s.agents.find((a) => a !== limited && a !== simWorker) ?? ""}
+              <div class="ck warnc"><span aria-hidden="true">⚠</span><span class="grow">{t("rb.lone", { agent: label(one), limited: label(limited ?? ""), step: stepName(s) })}<small>{t("rb.loneSub", { agent: label(one) })}</small></span></div>
+            {/each}
+            {#if spare}<button class="mini spare" onclick={addSpare}>＋ {t("rb.addSpare", { agent: label(spare.agent) })}</button>{/if}
+            {#each oks as k}<div class="ck okc"><span aria-hidden="true">✓</span><span class="grow">{t(k)}</span></div>{/each}
+            <div class="ck gate sep"><span aria-hidden="true">✋</span><span class="grow">{t("rb.gatesN", { n: gates.length })}<small>{gates.map((g) => (g.human ? t("rb.beforeCommit") : t("rb.afterStep", { step: stepName(g) }))).join(", ")}</small></span></div>
           </section>
         </div>
       </div>
@@ -994,6 +1016,22 @@
   .pair {
     display: flex;
     gap: 6px;
+  }
+  .pbtn {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .spare {
+    align-self: flex-start;
+    margin-left: 22px;
+  }
+  .ck.sep {
+    margin-top: 6px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
   }
   .mv {
     color: var(--tx-amber);
