@@ -9,7 +9,8 @@
 import changelog from "../../../CHANGELOG.md?raw";
 import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew";
   import Rail from "$lib/Rail.svelte";
-  import NeedStrip from "$lib/NeedStrip.svelte";
+  import Sidebar from "$lib/Sidebar.svelte";
+  import { AGENTS, GLYPH, type Tab, type Ws } from "$lib/sidebar";
   import Changes from "$lib/Changes.svelte";
   import MdPanel from "$lib/MdPanel.svelte";
   import { canSwitch, fileKind } from "$lib/md";
@@ -50,8 +51,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import type { Key } from "$lib/i18n";
   import { cleanHosts, nextSlot, retryIn, slotOf, type Host, type HostState } from "$lib/remote";
 
-  type Tab = { id: string; title: string; tree: Node; focus: number; color?: string; parent?: string; opener?: number; helpersOpen?: boolean; shellsOpen?: boolean; grid?: string[]; gridRows?: boolean; gridRatio?: { x: number; y: number } };
-  type Ws = { id: string; name: string; root: string; tabs: Tab[]; collapsed?: boolean; accounts?: Record<string, string>; color?: string | null; brief?: string; host?: string }; // FR-61: default account per agent; FR-44: block color; FR-13: brief; FR-114: on an SSH host
   /// Per-pane data to restore (FR-45): profile and folder, no screen content (SEC-13).
   type Meta = {
     profile: string;
@@ -94,7 +93,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     ccEffort?: string;
     ccResume?: string; // PLAN-CC-PANE phase 4: session to reopen once the new structured pane mounts
   };
-  const AGENTS = ["claude", "codex", "opencode", "omp", "commandcode", "gemini", "agy"];
   // FR-4/52: status dot + text label, not color alone (BRD section 11)
   const stText = (s?: string) => (s === "approve" ? tt(wordKey("approve")) : s === "blocked" || s === "done" || s === "working" ? tt(`status.${s}`) : "");
   // FR-52: tab color picked by the user (thin line on the left)
@@ -105,8 +103,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const used = (c: string) => list.filter((w) => w.color === c).length;
     return COLORS.reduce<string>((best, c) => (used(c) < used(best) ? c : best), FIRST);
   };
-  // FR-52: mark per agent (not a brand logo), color close to the agent's signature color
-  const GLYPH: Record<string, string> = { claude: "✳", omp: "π", codex: "◎", opencode: "◇", gemini: "✦", commandcode: "⌘", agy: "▲" };
   /// agent running in the pane (from a profile or typed by hand); "" = none
   const agentOf = (p: number) => (AGENTS.includes(meta[p]?.busy ?? "") ? meta[p].busy! : "");
   /// the agent running in a pane by its profile name, also one typed in a shell pane ("shell-2 · Claude Code", not
@@ -3516,6 +3512,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     whatsNewAuto = untrack(() => whatsNewAuto || whatsNew === null);
     if (whatsNewAuto) whatsNew = upgradeNotes(changelog, seenVersion, appVer, i18n.lang);
   });
+  /// what Sidebar.svelte calls (FR-119, TECH 70.3): the page keeps state and actions, the sidebar draws
+  const sideFn = {
+    acctOf, addHostWorkspace, addWorkspace, agentLabel, agentOf, ago, asDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
+    dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostLine, hostName, jumpTo, needCountIn, needIcon,
+    needSub, needTitle, newTab, openPalette, openTab, paneAgent, profileMenu, relInfo, relLink, rowParams, saveEdit, sendNow,
+    showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, stText, tabMenu, tabStatus, title, where, worst, wsMenu, wsPane,
+    newTask: () => (newTask = true),
+    toggleFlow: () => ((drawer = false), (flow = !flow)),
+  };
 </script>
 
 {#snippet icon(name: string)}
@@ -3542,15 +3547,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   </svg>
 {/snippet}
 
-{#snippet linkChip(l: { from: string; to: string; host: boolean } | null)}
-  <!-- FR-116 item 5: runs elsewhere. The row it sits on is the button that goes there -->
-  {#if l}
-    {@const kind = (name: string) => (!l.host ? "folder" : name === tt("host.thisMac") ? "laptop" : "server")}
-    {@const label = tt("rel.link", { from: l.from, to: l.to })}
-    <span class="rlink" role="img" title={label} aria-label={label}>{@render icon(kind(l.from))}{@render icon("right")}{@render icon(kind(l.to))}</span>
-  {/if}
-{/snippet}
-
 {#snippet chip(c: string, pane: number, g: any)}
   {#if meta[pane]?.kind && (c === "attach" || c === "rich_input")}
     <!-- PLAN-CC-PANE: both type into a PTY; a structured pane has its own input -->
@@ -3575,211 +3571,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   onsearch={openPalette} ontask={() => (newTask = true)} onbell={() => (bell = !bell)}
   ontelegram={() => ((settingsSec = "telegram"), (settingsOpen = true))} onsettings={() => (settingsOpen = true)} />
 {#if sidebar}
-  <!-- FR-98: the `.full` padding also applies with a native frame (Linux), where there are no macOS window buttons -->
-  <aside class="side" aria-label={tt("menu.tab")} style:width="{sideW}px" style:left="44px" class:dragging={!!dragging} class:full={fullscreen || !isMac}>
-    <!-- transparent title bar: window button area + window drag -->
-    <div class="drag" data-tauri-drag-region></div>
-    <button class="add find" onclick={openPalette}>
-      <span class="fl"><svg class="pfind" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.4" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M10.4 10.4 14 14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>{tt("side.find")}</span>
-      <span class="n">{combo("tab.search")}</span>
-    </button>
-    <!-- FR-99 P1: the main door, framed and named after what happens (not a "New task" label that reads like a to-do) -->
-    <button class="add ask" onclick={() => (newTask = true)}><span>+ {tt("hn.newTask")}</span><span class="n">{combo("task.new")}</span></button>
-    {#if ws && runs[ws.id] && runs[ws.id].state !== "gate"}
-      <button class="add" onclick={() => ((drawer = false), (flow = !flow))}>
-        {runLive(runs[ws.id]) ? "● " : ""}{runs[ws.id].name} · {tOr(`hn.state.${runs[ws.id].state}`, runs[ws.id].state)}
-      </button>
-    {/if}
-    <!-- FR-44/FR-65/FR-99 P2: the wait strip has its own component; the pane and flow actions stay with this page. -->
-    <NeedStrip rows={needList} {simple} nextKey={combo("pane.attention.next")} titleOf={needTitle} iconOf={needIcon} dotOf={dotOf}
-      paramsOf={rowParams} subOf={needSub} ageOf={(at) => ago(now - at)} onneed={goNeed} onsend={sendNow} />
-    {#each hosts.length ? hostGroups : [{ key: "", name: "" }] as g (g.key)}
-    {#if hosts.length}
-      <!-- FR-114: host = top level of the sidebar (mockup 42); click a cut host = try now -->
-      <div class="hostg" class:cut={!!g.key && hostState[g.key] !== "ok"}>
-        <span class="hico" aria-hidden="true">{g.key ? "▤" : "▭"}</span>
-        <span class="hname" title={g.key}>{g.name}</span>
-        {#if g.key}
-          {@const st = hostState[g.key]}
-          <button class="hst {st ?? 'lost'}" title={hostTry[g.key]?.why || g.key}
-            onclick={() => st !== "ok" && st !== "connecting" && connectHost(hosts.find((h) => h.name === g.key)!)}>{hostLine(g.key)}</button>
-          <button class="hadd" title={tt("host.addWs")} aria-label={tt("host.addWs")} disabled={st !== "ok"} onclick={() => addHostWorkspace(g.key)}>+</button>
-        {/if}
-      </div>
-    {/if}
-    {#each wss as w, wi (w.id)}
-    {#if (w.host ?? "") === g.key}
-      <!-- FR-44: click the title = expand/collapse; rename through right click or the palette -->
-      {@const liftWs = dragging?.kind === "ws" && dragging.wi === wi}
-      <!-- FR-44: colored workspace block (mockup-warna-tab variant D) -->
-      <div class="wsg {w.color ?? ''}">
-      <div class="ws" data-wi={wi} data-k="{w.id}:h" class:lift={liftWs} class:target={dragging?.kind === "tab" && dragging.over.wi === wi && dragging.wi !== wi}
-        role="button" tabindex="0" aria-expanded={!w.collapsed} title={w.root}
-        onclick={() => editing?.id !== w.id && (w.collapsed = !w.collapsed)}
-        onkeydown={(e) => e.key === "Enter" && e.target === e.currentTarget && (w.collapsed = !w.collapsed)}
-        onpointerdown={(e) => startDrag(e, "ws", wi)} oncontextmenu={(e) => wsMenu(e, wi)}>
-        {#if editing?.kind === "ws" && editing.id === w.id}
-          <!-- svelte-ignore a11y_autofocus -->
-          <input class="edit" bind:value={editing.value} onkeydown={(e) => e.key === "Enter" && saveEdit()} onblur={saveEdit} autofocus aria-label={tt("side.wsName")} />
-        {:else}
-          <span class="chev" aria-hidden="true">{w.collapsed ? "▸" : "▾"}</span>
-          <span class="wsname" title={w.name}>{w.name}</span>
-          {#if w.collapsed}
-            <!-- FR-44: collapsed still shows the tab count and the most severe status; FR-99 P2: while something waits, the
-                 count of what waits takes that place (a collapsed row has no room for both, mockup section 1) -->
-            {@const st = worst(w.tabs.flatMap((t) => panes(t.tree)))}
-            {@const need = needCountIn(wi)}
-            <span class="wsum">{#if need}{"· "}<span class="needsum">{tt("need.inWs", { n: need })}</span>{:else}{#if stText(st)}<span class="dot {st}" aria-hidden="true"></span><span class="st {st}">{stText(st)}</span>{" · "}{/if}{ttn("side.tabs", w.tabs.length)}{/if}</span>
-          {:else}
-            {@const g = meta[wsPane(w) ?? 0]?.git}
-            {#if g?.repo && g.branch}
-              <span class="wsgit" title={tt("ws.git", { branch: g.branch, files: g.files ?? 0, ahead: g.ahead ?? 0, behind: g.behind ?? 0 })}><span class="br">{g.branch}</span>{#if g.files}<span class="ch">{g.files}</span>{/if}{#if g.ahead}<span class="up">↑{g.ahead}</span>{/if}{#if g.behind}<span class="down">↓{g.behind}</span>{/if}</span>
-            {/if}
-          {/if}
-          <!-- FR-52: new tab in THIS workspace; right click/Option = pick a profile -->
-          <button class="wsadd" title={tt("side.newTabTip", { name: w.name })} aria-label={tt("side.newTabAria", { name: w.name })}
-            onpointerdown={(e) => e.stopPropagation()}
-            onclick={(e) => (e.stopPropagation(), e.altKey ? profileMenu(e, wi) : newTab(undefined, wi))}
-            oncontextmenu={(e) => profileMenu(e, wi)}>+</button>
-        {/if}
-      </div>
-      {#if !w.collapsed && !w.tabs.length}
-        <button class="add empty-ws" data-wi={wi} data-k="{w.id}:e" class:lift={liftWs}
-          onclick={() => newTab(undefined, wi)}>+ Tab</button>
-      {/if}
-      {#each w.collapsed ? [] : helperRows(w) as row (`${row.kind}:${row.tab.id}:${row.pane ?? ""}`)}
-        {@const t = row.tab}
-        {@const ti = w.tabs.indexOf(t)}
-        {#if row.kind === "rel"}
-          <!-- FR-116 (TECH 65): the rail, one line for everything an agent started -->
-          <div class="rel" class:under={row.pane !== undefined}>
-            {#each relRows(row.children ?? [], row.subagents ?? 0, relInfo) as r (r.kind === "rel" ? r.tab.id : r.kind)}
-              {#if r.kind === "relHead"}
-                <div class="relh">{tt("rel.head", { n: r.count })}{#if r.needs}{" "}<span class="needsum">{tt(simple ? "rel.needsSimple" : "rel.needs", { n: r.needs })}</span>{/if}</div>
-              {:else if r.kind === "relOther"}
-                <div class="relh">{tt("rel.other")}</div>
-                <div class="relsub">{@render icon("bot")}{ttn("rel.subagents", r.subagents)}</div>
-              {:else}
-                {@const c = r.tab}
-                {@const p = c.focus}
-                {@const st = stat(p)}
-                {@const ag = paneAgent(p)}
-                {@const name = !simple && meta[p]?.name && meta[p].name !== title(c) ? `${meta[p].name} · ${title(c)}` : title(c)}
-                <button class="tab relrow" class:on={at.ws === wi && ws?.tabs[at.tab]?.id === c.id && !showKey} data-wi={wi} data-ti={w.tabs.indexOf(c)} data-k={c.id}
-                  title={`${name} · ${helperStatus(p)}\n${tt("helper.shortcut", { next: combo("tab.helper.next"), prev: combo("tab.helper.prev") })}`}
-                  onpointerdown={(e) => startHelperDrag(e, w, wi, c)} oncontextmenu={(e) => tabMenu(e, wi, c)} onclick={() => openTab(wi, c)}
-                  ondblclick={() => (editing = { kind: "tab", id: c.id, value: c.title || title(c) })}>
-                  {#if editing?.kind === "tab" && editing.id === c.id}
-                    <!-- svelte-ignore a11y_autofocus -->
-                    <input class="edit" bind:value={editing.value} onkeydown={(e) => e.key === "Enter" && saveEdit()} onblur={saveEdit} autofocus aria-label={tt("side.tabName")} />
-                  {:else}
-                    <span class="dot {r.dot}" aria-hidden="true"></span>{#if ag}<span class="aico {ag}">{GLYPH[ag]}</span>{/if}<span class="cname">{name}</span>
-                    {#if mdPanel && mdDirty && panes(c.tree).includes(mdPanel.pane)}<span class="md-dot">● md</span>{/if}
-                    {@render linkChip(relLink(w, row.pane ?? t.focus, p))}
-                    <span class="cst st {st}">{r.word}{#if r.age}<span class="age">{" "}{r.age}</span>{/if}</span>
-                    <span class="x" role="button" tabindex="-1" aria-label={tt("side.closeTab", { name: title(c) })}
-                      onclick={(e) => (e.stopPropagation(), closeTabs(wi, [c]))} onkeydown={(e) => e.key === "Enter" && closeTabs(wi, [c])}>×</span>
-                  {/if}
-                </button>
-              {/if}
-            {/each}
-          </div>
-        {:else if row.kind === "pane"}
-          <!-- FR-101 item 1 (TECH 29): a tab split by hand lists its agents as rows under the title; its helpers hang in a rail under the pane that opened them -->
-          {@const p = row.pane!}
-          {@const ps = stat(p)}
-          {@const pa = paneAgent(p)}
-          {@const pdot = ownerDot(asDot(ps), w.tabs.filter((x) => x.parent === t.id && x.opener === p).map(helperDot))}
-          <button class="tab helper" class:blocked={ps === "blocked"} class:approve={ps === "approve"} class:on={at.ws === wi && at.tab === ti && t.focus === p} onclick={() => jumpTo(p)}>
-            <span class="tt"><span class="dot {pdot}" aria-hidden="true"></span>{#if pa}<span class="aico {pa}" title={pa}>{GLYPH[pa]}</span>{/if}{meta[p]?.name}{pa ? ` · ${agentLabel(p)}` : meta[p]?.busy ? ` · ${meta[p].busy}` : ""}</span>
-            <span class="sub"><span class="st {ps}">{!pa && meta[p]?.busy && ps !== "blocked" ? tt("helper.workingFor", { time: ago(now - (meta[p].since ?? now)) }) : helperStatus(p)}</span>{ps === "blocked" || ps === "approve" ? ` · ${tt("helper.open")}` : ""}{acctOf(p) ? ` · ${acctOf(p)}` : ""}</span>
-            {#if ui.sidebar_preview && previews[p] && ps !== "blocked"}<span class="sub">{previews[p]}</span>{/if}
-          </button>
-        {:else if row.kind === "fold"}
-          <button class="helper-fold" aria-expanded={!!t.shellsOpen} onclick={() => (t.shellsOpen = !t.shellsOpen)}>{t.shellsOpen ? "▾" : "▸"} {tt("split.shells", { n: row.count ?? 0 })}</button>
-        {:else}
-        {@const n = order.findIndex((o) => o.t === t)}
-        {@const agents = panes(t.tree).map((p) => meta[p]?.busy).filter(Boolean)}
-        {@const st = tabStatus(t)}
-        <!-- FR-116 item 4: a helper that needs the user colors its owner's dot, also while the rail is folded -->
-        {@const dot = ownerDot(asDot(st), w.tabs.filter((x) => x.parent === t.id).map(helperDot))}
-        <!-- FR-101 item 1 (TECH 29): a tab split by hand lists its agents as rows below the title, like helpers -->
-        {@const sp = splitOf(t)}
-        <button class="tab {t.color ?? ''}" class:on={at.ws === wi && at.tab === ti && !showKey} class:blocked={st === "blocked"} class:approve={st === "approve"} data-wi={wi} data-ti={ti}
-          class:lift={(dragging?.kind === "tab" && dragging.wi === wi && dragging.ti === ti) || (dragging?.kind === "ws" && dragging.wi === wi)}
-          data-k={t.id} onpointerdown={(e) => startDrag(e, "tab", wi, ti)} oncontextmenu={(e) => tabMenu(e, wi, t)}
-          onclick={() => openTab(wi, t)}
-          ondblclick={() => (editing = { kind: "tab", id: t.id, value: t.title || title(t) })}>
-          {#if editing?.kind === "tab" && editing.id === t.id}
-            <!-- svelte-ignore a11y_autofocus -->
-            <input class="edit" bind:value={editing.value} onkeydown={(e) => e.key === "Enter" && saveEdit()} onblur={saveEdit} autofocus aria-label={tt("side.tabName")} />
-          {:else}
-            {@const ag = panes(t.tree).map(agentOf).find(Boolean) ?? ""}
-            {#if sp}<span class="tt">{#if needsUser(dot)}<span class="dot {dot}" aria-hidden="true"></span>{/if}{title(t)}</span>{:else}
-            <span class="tt">{#if ag || stText(st) || dot !== "idle"}<span class="dot {dot}" aria-hidden="true"></span>{/if}{#if ag}<span class="aico {ag}" title={ag}>{GLYPH[ag]}</span>{/if}{#if hasGridOf(t)}<span class="gico" title={tt("grid.tabTip")}>▦</span>{/if}<span class="cname">{ag && !simple && meta[t.focus]?.name && meta[t.focus].name !== title(t) ? `${meta[t.focus].name} · ` : ""}{title(t)}</span>{#if mdPanel && mdDirty && panes(t.tree).includes(mdPanel.pane)}<span class="md-dot">● md</span>{/if}</span>{/if}
-            <span class="n" class:haschip={!!row.count}>{@render linkChip(crossLink({ ws: w.name, host: w.host ?? tt("host.thisMac") }, { ws: w.name, host: hostName(t.focus) }))}<span class="k">{n >= 0 && n < 9 ? combo(`tab.goto.${n + 1}`) : ""}</span>{#if row.count}
-              {@const toggle = (e: Event) => (e.preventDefault(), e.stopPropagation(), (t.helpersOpen = !row.open))}
-              <span class="relchip" role="button" tabindex="0" aria-expanded={!!row.open} aria-label={tt("rel.toggle", { n: row.count })} title={tt("rel.toggle", { n: row.count })}
-                onpointerdown={(e) => e.stopPropagation()} ondblclick={(e) => e.stopPropagation()} onclick={toggle} onkeydown={(e) => (e.key === "Enter" || e.key === " ") && toggle(e)}>{row.count}<i aria-hidden="true">{row.open ? "▾" : "▸"}</i></span>{/if}<span class="x" role="button" tabindex="-1" aria-label={tt("side.closeTab", { name: title(t) })}
-                onclick={(e) => (e.stopPropagation(), closeTabs(wi, [t]))} onkeydown={(e) => e.key === "Enter" && closeTabs(wi, [t])}>×</span></span>
-            {@const g = meta[t.focus]?.git}
-            <!-- FR-61: accounts other than Utama show in the tab caption -->
-            <!-- agents already show as an icon; other processes (npm, vim) are still named -->
-            {@const idle = meta[t.focus]?.agent === "shell" && !meta[t.focus]?.busy ? meta[t.focus]?.shell : ""}
-            {@const rest = [g?.repo ? (simple ? tt("helper.branch", { name: g.branch }) : g.branch) : "", where(meta[t.focus]?.cwd, w.root), ...agents.filter((a) => !AGENTS.includes(a!)), acctOf(t.focus), idle].filter((x) => x && x !== title(t)).join(" · ")}
-            {#if !sp && (ag || stText(st) || rest)}
-              <span class="sub" title={home(meta[t.focus]?.cwd)}>{#if panes(t.tree).length > 1}<!-- satu titik per pane: pane selesai tidak menutupi pane lain yang masih bekerja -->{#each panes(t.tree) as p (p)}<span class="dot pdot {stat(p) || 'idle'}" title="{meta[p]?.name} {helperStatus(p)}"></span>{/each}{/if}{#if ag || stText(st)}<span class="st {st}">{helperStatus(t.focus)}</span>{/if}{st === "blocked" || st === "approve" ? ` · ${tt("helper.open")}` : ""}{#if rest}{ag || stText(st) || panes(t.tree).length > 1 ? " · " : ""}{rest}{/if}</span>
-            {/if}
-            {#if ui.sidebar_preview && !sp && previews[t.focus] && st !== "blocked"}<span class="sub">{previews[t.focus]}</span>{/if}
-          {/if}
-        </button>
-        {#if latestHelper?.parent === t.id && !confirm && !picker && !askMode && !linkAsk}
-          <div class="helper-tip" role="status">
-            {helperTip ? tt("helper.tip", { name: title(t), key: combo("tab.helper.next") }) : tt("helper.ready")}
-            <span class="helper-tip-actions"><button class="mini" onclick={() => { const child = w.tabs.find((x) => x.id === latestHelper?.id); if (child) openTab(wi, child); }}>{tt("helper.view")}</button>{#if helperTip}<button class="mini" onclick={dismissHelperTip}>{tt("helper.gotIt")}</button>{/if}</span>
-          </div>
-        {/if}
-        {/if}
-      {/each}
-      {#if !w.collapsed}
-        {#each rtabs.filter((x) => x.ws === w.id) as r (r.key)}
-          <!-- 3b: recipe builder tab; one row per recipe, outside the pane tabs (no drag, no shortcut number) -->
-          <div class="tab rtab" class:on={showKey === r.key} data-k={r.key} role="button" tabindex="0" title={r.name}
-            onclick={() => showRecipe(r.key, wi)} onkeydown={(e) => e.key === "Enter" && showRecipe(r.key, wi)}>
-            <span class="tt"><span class="aico" aria-hidden="true">▤</span>{tt("rb.tabName", { name: r.name || tt("rb.newName") })}</span>
-            <span class="n"><span class="x" role="button" tabindex="-1" aria-label={tt("side.closeTab", { name: r.name || tt("rb.newName") })}
-                onclick={(e) => (e.stopPropagation(), closeRecipe(r.key, wi))} onkeydown={(e) => e.key === "Enter" && (e.stopPropagation(), closeRecipe(r.key, wi))}>×</span></span>
-            <span class="sub"><span class="st rst {r.st}">{tt("rb.tabSub", { s: r.st === "unsaved" ? tt("rb.unsaved") : r.st === "dirty" ? tt("rb.dirtyShort") : tOr(`hn.set.st.${r.st || "approved"}`, r.st) })}</span></span>
-          </div>
-        {/each}
-      {/if}
-      </div>
-    {/if}
-    {/each}
-    {/each}
-    <!-- FR-99 P1: used rarely, so it sits quietly under the list -->
-    <button class="add wsnew" onclick={addWorkspace}>+ {simple ? tt("side.addProject") : "Workspace"}</button>
-    {#if dragging}<div class="dropline" style:top="{dragging.line.top}px" style:left="{dragging.line.left}px" style:width="{dragging.line.width}px"></div>{/if}
-    <!-- FR-82: update notice stays in the sidebar; daily controls live in the rail. -->
-    {#if updNew}<button class="updbtn" aria-expanded={updOpen} onclick={() => (updOpen = !updOpen)}><i aria-hidden="true"></i>{tt("upd.pill", { v: upd?.latest ?? "" })}</button>{/if}
-  </aside>
-  {#if updOpen && updNew && upd}
-    {@const lines = noteLines(upd.notes)}
-    <div class="updcard" role="dialog" aria-label={tt("upd.title", { v: upd.latest ?? "" })}>
-      <b>{tt("upd.title", { v: upd.latest ?? "" })}</b>
-      <small>{tt("upd.sub", { cur: appVer })}{upd.published ? ` · ${new Date(upd.published).toLocaleDateString(loc(), { day: "numeric", month: "short" })}` : ""}</small>
-      <!-- release notes come from the network: text only, never HTML -->
-      {#if lines.length}<ul>{#each lines as l, i (i)}<li>{l}</li>{/each}</ul>{/if}
-      <code class="updcmd">{upgradeCmd(upd)}</code>
-      <small>{tt("upd.before")}</small>
-      <span class="acts">
-        <button class="mini" onclick={skipUpdate}>{tt("upd.skip")}</button>
-        <button class="mini" onclick={() => invoke("open_url", { url: upd?.url ?? "https://github.com/AHanif52/gembala/releases" }).catch(() => {})}>{tt("upd.notes")}</button>
-        <button class="mini pri" onclick={() => copy(upgradeCmd(upd))}>{tt("upd.copy")}</button>
-      </span>
-    </div>
-  {/if}
-  <div class="sidegrip" style:left="{sideW + 41}px" onpointerdown={dragSide} role="separator" aria-orientation="vertical" aria-label={tt("side.width")}></div>
+  <Sidebar bind:wss bind:editing bind:updOpen {at} {meta} {hosts} {hostGroups} {hostState} {hostTry} {runs} {needList} {order} {rtabs} {showKey}
+    {previews} showPreview={!!ui.sidebar_preview} {dragging} {latestHelper} {helperTip} asking={!!(confirm || picker || askMode || linkAsk)}
+    mdPane={mdPanel && mdDirty ? mdPanel.pane : null} {simple} full={fullscreen} {now} {upd} {updNew} {appVer} width={sideW} {icon} fn={sideFn} />
 {/if}
 {#if bell}
   <!-- FR-76: bell stays available even when the sidebar is hidden. -->
@@ -4944,13 +4738,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .rpane[hidden] {
     display: none;
   }
-  .tab.rtab {
-    cursor: pointer;
-  }
-  /* the muted caption fails 4.5:1 on the blue selected row in the light theme */
-  .tab.rtab.on .rst {
-    color: var(--fg);
-  }
   .empty {
     position: absolute;
     inset: 0;
@@ -4962,41 +4749,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     color: var(--muted);
     font: 13px system-ui, -apple-system, sans-serif;
   }
-  .sidegrip {
-    position: fixed;
-    top: 0;
-    bottom: 0;
-    width: 7px;
-    z-index: 4;
-    cursor: col-resize;
-  }
-  /* FR-52: vertical tabs per workspace; calm, only what helps the work (memory: clean Warp-style UI) */
-  .side {
-    position: fixed;
-    inset: 0 auto 0 0;
-    width: 220px;
-    box-sizing: border-box;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 40px 8px 10px; /* top: macOS window buttons (transparent title bar) */
-    border-right: 1px solid var(--line);
-    background: var(--side); /* dark: slightly lighter than the terminal (like Warp); light: darker than the panes */
-    overflow-y: auto;
-    font: 13px system-ui, -apple-system, sans-serif;
-    color: var(--fg);
-  }
   .drag {
     position: absolute;
     inset: 0 0 auto 0;
     height: 36px;
-  }
-  .side.full {
-    padding-top: 10px;
-  }
-  /* the line under the window-button strip, continuing the rail's (Rail.svelte) */
-  .side:not(.full) {
-    background: linear-gradient(transparent 34px, var(--line) 34px 35px, transparent 35px) no-repeat, var(--side);
   }
   .drag.top {
     position: fixed;
@@ -5026,24 +4782,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   :global(::-webkit-scrollbar-thumb:hover) {
     background: var(--muted) padding-box;
   }
-  .tab,
-  .add,
   .opt,
   .chip,
-  .hb,
-  .ws {
+  .hb {
     transition: background-color 120ms, color 120ms;
   }
-  .tab:hover:not(.on) {
-    background: color-mix(in srgb, var(--line) 55%, transparent);
-  }
   @media (prefers-reduced-motion: reduce) {
-    .tab,
-    .add,
     .opt,
     .chip,
-    .hb,
-    .ws {
+    .hb {
       transition: none;
     }
   }
@@ -5057,85 +4804,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     color: var(--fg);
     font: inherit;
     outline: none;
-  }
-  .ws {
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-    margin-top: 8px;
-    padding: 2px 8px;
-    color: var(--muted);
-    font-size: 12px;
-  }
-  .wsname {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--fg);
-    font-weight: 600;
-  }
-  .ws {
-    cursor: pointer;
-    border-radius: 4px;
-  }
-  .ws:hover {
-    color: var(--fg);
-  }
-  .wsadd {
-    margin-left: auto;
-    padding: 0 6px;
-    border: 0;
-    border-radius: 4px;
-    background: none;
-    color: var(--muted);
-    font: 15px/1.2 system-ui, -apple-system, sans-serif;
-    visibility: hidden;
-    cursor: pointer;
-  }
-  .ws:hover .wsadd,
-  .wsadd:focus-visible {
-    visibility: visible;
-  }
-  .wsadd:hover {
-    background: var(--line);
-    color: var(--fg);
-  }
-  .empty-ws {
-    margin-left: 4px;
-  }
-  .chev {
-    width: 12px;
-    margin-left: -6px;
-    color: var(--muted);
-    font-size: 10px;
-  }
-  /* pen 02: summary sits right after the name; the + button keeps the right edge */
-  .wsum {
-    flex-shrink: 0; /* long names get cut, the summary stays on one line */
-    white-space: nowrap;
-  }
-  .x {
-    border: 0;
-    background: none;
-    color: var(--muted);
-    visibility: hidden;
-    cursor: pointer;
-  }
-  /* tab/workspace drag (pen screen 09): source faded in place, copy follows the cursor, blue insertion line; no animation */
-  .lift {
-    opacity: 0.4;
-  }
-  .ws.target {
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
-  }
-  .dropline {
-    position: fixed;
-    z-index: 5;
-    height: 2px;
-    border-radius: 1px;
-    background: var(--accent);
-    pointer-events: none;
   }
   /* FR-37 pane drag: blue drop zone with the target label, a copy of the pane name follows the cursor */
   .dropzone {
@@ -5180,210 +4848,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   :global(.dragghost > * > *) {
     margin-top: 0 !important;
-  }
-  /* the hand cursor stays visible over any row while dragging */
-  .side.dragging,
-  .side.dragging * {
-    cursor: grabbing !important;
-  }
-  /* sidebar = app chrome: dragging tabs/workspaces doesn't select text; inputs can still be selected */
-  .side {
-    -webkit-user-select: none;
-    user-select: none;
-  }
-  .side input {
-    -webkit-user-select: text;
-    user-select: text;
-  }
-  .tab .x {
-    display: none;
-  }
-  .tab:hover .x {
-    display: inline;
-    visibility: visible;
-  }
-  .tab:hover .k {
-    display: none;
-  }
-  .tab {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: 0 6px;
-    padding: 6px 8px;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--fg);
-    font: inherit;
-    text-align: left;
-    cursor: default;
-  }
-  .tab.on {
-    background: var(--line);
-  }
-  .tab.helper {
-    margin-left: 16px;
-    border-left: 1px solid var(--line);
-  }
-  /* FR-116 (pen 48): the rail, one line down everything an agent started, stepped in from its owner's icon */
-  .rel {
-    container-type: inline-size;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    margin: 0 4px 4px 11px;
-    padding-left: 4px;
-    border-left: 1px solid color-mix(in srgb, var(--muted) 40%, transparent); /* --line can't be seen on the light workspace tint */
-  }
-  .rel.under {
-    margin-left: 27px;
-  }
-  .relh,
-  .relsub {
-    padding: 1px 4px;
-    color: var(--muted);
-    font-size: 11px;
-  }
-  .relsub {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .rel .needsum {
-    color: var(--tx-amber);
-  }
-  .tab.relrow {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 4px;
-    font-size: 12px;
-    white-space: nowrap;
-  }
-  /* the dot and the status say it; a filled box per row is for tabs */
-  .tab.relrow:not(.on):not(:hover) {
-    background: none;
-  }
-  .relrow .dot {
-    flex: none;
-    width: 6px;
-    height: 6px;
-    margin: 0;
-  }
-  .relrow .aico {
-    flex: none;
-    margin: 0;
-    font-size: 11px;
-  }
-  /* the name gives way first (whole in the tooltip), then the time: the status word is what tells a helper needs you */
-  .relrow .cname {
-    flex: 1 1 0;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .relrow .cst {
-    flex: none;
-    margin-left: 4px;
-    color: var(--muted);
-  }
-  .relrow .cst.blocked,
-  .relrow .cst.approve {
-    font-weight: 400;
-  }
-  @container (max-width: 170px) {
-    .relrow .age {
-      display: none;
-    }
-  }
-  .rlink {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    gap: 2px;
-    padding: 1px 4px;
-    border-radius: 4px;
-    background: color-mix(in srgb, var(--tx-blue) 15%, transparent);
-    color: var(--tx-blue);
-  }
-  .rlink :global(.ic) {
-    width: 10px;
-    height: 10px;
-  }
-  /* FR-116 item 3: how much the rail holds, and its fold switch */
-  .relchip {
-    display: inline-block;
-    padding: 0 5px;
-    border: 1px solid color-mix(in srgb, var(--muted) 45%, transparent); /* --line disappears on the selected row */
-    border-radius: 8px;
-    cursor: pointer;
-  }
-  .relchip:hover {
-    border-color: var(--muted);
-    color: var(--fg);
-  }
-  .relchip i {
-    margin-left: 3px;
-    font-size: 9px;
-    font-style: normal;
-  }
-  /* the chip sits where the shortcut was; the shortcut comes back on hover, next to it */
-  .tab .n.haschip .k {
-    display: none;
-  }
-  .tab:hover .n.haschip .k {
-    display: inline;
-    margin-right: 4px;
-  }
-  .n.haschip .x {
-    margin-left: 4px;
-  }
-  .wsgit {
-    display: inline-flex;
-    flex: 0 1 auto;
-    gap: 6px;
-    min-width: 0;
-    color: var(--muted);
-    font-size: 11px;
-    white-space: nowrap;
-  }
-  .wsgit .br {
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .wsgit .ch {
-    color: var(--tx-amber);
-  }
-  .wsgit .up {
-    color: var(--tx-green);
-  }
-  .wsgit .down {
-    color: var(--tx-red);
-  }
-  .helper-fold {
-    border: 0;
-    background: transparent;
-    color: var(--muted);
-    font: inherit;
-    text-align: left;
-    padding: 2px 8px 4px 24px;
-    cursor: pointer;
-    font-size: 11px;
-  }
-  .helper-fold {
-    padding-left: 34px;
-  }
-  .helper-tip {
-    margin: 3px 8px 5px 24px;
-    padding: 8px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    font-size: 11px;
-  }
-  .helper-tip-actions {
-    display: flex;
-    gap: 6px;
-    margin-top: 6px;
   }
   .helper-head {
     position: absolute;
@@ -5507,10 +4971,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     width: auto;
     padding: 0 8px;
   }
-  .gico {
-    margin-right: 4px;
-    color: var(--muted);
-  }
   .jback {
     position: fixed;
     inset: 0;
@@ -5575,86 +5035,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     background: var(--tx-red);
     color: var(--bg);
   }
-  .cst {
-    margin-left: 8px;
-    font-size: 11px;
-  }
-  .tab.helper .tt {
-    display: flex;
-    align-items: center;
-    white-space: nowrap;
-  }
-  .tab.helper .tt .dot {
-    flex: none;
-    margin-right: 4px;
-  }
-  .tab.helper .tt .aico {
-    margin-right: 1px;
-  }
   .helper-head > span {
     flex: 1;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .wsum.needsum {
-    color: var(--tx-amber);
-  }
-  /* FR-82: update notice remains visible below the sidebar's workspace list. */
-  .updbtn {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    align-self: flex-end;
-    margin-top: 4px;
-    padding: 2px 8px;
-    border: 1px solid color-mix(in srgb, var(--tx-green) 40%, transparent);
-    border-radius: 999px;
-    background: var(--card);
-    color: var(--tx-green);
-    font: 11px system-ui, -apple-system, sans-serif;
-    white-space: nowrap;
-  }
-  .updbtn i {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--tx-green);
-  }
-  .updcard {
-    position: fixed;
-    left: 52px;
-    bottom: 40px;
-    z-index: 7;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    width: 340px;
-    max-width: calc(100vw - 16px);
-    padding: 12px 14px;
-    border: 1px solid color-mix(in srgb, var(--tx-green) 40%, transparent);
-    border-radius: 8px;
-    background: var(--card);
-    color: var(--fg);
-    font: 13px system-ui, -apple-system, sans-serif;
-    box-shadow: 0 8px 24px #0008;
-  }
-  .updcard small {
-    color: var(--muted);
-    font-size: 11px;
-  }
-  .updcard ul {
-    margin: 4px 0;
-    padding-left: 16px;
-    font-size: 12px;
-  }
-  .updcmd {
-    margin: 4px 0;
-    padding: 6px 8px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    background: var(--bg);
-    font: 12px "SF Mono", Menlo, monospace;
   }
   /* FR-76: bell panel stays beside the rail when the sidebar is hidden. */
   .notes {
@@ -5777,31 +5162,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     padding: 8px 12px;
     border-top: 1px solid var(--line);
   }
-  /* FR-52: needs permission stands out most */
-  .tab.blocked {
-    background: rgba(217, 119, 6, 0.14);
-  }
-  /* FR-65: a card waiting for your OK, violet like its bell dot (FR-87) */
-  .tab.approve {
-    background: rgba(168, 85, 247, 0.12);
-  }
-  /* FR-52: warna tab = garis tipis kiri */
-  .tab.red { box-shadow: inset 3px 0 0 #ef4444; }
-  .tab.orange { box-shadow: inset 3px 0 0 #f97316; }
-  .tab.yellow { box-shadow: inset 3px 0 0 #eab308; }
-  .tab.green { box-shadow: inset 3px 0 0 #22c55e; }
-  .tab.blue { box-shadow: inset 3px 0 0 #3b82f6; }
-  .tab.purple { box-shadow: inset 3px 0 0 #a855f7; }
-  .tab.pink { box-shadow: inset 3px 0 0 #ec4899; }
-  .tab.cyan { box-shadow: inset 3px 0 0 #06b6d4; }
-  .tab.brown { box-shadow: inset 3px 0 0 #a16207; }
-  /* FR-44 (mockup-warna-tab variant D, Gembala.pen 02): thin card tinted with the workspace color, no left line;
-     tanpa warna = polos seperti dulu */
-  .wsg {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
   /* FR-114 mockup 45: card over a host pane whose ssh is down */
   .hostcut {
     position: absolute;
@@ -5841,94 +5201,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     color: var(--fg);
     font: inherit;
     cursor: pointer;
-  }
-  /* FR-114: host header above its workspaces (mockup 42) */
-  .hostg {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin: 10px 2px 2px;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--fg);
-  }
-  .hostg .hico {
-    padding: 1px 2px;
-    color: var(--muted);
-  }
-  .hostg .hname {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .hostg .hst {
-    margin-left: auto;
-    border: 0;
-    background: none;
-    padding: 0;
-    font: inherit;
-    font-size: 11px;
-    font-weight: 400;
-    color: var(--muted);
-    white-space: nowrap;
-  }
-  .hostg .hst::before {
-    content: "●";
-    margin-right: 4px;
-    color: var(--tx-amber);
-  }
-  .hostg .hst.ok::before {
-    color: var(--tx-green);
-  }
-  .hostg .hst.connecting::before {
-    color: var(--muted);
-  }
-  .hostg.cut .hst {
-    cursor: pointer;
-  }
-  .hostg .hadd {
-    border: 0;
-    background: none;
-    padding: 0 2px;
-    font: inherit;
-    color: var(--muted);
-    cursor: pointer;
-  }
-  .hostg .hadd:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-  .wsg.red { --c: #ef4444; }
-  .wsg.orange { --c: #f97316; }
-  .wsg.yellow { --c: #eab308; }
-  .wsg.green { --c: #22c55e; }
-  .wsg.blue { --c: #3b82f6; }
-  .wsg.purple { --c: #a855f7; }
-  .wsg.pink { --c: #ec4899; }
-  .wsg.cyan { --c: #06b6d4; }
-  .wsg.brown { --c: #a16207; }
-  .wsg:is(.red, .orange, .yellow, .green, .blue, .purple, .pink, .cyan, .brown) {
-    margin-top: 6px;
-    padding: 0 0 4px;
-    border-radius: 6px;
-    /* dark: based on the pane color, not the sidebar, so the block is darker than the sidebar (user feedback 4 Nov);
-       terang: tint di atas sidebar (--ws-base transparent), karena sidebar terang sudah lebih gelap dari pane */
-    background: color-mix(in srgb, var(--c) 5%, var(--ws-base));
-  }
-  .wsg:is(.red, .orange, .yellow, .green, .blue, .purple, .pink, .cyan, .brown) > .ws {
-    margin-top: 4px;
-    color: color-mix(in srgb, var(--c) 70%, var(--ws-mix));
-  }
-  /* Gembala.pen 02: workspace name bold in the workspace color */
-  .wsg:is(.red, .orange, .yellow, .green, .blue, .purple, .pink, .cyan, .brown) > .ws .wsname {
-    color: inherit;
-  }
-  /* active/hover tab in a colored block: tint of the block color, not a gray box */
-  .wsg:is(.red, .orange, .yellow, .green, .blue, .purple, .pink, .cyan, .brown) .tab:hover:not(.on) {
-    background: color-mix(in srgb, var(--c) 12%, transparent);
-  }
-  .wsg:is(.red, .orange, .yellow, .green, .blue, .purple, .pink, .cyan, .brown) .tab.on {
-    background: color-mix(in srgb, var(--c) 24%, transparent);
   }
   /* FR-59: pemilih folder */
   .dirs .dq {
@@ -5981,16 +5253,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     background: var(--tx-blue);
     animation: pulse 1.4s ease-in-out infinite; /* FR-52: working = pulsing */
   }
-  /* FR-52: tab with several panes = one small dot per pane; idle pane = ring */
-  /* not .mini: that name is already used by small buttons (padding + border) */
-  .dot.pdot {
-    width: 6px;
-    height: 6px;
-    margin-right: 3px;
-  }
-  .dot.pdot:last-of-type {
-    margin-right: 7px;
-  }
   .dot.idle {
     background: transparent;
     box-shadow: inset 0 0 0 1px var(--muted);
@@ -6036,8 +5298,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     color: var(--tx-amber);
     font-weight: 600;
   }
-  .st.approve,
-  .queue .tab .kind.appr {
+  .st.approve {
     color: var(--tx-purple);
     font-weight: 600;
   }
@@ -6058,43 +5319,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     white-space: nowrap;
     color: var(--muted);
     font-size: 11px;
-  }
-  .add {
-    display: flex;
-    justify-content: space-between;
-    padding: 5px 8px;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--muted);
-    font: inherit;
-    text-align: left;
-  }
-  .add:hover {
-    color: var(--fg);
-  }
-  /* door to the ⌘P palette, shaped like a search box so it's easy to find; Gembala.pen 02: "+ Workspace" the same box */
-  .add.find,
-  .add.ask {
-    border: 1px solid var(--line);
-  }
-  .add.ask {
-    display: flex;
-    justify-content: space-between;
-    color: var(--fg);
-  }
-  .add.ask .n {
-    color: var(--muted);
-  }
-  /* a search icon + border lighting up on hover, so the box reads as a button that opens the palette */
-  .add.find .fl {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .add.find:hover,
-  .add.ask:hover {
-    border-color: var(--muted);
   }
   .body {
     position: absolute;
@@ -7393,9 +6617,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   .divider.col:hover {
     background: linear-gradient(to bottom, transparent 3px, var(--muted) 3px, var(--muted) 4px, transparent 4px);
-  }
-  .sidegrip:hover {
-    background: linear-gradient(to right, transparent 3px, var(--muted) 3px, var(--muted) 4px, transparent 4px);
   }
   .confirm {
     position: absolute;
