@@ -245,3 +245,14 @@ export function evaluateHostFlow(input: HostFlowInput): HostFlowView {
     lingerWarn ? "linger" : "none",
   );
 }
+
+/// FR-125: `host.stats` of a connected host, sizes in bytes. A host older than this method has none.
+export type HostStats = { ram: { total: number; available: number }; agents: { suggested: number; max: number }; asleep: number; panes: { pane: number; rss: number }[] };
+
+/// "0.6 of 1 GB": one decimal under 10 GB, none above; the total is rounded up to what the plan is sold as (953 MB = 1 GB).
+export function ramLine(s: Pick<HostStats, "ram">): { used: string; total: string } {
+  const gb = (n: number) => n / 1024 ** 3;
+  const total = Math.max(1, Math.round(gb(s.ram.total)));
+  const used = Math.max(0, gb(s.ram.total - s.ram.available));
+  return { used: used < 10 ? used.toFixed(1) : String(Math.round(used)), total: String(total) };
+}

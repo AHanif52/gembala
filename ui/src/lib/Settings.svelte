@@ -9,7 +9,7 @@
   import { pretty, type Account, type Agent, type Config, type Profile, type Ui } from "./config";
   import { newer, type Upd } from "./update";
   import { lineDiff } from "./diff";
-  import { shortFp, type HostItem, type PairList } from "./hosts";
+  import { ramLine, shortFp, type HostItem, type HostStats, type PairList } from "./hosts";
   import RecipeSummary from "./RecipeSummary.svelte";
   import type { AiAsk, AiDraft } from "./harness";
   import { errText, loc, t, tn, tOr } from "./i18n/state.svelte";
@@ -250,6 +250,8 @@
   // FR-114: paired devices and remote daemon version per connected SSH host
   let hostPairs = $state<Record<string, PairList>>({});
   let hostVer = $state<Record<string, string>>({});
+  let hostStats = $state<Record<string, HostStats>>({});
+  let hostAuto = $state<Record<string, { systemd: boolean; unit: boolean }>>({});
   let hostErr = $state("");
   let hostDelAsk = $state("");
   let devDelAsk = $state("");
@@ -262,6 +264,17 @@
     ]);
     if (pl && Array.isArray(pl.active)) hostPairs = { ...hostPairs, [name]: pl };
     if (info?.daemon) hostVer = { ...hostVer, [name]: String(info.daemon) };
+    // FR-125: a host older than these methods just shows no machine rows
+    const [stats, auto] = await Promise.all([call("host.stats", {}, name).catch(() => null), call("host.autostart", {}, name).catch(() => null)]);
+    if (stats?.ram && stats?.agents) hostStats = { ...hostStats, [name]: stats };
+    if (auto) hostAuto = { ...hostAuto, [name]: auto };
+  }
+  /// FR-125: write (or remove) the host's systemd user unit, so its daemon comes back after a restart
+  async function setAutostart(host: string, on: boolean) {
+    hostErr = "";
+    const r = await call("host.autostart", { on }, host).catch((e) => ({ error: String(e) }));
+    if (r?.error) hostErr = String(r.error).includes("no_systemd") ? t("set.host.noSystemd", { host }) : errText(r.error, r.args);
+    else hostAuto = { ...hostAuto, [host]: r };
   }
   async function pairAct(host: string, method: "pair.approve" | "pair.reject" | "pair.remove", id: string) {
     hostErr = "";
@@ -1504,6 +1517,27 @@
         </section>
         {#each hosts.filter((h) => h.state === "ok") as h (h.name)}
           {@const pl = hostPairs[h.name]}
+          {@const hs = hostStats[h.name]}
+          {@const au = hostAuto[h.name]}
+          {#if hs || au}
+            <!-- FR-125: what the machine can carry, and whether its daemon comes back after a restart -->
+            <h4>{t("set.host.machine", { host: h.name })}</h4>
+            <section>
+              {#if hs}
+                {@const ram = ramLine(hs)}
+                <div class="row">
+                  <span class="grow">{t("set.host.ram")}<small>{t("set.host.ramSub", { n: hs.agents.suggested, max: hs.agents.max })}</small></span>
+                  <span class="m nowrap">{t("set.host.ramOf", ram)}{hs.asleep ? ` · ${t("set.host.asleepN", { n: hs.asleep })}` : ""}</span>
+                </div>
+              {/if}
+              {#if au}
+                <div class="row">
+                  <span class="grow">{t("set.host.autostart")}<small>{t(au.systemd ? "set.host.autostartSub" : "set.host.noSystemd", { host: h.name })}</small></span>
+                  <input type="checkbox" role="switch" checked={au.unit} disabled={!au.systemd} onchange={(e) => setAutostart(h.name, e.currentTarget.checked)} aria-label={t("set.host.autostart")} />
+                </div>
+              {/if}
+            </section>
+          {/if}
           <h4>
             {t("set.host.devices", { host: h.name })}<span class="hint">{t("set.host.devicesSub")}</span>
             {#if pl?.fp}<span class="m hfp">{t("set.host.fp", { fp: shortFp(pl.fp) })}</span>{/if}
