@@ -1753,7 +1753,7 @@
               </span>
               {#if hostDelAsk === h.name}
                 <span class="acts">
-                  {t("set.host.removeAsk", { host: h.name })}
+                  {t("set.host.removeAsk", { host: h.label || h.name })}
                   <button class="mini" onclick={() => (hostDelAsk = "")}>{t("common.cancel")}</button>
                   <button class="mini danger" onclick={() => ((hostDelAsk = ""), onRemoveHost(h.name))}>{t("set.host.remove")}</button>
                 </span>
