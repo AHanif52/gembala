@@ -501,7 +501,7 @@ fn klien_lambat_diputus() {
 fn output_digabung_per_burst() {
     let d = start("gabung");
     let mut ui = Cli::ui(&d);
-    let pane = ui.call("pane.create", json!({"cmd": "sleep 1; i=0; while [ $i -lt 4000 ]; do echo baris-$i; i=$((i+1)); done; echo SELESAI-GABUNG; sleep 30", "rows": 24, "cols": 80}))["result"]["pane"].as_u64().unwrap();
+    let pane = ui.call("pane.create", json!({"cmd": "sleep 1; seq -f baris-%g 0 39999; echo SELESAI-GABUNG; sleep 30", "rows": 24, "cols": 80}))["result"]["pane"].as_u64().unwrap();
     ui.call("pane.attach", json!({"pane": pane}));
     let (mut out, mut events) = (Vec::new(), 0);
     let t0 = Instant::now();
@@ -515,12 +515,14 @@ fn output_digabung_per_burst() {
     }
     let text = String::from_utf8_lossy(&out);
     let lines: Vec<u32> = text.lines().filter_map(|l| l.trim().strip_prefix("baris-")?.parse().ok()).collect();
-    assert!(lines.windows(2).all(|w| w[1] == w[0] + 1) && lines.len() >= 3900, "urutan/isi rusak: {} baris", lines.len());
+    assert!(lines.windows(2).all(|w| w[1] == w[0] + 1) && lines.len() >= 39_000, "urutan/isi rusak: {} baris", lines.len());
     eprintln!("output_digabung_per_burst: {events} events untuk {} baris", lines.len());
-    // measured on macOS: 6 events merged, ~50 with COALESCE_WINDOW = 0. Only output already waiting joins a read, so the count
-    // follows the writer's speed: Linux CI runners gave 32-234 events from run to run, too noisy for a bound there
+    // A macOS PTY read gives at most 1 KiB, so without merging an event averages <= 1 KiB whatever the writer's speed (a
+    // count bound followed the writer: 31 events on a CI runner, 31 Dec 2026). `seq` writes fast, so output is waiting.
+    // Linux PTY reads are bigger and its runners slower; no bound there.
+    let avg = out.len() / events.max(1);
     if cfg!(target_os = "macos") {
-        assert!(events < 30, "{events} events untuk {} baris: tidak digabung", lines.len());
+        assert!(avg > 2048, "{events} events, rata-rata {avg} byte: tidak digabung");
     }
 }
 
