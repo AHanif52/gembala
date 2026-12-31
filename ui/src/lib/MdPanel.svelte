@@ -7,7 +7,7 @@
   import { changedLines, fileKind, markdownTarget, renderMarkdown } from "./md";
 
   const SYNTAX_KEY = "gembala.code.highlight";
-  let { pane, path, width = 600, raw = false, switchAsk = false, onclose, onopen, onraw, ondirty, onswitch, onmode }: { pane: number; path: string; width?: number; raw?: boolean; switchAsk?: boolean; onclose: () => void; onopen: (path: string) => void; onraw: () => void; ondirty: (dirty: boolean) => void; onswitch: (choice: "save" | "discard" | "cancel", save: () => Promise<boolean>, discard: () => void) => void; onmode: (edit: boolean) => void } = $props();
+  let { pane, path, width = 600, raw = false, switchAsk = false, onclose, onopen, onraw, ondirty, onswitch, onmode, onsend }: { pane: number; path: string; width?: number; raw?: boolean; switchAsk?: boolean; onclose: () => void; onopen: (path: string) => void; onraw: () => void; ondirty: (dirty: boolean) => void; onswitch: (choice: "save" | "discard" | "cancel", save: () => Promise<boolean>, discard: () => void) => void; onmode: (edit: boolean) => void; onsend?: () => void } = $props();
   let file = $state<any>(null);
   let text = $state("");
   let original = $state("");
@@ -31,7 +31,6 @@
   let canHighlight = $derived(isCode && highlightLang(file?.path ?? path) !== null);
   let dirty = $derived(!isCode && text !== original);
   let title = $derived(file?.path?.split("/").at(-1) ?? path.split("/").at(-1) ?? path);
-  let extLabel = $derived(title.includes(".") ? title.split(".").at(-1)!.toUpperCase() : "");
   let words = $derived(text.trim() ? text.trim().split(/\s+/).length : 0);
   let lines = $derived(text.split("\n"));
   let codeLines = $derived(splitCodeLines(text));
@@ -134,15 +133,16 @@
 <aside class="md-panel" style:width="{width}px" aria-label={isCode ? t("md.codeTitle") : t("md.title")}>
   <header>
     <div class="file">
-      <b><span class="filename">{title}</span>{#if isCode}<span class="ro-chip">{t("md.readOnly")}</span>{:else if dirty}<span class="dirty"> ● {t("md.unsaved")}</span>{/if}</b>
-      <small>{#if file}{file.display_path ?? file.path}{#if isCode} · {tn("md.lines", codeLines.length)}{/if} · {t("md.changed", { time: hm(file.modified ?? 0) })}{:else}{path}{/if}</small>
+      <b><span class="filename">{title}</span>{#if !isCode && dirty}<span class="dirty"> ● {t("md.unsaved")}</span>{/if}</b>
+      <small>{#if file}{file.display_path ?? file.path}{#if isCode} · {t("md.readOnly")}{/if} · {t("md.changed", { time: hm(file.modified ?? 0) })}{:else}{path}{/if}</small>
     </div>
     <div class="controls">
       {#if !isCode}
         <span class="seg"><button class:active={mode === "read"} onclick={toRead}>{t("md.read")}</button><button class:active={mode === "edit"} onclick={() => (mode = "edit", onmode(true))}>{t("md.edit")}</button></span>
         {#if mode === "edit"}<button onclick={discard}>{t("md.cancelEdits")}</button><button class="save" onclick={save}>{t("md.save")} {keyText("Cmd+S")}</button>{/if}
-      {:else if canHighlight}
-        <button class="hl-chip" aria-pressed={syntaxColor} onclick={toggleSyntax}>{t(syntaxColor ? "md.syntaxOn" : "md.syntaxOff")}</button>
+      {:else if onsend}
+        <!-- FR-119 pen 101: hand this file to the pane's agent; the syntax switch moved to the footer -->
+        <button onclick={onsend}>➤ {t("md.send")}</button>
       {/if}
       <button aria-label={t("md.menu")} onclick={() => (menu = !menu)}>⋯</button><button aria-label={t("common.close")} onclick={leave}>×</button>
     </div>
@@ -185,7 +185,7 @@
       <article class="md-body preview" onclick={handleMarkdownClick}>{@html renderMarkdown(text)}</article>
     </div>
   {/if}
-  <footer>{#if isCode}{#if extLabel}{extLabel} · {/if}UTF-8 · {t("md.codeFooter")}{:else if mode === "edit"}{t("md.position", selection)} · {words} {t("md.words")} · UTF-8 · LF{:else}<span>{words} {t("md.words")}</span><span class="fhint">{t("md.cmdClick")}</span>{/if}</footer>
+  <footer>{#if isCode}<span>{tn("md.lines", codeLines.length)} · {t("md.codeFooter")}</span>{#if canHighlight}<label class="fhint sw"><span>{t("md.syntax")}</span><input type="checkbox" role="switch" checked={syntaxColor} onchange={toggleSyntax} /></label>{/if}{:else if mode === "edit"}{t("md.position", selection)} · {words} {t("md.words")} · UTF-8 · LF{:else}<span>{words} {t("md.words")}</span><span class="fhint">{t("md.cmdClick")}</span>{/if}</footer>
   {#if !isCode && question}<div class="ask" role="alertdialog"><b>{t("md.leaveAsk")}</b><div class="actions"><button onclick={() => (question = null)}>{t("common.cancel")}</button><button onclick={() => confirmLeave(false)}>{t("md.discard")}</button><button class="save" onclick={() => confirmLeave(true)}>{t("md.save")}</button></div></div>{/if}
   {#if !isCode && switchAsk}<div class="ask switch-ask" role="alertdialog"><b>{t("md.leaveAsk")}</b><div class="actions"><button onclick={() => onswitch("cancel", save, discard)}>{t("common.cancel")}</button><button onclick={() => onswitch("discard", save, discard)}>{t("md.discard")}</button><button class="save" onclick={() => onswitch("save", save, discard)}>{t("md.save")}</button></div></div>{/if}
 </aside>
@@ -210,5 +210,6 @@
   .chead{display:flex;align-items:center;gap:12px;justify-content:space-between}.chead>span{display:grid;gap:2px}.chead small{color:var(--muted)}
   .compare{gap:0;border:1px solid var(--line);border-radius:6px;background:var(--bg)}.compare>b{padding:8px 12px;border-bottom:1px solid var(--line)}.compare pre{padding:8px 12px}
   footer:has(.fhint){display:flex;justify-content:space-between}
+  .sw{display:flex;align-items:center;gap:8px;cursor:pointer}.sw input{appearance:none;width:30px;height:18px;margin:0;border-radius:999px;background:var(--line);position:relative;cursor:pointer}.sw input::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--fg);transition:left .15s}.sw input:checked{background:var(--accent)}.sw input:checked::after{left:14px}
   .nums{height:100%}:global(.md-dot){color:var(--tx-amber);font-size:10px}
 </style>
