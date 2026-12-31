@@ -46,6 +46,8 @@ pub enum Event {
     CostLimit,
     /// the user approved the gate (UI channel only, SEC-20)
     GateOk,
+    /// FR-120 (TECH 68 butir 1): the user sent the gate's stage back to the same agent with notes; it comes back to this gate
+    Revise,
     Stop,
     Takeover,
     Release,
@@ -100,6 +102,8 @@ pub enum Action {
     Send { step: usize, agent: String },
     /// ask the work agent to fix what check step `failed` found
     SendFix { step: usize, agent: String, failed: usize },
+    /// FR-120: ask the stage's agent to revise its result after the user's notes (pane reopened when it's gone)
+    SendRevise { step: usize, agent: String },
     /// run the workspace test command in a shell, no AI
     RunShell { step: usize },
     /// check the stage's pass condition and answer with `Event::Verdict`
@@ -247,6 +251,21 @@ impl Run {
                 let i = *i;
                 self.log("gate_ok", Some(i), None);
                 self.next(i)
+            }
+            // Ship is the human's own stage: nothing to send back
+            (State::Gate(i), Event::Revise) if !self.recipe.steps[*i].human => {
+                let i = *i;
+                // the agent whose result passed into this gate; the total clock runs again, so the 2 h cap still holds
+                let by = self.trace.iter().rev().find(|e| e.step == Some(i) && e.code == "pass").and_then(|e| e.agent.clone());
+                let Some(agent) = by.or_else(|| self.recipe.steps[i].agents.first().cloned()) else { return Vec::new() };
+                self.log("revise", Some(i), Some(&agent));
+                self.state = State::Running;
+                self.task = Some(Task::Work { step: i, agent: agent.clone() });
+                self.phase = Phase::Working { seen: false };
+                self.step_spent = 0;
+                self.unknown_since = None;
+                self.since = Some(now);
+                vec![Action::SendRevise { step: i, agent }]
             }
             (State::Running, Event::Takeover) if !matches!(self.task, Some(Task::Shell { .. })) => {
                 self.bank();
@@ -750,6 +769,30 @@ human = true
         assert_eq!(r.state, State::Idle);
         r.decide(0, Event::Start);
         assert_eq!(r.decide(1, Event::StartAt { step: 1, worker: None }), vec![]);
+    }
+
+    #[test]
+    fn revise_goes_back_to_the_same_gate_and_never_at_ship() {
+        let mut r = feature("");
+        assert_eq!(r.decide(0, Event::Start), vec![send(0, "claude")]);
+        turn(&mut r, 1);
+        assert_eq!(r.decide(3, Event::Verdict(true)), vec![Notify(Notice::Gate(0))]);
+        assert_eq!(r.decide(10, Event::Revise), vec![SendRevise { step: 0, agent: "claude".into() }]);
+        assert_eq!(r.state, State::Running);
+        assert_eq!(turn(&mut r, 11), vec![Evaluate { step: 0 }]);
+        assert_eq!(r.decide(13, Event::Verdict(true)), vec![Notify(Notice::Gate(0))]);
+        assert_eq!(r.state, State::Gate(0));
+        assert!(r.trace.iter().any(|e| e.code == "revise" && e.step == Some(0)));
+        // approving after a revision goes on as usual
+        assert_eq!(r.decide(20, Event::GateOk), vec![send(1, "claude")]);
+        // Ship: no revise
+        let mut r = feature("");
+        r.decide(0, Event::StartAt { step: 3, worker: Some("claude".into()) });
+        turn(&mut r, 1);
+        r.decide(3, Event::Verdict(true));
+        assert_eq!(r.state, State::Gate(4));
+        assert_eq!(r.decide(4, Event::Revise), vec![]);
+        assert_eq!(r.state, State::Gate(4));
     }
 
     #[test]
