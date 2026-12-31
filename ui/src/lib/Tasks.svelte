@@ -210,9 +210,9 @@
   }
   .mini {
     padding: 2px 8px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--btn-line);
     border-radius: 5px;
-    background: var(--card);
+    background: var(--btn);
     color: var(--fg);
     font: 11px system-ui, -apple-system, sans-serif;
     cursor: pointer;

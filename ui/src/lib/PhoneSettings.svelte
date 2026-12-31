@@ -251,9 +251,9 @@
   }
   .mini {
     padding: 4px 8px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--btn-line);
     border-radius: 4px;
-    background: var(--bg);
+    background: var(--btn);
     color: var(--fg);
     font: inherit;
   }

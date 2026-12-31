@@ -604,9 +604,9 @@
     align-items: center;
     gap: 7px;
     padding: 7px 13px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--btn-line);
     border-radius: 8px;
-    background: var(--bg);
+    background: var(--btn);
     color: var(--fg);
     font: 500 13px system-ui, -apple-system, sans-serif;
     cursor: pointer;

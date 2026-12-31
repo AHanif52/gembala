@@ -333,7 +333,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /// `line` = insertion line (screen coordinates) where it drops
   let dragging = $state<{ kind: "tab" | "ws"; wi: number; ti: number; over: { wi: number; ti: number }; line: { top: number; left: number; width: number } } | null>(null);
   /// FR-37: drag a pane head; `zone` = highlight box (screen coordinates) + target label
-  let paneDrag = $state<{ zone: { left: number; top: number; width: number; height: number; label: string; bad?: boolean } | null } | null>(null);
+  // pen 10R: `src` = the dragged pane's box, dimmed with "<name> lagi dipindah" and the hint line under the grid
+  let paneDrag = $state<{ zone: { left: number; top: number; width: number; height: number; label: string; bad?: boolean } | null; src?: { left: number; top: number; width: number; height: number; name: string; hint: { left: number; top: number; width: number } } } | null>(null);
   let chipDrag = $state<{ from: number; over: number } | null>(null); // FR-101 varian B: reorder chips in the grid strip
   let editing = $state<{ kind: "tab" | "ws" | "pane"; id: string; value: string } | null>(null);
   let renameError = $state("");
@@ -520,11 +521,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (!pane) return null;
     const t = wss[wi].tabs[at.tab];
     if (t) t.title = tt("rb.cu.tab");
+    drafting[pane] = key;
     showRecipe(key, wi);
     const d = await call("recipe.step_draft_new", { pane, need }).catch(() => null);
     if (!d?.draft) return null;
     return { draft: d.draft as string, pane, who: stepProfiles.find((p) => p.id === profile)?.name ?? profile, at: meta[pane]?.name ?? "", brief: (d.brief as string) ?? "" };
   }
+  /// pen 26R: panes opened to formulate a stage, and the recipe tab whose form they fill
+  let drafting = $state<Record<number, string>>({});
+  /// pen 18R: the run whose current stage drives this pane (typing into it waits until the user takes over)
+  const heldBy = (pane: number) => Object.values(runs).find((r) => r.state === "running" && r.current != null && r.steps[r.current]?.pane === pane);
   const dropRecipe = (key: string) => ((rtabs = rtabs.filter((x) => x.key !== key)), delete rrefs[key]);
   let flow = $state(false);
   let runs = $state<Record<string, Snap>>({});
@@ -2741,6 +2747,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
     e.preventDefault(); // without this the drag also selects head and toolbar text
     const [x0, y0] = [e.clientX, e.clientY];
+    const name = meta[pane]?.name ?? "pane";
+    const sb = (e.currentTarget as HTMLElement).parentElement?.getBoundingClientRect();
+    const gb = box?.getBoundingClientRect();
+    const src = sb && gb ? { left: sb.left, top: sb.top, width: sb.width, height: sb.height, name, hint: { left: gb.left, top: gb.bottom - 76, width: gb.width } } : undefined;
     let ghost: HTMLElement | null = null;
     let esc = false;
     let drop: (() => void) | null = null;
@@ -2749,7 +2759,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (!ghost) {
         ghost = document.createElement("div");
         ghost.className = "dragghost panedrag";
-        ghost.textContent = meta[pane]?.name ?? "pane";
+        ghost.textContent = labels[pane] ? `${name} · ${labels[pane]}` : name;
         document.body.append(ghost);
       }
       Object.assign(ghost.style, { left: `${m.clientX + 12}px`, top: `${m.clientY + 12}px` });
@@ -2791,7 +2801,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
             const s = side[0];
             const half = s === "left" || s === "right" ? { width: W / 2, height: H } : { width: W, height: H / 2 };
             zone = { left: s === "right" ? L + W / 2 : L, top: s === "down" ? T + H / 2 : T, ...half,
-              label: tt(`drag.${s}`) };
+              label: tt("drag.into", { name }) };
             drop = () => (from.tree = place(from.tree, pane, target, s));
           } else {
             zone = { left: L, top: T, width: W, height: H, label: tt("drag.swap") };
@@ -2799,7 +2809,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
           }
         }
       }
-      paneDrag = { zone };
+      paneDrag = { zone, src };
     };
     const key = (k: KeyboardEvent) => {
       if (k.key !== "Escape" || !paneDrag) return;
@@ -4064,6 +4074,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
 {#if !sidebar}<div class="drag top" style:left="48px" data-tauri-drag-region></div>{/if}
 
+{#if paneDrag?.src}
+  {@const s = paneDrag.src}
+  <div class="dragsrc" style:left="{s.left}px" style:top="{s.top}px" style:width="{s.width}px" style:height="{s.height}px"><span>{tt("drag.moving", { name: s.name })}</span></div>
+  <div class="draghint" style:left="{s.hint.left}px" style:top="{s.hint.top}px" style:width="{s.hint.width}px"><span>{tt("drag.hint")}</span></div>
+{/if}
 {#if paneDrag?.zone}
   {@const z = paneDrag.zone}
   <div class="dropzone" class:bad={z.bad} style:left="{z.left}px" style:top="{z.top}px" style:width="{z.width}px" style:height="{z.height}px"><span>{z.label}</span></div>
@@ -4202,6 +4217,14 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                   <span class="hssh">{tt("host.sshKicked")}</span>
                   <button class="hb hkick" onclick={() => (delete kicked[pane], (settingsSec = "host"), (settingsOpen = true))}>{tt("host.sshNewCode")}</button>
                   <button class="hb" aria-label={tt("host.sshHide")} title={tt("host.sshHide")} onclick={() => delete kicked[pane]}>×</button>
+                {/if}
+                {#if heldBy(pane)}
+                  {@const r = heldBy(pane)!}
+                  <span class="hssh">{tt("pane.held", { recipe: r.recipe, step: r.steps[r.current!]?.name ?? "" })}</span>
+                  <button class="hb hkick" onclick={() => call("harness.takeover", { run: r.run }).then((x) => x?.run && onRun(x)).catch((e) => say(errText(e)))}>{tt("hn.takeover")}</button>
+                {:else if drafting[pane] && rtabs.some((x) => x.key === drafting[pane])}
+                  <span class="hssh">{tt("pane.drafting")}</span>
+                  <button class="hb hkick" onclick={() => showRecipe(drafting[pane], wi)}>{tt("pane.backToForm")}</button>
                 {/if}
                 <!-- FR-78: add-ons of the running agent in this workspace, names in the tooltip -->
                 {#if addonsOf(pane).length}<span class="hadd" title="Add-on: {addonsOf(pane).join(', ')}">{ttn("pane.addons", addonsOf(pane).length)}</span>{/if}
@@ -5305,6 +5328,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     --pri-fg: #dbeafe;
     --diff-add-bg: #165b35;
     --diff-del-bg: #782c36;
+    /* FR-119 Saran: a secondary button is one step up from the card it sits on (pen 71: #242424 on #111, edge #2c2c2c);
+       inside a pane (timeline chips, cards) it is a borderless --field fill */
+    --btn: color-mix(in srgb, var(--fg) 9%, var(--card));
+    --btn-line: color-mix(in srgb, var(--fg) 13%, var(--card));
   }
   /* FR-119 item 6: warm gray light theme (pen T48R, T54, T56), dimmed on purpose so it doesn't glare; sidebar darker than
      the panes. One block only: "system" is resolved to data-theme in the script, so there is no media-query copy to drift */
@@ -5340,6 +5367,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     --pri-fg: #ffffff;
     --diff-add-bg: #cfe0cc;
     --diff-del-bg: #ecd0cc;
+    --btn: color-mix(in srgb, var(--fg) 9%, var(--card));
+    --btn-line: color-mix(in srgb, var(--fg) 13%, var(--card));
   }
   :global(html, body) {
     margin: 0;
@@ -5648,6 +5677,30 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     display: flex;
     justify-content: flex-end;
     gap: 6px;
+  }
+  .dragsrc {
+    position: fixed;
+    z-index: 39;
+    display: grid;
+    place-items: center;
+    background: color-mix(in srgb, var(--bg) 55%, transparent);
+    pointer-events: none;
+  }
+  .dragsrc span,
+  .draghint span {
+    padding: 4px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--card);
+    color: var(--muted);
+    font: 12px system-ui, -apple-system, sans-serif;
+  }
+  .draghint {
+    position: fixed;
+    z-index: 41;
+    display: flex;
+    justify-content: center;
+    pointer-events: none;
   }
   .dropzone.bad {
     border-color: var(--tx-red);
@@ -6619,7 +6672,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .rich {
     position: absolute;
     inset: auto 12px 40px 12px;
-    z-index: 3;
+    z-index: 4; /* above the pane's waiting cards (.cards, 3): the user opened it on purpose */
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -6718,9 +6771,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   .mini {
     padding: 4px 10px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--btn-line);
     border-radius: 4px;
-    background: var(--card);
+    background: var(--btn);
     color: var(--fg);
     font: inherit;
   }
@@ -6808,6 +6861,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     border-radius: 8px;
     background: var(--bg);
     font: 13px/1.5 "SF Mono", Menlo, monospace;
+  }
+  .cards .mini:not(.pri):not(.danger) {
+    border-color: transparent;
+    background: var(--field);
   }
   .card.need .mini.pri {
     border-color: var(--need-btn);
