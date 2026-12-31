@@ -1004,11 +1004,12 @@ mod tests {
         assert_eq!(client.pairs_fp.as_deref(), Some("deadbeef01234567"));
         assert_eq!(client.call("pane.list", json!({})).unwrap(), json!([7]));
         server.join().unwrap();
-        // wait briefly for reader thread to process the event + EOF
+        // wait for the reader's last event: `alive` turns false just before it
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-        while client.alive.load(std::sync::atomic::Ordering::Relaxed) && std::time::Instant::now() < deadline {
+        while !events.lock().unwrap().iter().any(|e| e["event"] == "daemon.lost") && std::time::Instant::now() < deadline {
             thread::sleep(std::time::Duration::from_millis(10));
         }
+        assert!(!client.alive.load(std::sync::atomic::Ordering::Relaxed));
         let got = events.lock().unwrap();
         assert!(got.iter().any(|e| e["event"] == "pane.output" && e["pane"] == 7), "{got:?}");
         assert!(got.iter().any(|e| e["event"] == "daemon.lost"), "{got:?}");

@@ -193,6 +193,7 @@ impl Cli {
     /// Collect pane output (snapshot + events) until `want` shows up or the pane exits.
     fn attach_until(&mut self, pane: u64, want: &[&str]) -> String {
         let r = self.call("pane.attach", json!({"pane": pane}));
+        assert!(r["error"].is_null(), "pane.attach {pane}: {r}");
         let mut out = B64.decode(snapshot(&r)).unwrap();
         for e in std::mem::take(&mut self.events) {
             out.extend(B64.decode(e["params"]["data"].as_str().unwrap_or("")).unwrap());
@@ -569,7 +570,7 @@ fn ui_sambung_ulang_pane_masih_hidup() {
 fn env_pane_bersih() {
     let d = start("env");
     let mut ui = Cli::ui(&d);
-    let pane = ui.call("pane.create", json!({"cmd": "env; echo CWD=$(pwd); echo SELESAI-ENV", "rows": 50, "cols": 200}))["result"]["pane"].as_u64().unwrap();
+    let pane = ui.call("pane.create", json!({"cmd": "env; echo CWD=$(pwd); echo SELESAI-ENV; sleep 30", "rows": 50, "cols": 200}))["result"]["pane"].as_u64().unwrap();
     let out = ui.attach_until(pane, &["SELESAI-ENV"]);
     assert!(out.contains("GEMBALA_SOCKET="), "{out}");
     // daemon launched from cwd `/` (like an app from Finder), the pane still starts in home
@@ -869,7 +870,7 @@ fn addon_per_workspace() {
         std::thread::sleep(Duration::from_millis(100));
     }
     let run = |ui: &mut Cli, ws: &str| {
-        let pane = ui.call("pane.create", json!({"cmd": "echo; gembala addons claude; echo ADDON-END", "workspace": ws}))["result"]["pane"].as_u64().unwrap();
+        let pane = ui.call("pane.create", json!({"cmd": "echo; gembala addons claude; echo ADDON-END; sleep 30", "workspace": ws}))["result"]["pane"].as_u64().unwrap();
         ui.attach_until(pane, &["ADDON-END"])
     };
     let out = run(&mut ui, "w1");
@@ -970,7 +971,9 @@ fn md_write_of_a_big_file_goes_through() {
     let file = dir.join("big.md");
     std::fs::write(&file, "old\n").unwrap();
     let pane = ui.call("pane.create", json!({"cwd": dir.display().to_string()}))["result"]["pane"].as_u64().unwrap();
-    let opened = ui.call("md.read", json!({"pane": pane, "path": "big.md"}))["result"].clone();
+    let opened = ui.call("md.read", json!({"pane": pane, "path": "big.md"}));
+    assert!(opened["result"]["hash"].is_string(), "md.read: {opened}");
+    let opened = opened["result"].clone();
     let text = "word ".repeat(40_000);
     let r = ui.call("md.write", json!({"pane": pane, "path": "big.md", "hash": opened["hash"], "text": text}));
     assert_eq!(r["result"]["conflict"], false, "{r}");
@@ -3699,13 +3702,14 @@ fn fr90_antrean_tahan_restart() {
     assert!(cb.call("hook", json!({"agent": "omp", "status": "working"})).get("result").is_some());
     std::thread::sleep(Duration::from_millis(300));
     let id_of = |r: &Value| r["result"]["id"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
-    let m1 = id_of(&ca.call("send", json!({"to": "pb-1", "body": "antre satu", "queue": true})));
-    let m2 = id_of(&ca.call("send", json!({"to": "pb-1", "body": "catatan dua", "queue": true, "kind": "note"})));
+    // the card first: a message already queued while the policy is `confirm` rightly becomes a card too
     ui.call("pane.policy", json!({"pane": b, "policy": "confirm"}));
     let r = ca.call("send", json!({"to": "pb-1", "body": "kartu tiga", "queue": true}));
     assert_eq!(r["result"]["reason"], "needs_confirmation", "{r}");
     let m3 = id_of(&r);
     ui.call("pane.policy", json!({"pane": b, "policy": "auto"}));
+    let m1 = id_of(&ca.call("send", json!({"to": "pb-1", "body": "antre satu", "queue": true})));
+    let m2 = id_of(&ca.call("send", json!({"to": "pb-1", "body": "catatan dua", "queue": true, "kind": "note"})));
     // on disk, private
     let file = d.dir.join("cfg/outbox/queue.json");
     wait_until("queue.json", || std::fs::read_to_string(&file).is_ok_and(|t| t.contains("antre satu") && t.contains("catatan dua") && t.contains("kartu tiga")));
