@@ -46,6 +46,8 @@ pub enum Event {
     CostLimit,
     /// the user approved the gate (UI channel only, SEC-20)
     GateOk,
+    /// FR-120 (TECH 68 butir 1): the user sent the gate's stage back to the same agent with notes; it comes back to this gate
+    Revise,
     Stop,
     Takeover,
     Release,
@@ -100,6 +102,8 @@ pub enum Action {
     Send { step: usize, agent: String },
     /// ask the work agent to fix what check step `failed` found
     SendFix { step: usize, agent: String, failed: usize },
+    /// FR-120: ask the stage's agent to revise its result after the user's notes (pane reopened when it's gone)
+    SendRevise { step: usize, agent: String },
     /// run the workspace test command in a shell, no AI
     RunShell { step: usize },
     /// check the stage's pass condition and answer with `Event::Verdict`
@@ -156,6 +160,8 @@ pub struct Run {
     /// agent of the latest work stage, and that stage: what "Execute" means for rules 4 and 5
     worker: Option<String>,
     exec: Option<usize>,
+    /// FR-120 (TECH 68 butir 3): stage ids the user let through without passing, carried to later runs; never run again
+    pub accepted: Vec<String>,
 }
 
 impl Run {
@@ -188,6 +194,17 @@ impl Run {
             failed: HashMap::new(),
             worker: None,
             exec: None,
+            accepted: Vec::new(),
+        }
+    }
+
+    /// FR-120: mark stages as let through by the user (trace code `accepted`, so the audit log and jejak.md show it)
+    pub fn accept(&mut self, ids: &[String]) {
+        for id in ids {
+            if let Some(i) = self.recipe.steps.iter().position(|s| &s.id == id) {
+                self.log("accepted", Some(i), None);
+                self.accepted.push(id.clone());
+            }
         }
     }
 
@@ -206,6 +223,22 @@ impl Run {
         matches!(self.state, State::Idle | State::Running | State::Gate(_) | State::WaitingReset { .. } | State::TakenOver)
     }
 
+    /// TECH 68: artifacts of the stages whose last verdict (`pass`/`fail`, `shell_pass`/`shell_fail`) failed. A shell
+    /// stage's artifact is `test.log`; a stage fixed and passed later counts as passed.
+    pub fn failed_artifacts(&self) -> Vec<String> {
+        let mut last = HashMap::new();
+        for e in &self.trace {
+            match (e.step, e.code) {
+                (Some(s), "pass" | "shell_pass") => last.insert(s, true),
+                (Some(s), "fail" | "shell_fail") => last.insert(s, false),
+                _ => None,
+            };
+        }
+        let steps = self.recipe.steps.iter().enumerate();
+        // a stage let through unpassed proves nothing either
+        steps.filter(|(i, s)| last.get(i) == Some(&false) || self.accepted.contains(&s.id)).map(|(_, s)| if s.shell { "test.log".into() } else { s.output.clone() }).collect()
+    }
+
     fn log(&mut self, code: &'static str, step: Option<usize>, agent: Option<&str>) {
         self.trace.push(Entry { at: self.now, code, step, agent: agent.map(String::from) });
     }
@@ -218,7 +251,8 @@ impl Run {
                 self.log("start", None, None);
                 self.start_step(0)
             }
-            (State::Idle, Event::StartAt { step, worker }) if step < self.recipe.steps.len() && !self.recipe.steps[step].human => {
+            // Ship is never a place to begin, except right after a stage the user let through (TECH 68 butir 3)
+            (State::Idle, Event::StartAt { step, worker }) if step < self.recipe.steps.len() && (!self.recipe.steps[step].human || !self.accepted.is_empty()) => {
                 self.log("restart", Some(step), worker.as_deref());
                 // "Execute" for the fix rounds = the work stage right before the chosen one
                 self.exec = (0..step).rev().find(|i| {
@@ -232,6 +266,21 @@ impl Run {
                 let i = *i;
                 self.log("gate_ok", Some(i), None);
                 self.next(i)
+            }
+            // Ship is the human's own stage: nothing to send back
+            (State::Gate(i), Event::Revise) if !self.recipe.steps[*i].human => {
+                let i = *i;
+                // the agent whose result passed into this gate; the total clock runs again, so the 2 h cap still holds
+                let by = self.trace.iter().rev().find(|e| e.step == Some(i) && e.code == "pass").and_then(|e| e.agent.clone());
+                let Some(agent) = by.or_else(|| self.recipe.steps[i].agents.first().cloned()) else { return Vec::new() };
+                self.log("revise", Some(i), Some(&agent));
+                self.state = State::Running;
+                self.task = Some(Task::Work { step: i, agent: agent.clone() });
+                self.phase = Phase::Working { seen: false };
+                self.step_spent = 0;
+                self.unknown_since = None;
+                self.since = Some(now);
+                vec![Action::SendRevise { step: i, agent }]
             }
             (State::Running, Event::Takeover) if !matches!(self.task, Some(Task::Shell { .. })) => {
                 self.bank();
@@ -590,7 +639,8 @@ impl Run {
 
     /// every check after Execute runs again, from the first one
     fn restart_checks(&mut self, exec: usize) -> Vec<Action> {
-        match self.recipe.steps.iter().enumerate().skip(exec + 1).find(|(_, s)| s.kind == "check") {
+        // a check the user let through stays skipped, or the next fix round would run it again
+        match self.recipe.steps.iter().enumerate().skip(exec + 1).find(|(_, s)| s.kind == "check" && !self.accepted.contains(&s.id)) {
             Some((i, _)) => self.start_step(i),
             None => self.next(exec),
         }
@@ -617,8 +667,9 @@ pub struct Criterion {
 
 /// FR-94 / TECH 47: the criteria are the bullets under a "Kriteria" or "Acceptance criteria" heading of the request;
 /// `[bukti: a.md, test.log]` at the end of a bullet names the artifacts that prove it. `has` = artifact exists and is not empty;
-/// `test_failed` = the last test stage failed, which turns a criterion proven by `test.log` into "failed".
-pub fn criteria(request: &str, has: impl Fn(&str) -> bool, test_failed: bool) -> Vec<Criterion> {
+/// `failed` = artifacts of stages whose last verdict failed ([`Run::failed_artifacts`]): a criterion proven by one of
+/// them is "failed", never "proven", even though the file exists (TECH 68: `security.md` holding FAIL is not proof).
+pub fn criteria(request: &str, has: impl Fn(&str) -> bool, failed: &[String]) -> Vec<Criterion> {
     let mut out = Vec::new();
     let mut inside = false;
     for line in request.lines() {
@@ -634,7 +685,7 @@ pub fn criteria(request: &str, has: impl Fn(&str) -> bool, test_failed: bool) ->
             _ => (item.trim(), ""),
         };
         let proof: Vec<String> = names.split(',').map(str::trim).filter(|n| !n.is_empty() && n.len() <= 64 && !n.contains('/') && !n.starts_with('.')).take(5).map(String::from).collect();
-        let status = if proof.iter().any(|n| n == "test.log") && test_failed {
+        let status = if proof.iter().any(|n| failed.contains(n)) {
             "failed"
         } else if !proof.is_empty() && proof.iter().all(|n| has(n)) {
             "proven"
@@ -734,6 +785,70 @@ human = true
         assert_eq!(r.state, State::Idle);
         r.decide(0, Event::Start);
         assert_eq!(r.decide(1, Event::StartAt { step: 1, worker: None }), vec![]);
+    }
+
+    #[test]
+    fn revise_goes_back_to_the_same_gate_and_never_at_ship() {
+        let mut r = feature("");
+        assert_eq!(r.decide(0, Event::Start), vec![send(0, "claude")]);
+        turn(&mut r, 1);
+        assert_eq!(r.decide(3, Event::Verdict(true)), vec![Notify(Notice::Gate(0))]);
+        assert_eq!(r.decide(10, Event::Revise), vec![SendRevise { step: 0, agent: "claude".into() }]);
+        assert_eq!(r.state, State::Running);
+        assert_eq!(turn(&mut r, 11), vec![Evaluate { step: 0 }]);
+        assert_eq!(r.decide(13, Event::Verdict(true)), vec![Notify(Notice::Gate(0))]);
+        assert_eq!(r.state, State::Gate(0));
+        assert!(r.trace.iter().any(|e| e.code == "revise" && e.step == Some(0)));
+        // approving after a revision goes on as usual
+        assert_eq!(r.decide(20, Event::GateOk), vec![send(1, "claude")]);
+        // Ship: no revise
+        let mut r = feature("");
+        r.decide(0, Event::StartAt { step: 3, worker: Some("claude".into()) });
+        turn(&mut r, 1);
+        r.decide(3, Event::Verdict(true));
+        assert_eq!(r.state, State::Gate(4));
+        assert_eq!(r.decide(4, Event::Revise), vec![]);
+        assert_eq!(r.state, State::Gate(4));
+    }
+
+    #[test]
+    fn an_accepted_check_is_never_run_again_and_proves_nothing() {
+        // test (2) let through: the run starts at scan; a failed scan's fix round re-runs scan only, not test
+        let mut r = feature("");
+        r.accept(&["test".to_string()]);
+        assert!(r.trace.iter().any(|e| e.code == "accepted" && e.step == Some(2)));
+        assert_eq!(r.decide(0, Event::StartAt { step: 3, worker: Some("claude".into()) }), vec![send(3, "codex")]);
+        turn(&mut r, 1);
+        assert_eq!(r.decide(3, Event::Verdict(false)), vec![SendFix { step: 1, agent: "claude".into(), failed: 3 }]);
+        assert_eq!(turn(&mut r, 4), vec![send(3, "codex")], "the fix round skips the accepted test stage");
+        assert!(r.failed_artifacts().contains(&"test.log".to_string()));
+        // letting the last check through lands on Ship
+        let mut r = feature("");
+        r.accept(&["scan".to_string()]);
+        assert_eq!(r.decide(0, Event::StartAt { step: 4, worker: None }), vec![Notify(Notice::Gate(4))]);
+        // without an accepted stage Ship is still no place to begin
+        let mut r = feature("");
+        assert_eq!(r.decide(0, Event::StartAt { step: 4, worker: None }), vec![]);
+    }
+
+    #[test]
+    fn failed_artifacts_follow_the_last_verdict_of_each_stage() {
+        // a check that failed: its artifact, not the worker's
+        let mut r = feature("");
+        r.decide(0, Event::StartAt { step: 3, worker: Some("claude".into()) });
+        turn(&mut r, 1);
+        r.decide(3, Event::Verdict(false));
+        assert_eq!(r.failed_artifacts(), ["scan.md"]);
+        // the same check passing later clears it
+        r.trace.push(Entry { at: 9, code: "pass", step: Some(3), agent: Some("codex".into()) });
+        assert!(r.failed_artifacts().is_empty());
+        // a shell stage's artifact is test.log
+        let mut r = feature("");
+        at_execute(&mut r);
+        turn(&mut r, 101);
+        assert_eq!(r.decide(103, Event::Verdict(true)), vec![RunShell { step: 2 }]);
+        r.decide(104, Event::Exit(1));
+        assert_eq!(r.failed_artifacts(), ["test.log"]);
     }
 
     #[test]
@@ -1099,15 +1214,19 @@ human = true
     fn criteria_without_proof_are_never_proven() {
         let req = "# Tugas\nbuat login\n## Kriteria terima\n- login jalan [bukti: hasil.md]\n- error tampil\n- tes lulus [bukti: test.log, hasil.md]\n* tanpa nama bukti [bukti: ]\n## Lain\n- bukan kriteria\n";
         let has = |n: &str| n == "hasil.md" || n == "test.log";
-        let c = criteria(req, has, false);
+        let none: &[String] = &[];
+        let c = criteria(req, has, none);
         let got: Vec<(&str, &str)> = c.iter().map(|c| (c.text.as_str(), c.status)).collect();
         assert_eq!(got, [("login jalan", "proven"), ("error tampil", "untested"), ("tes lulus", "proven"), ("tanpa nama bukti", "untested")]);
         // the artifact is missing = not tested; the last test failed = failed, even though the log exists
-        assert_eq!(criteria(req, |_| false, false)[0].status, "untested");
-        assert_eq!(criteria(req, has, true)[2].status, "failed");
-        assert_eq!(criteria(req, has, true)[0].status, "proven");
-        assert!(criteria("# Tugas\n- bukan di bagian kriteria", has, false).is_empty());
+        assert_eq!(criteria(req, |_| false, none)[0].status, "untested");
+        let test_failed = ["test.log".to_string()];
+        assert_eq!(criteria(req, has, &test_failed)[2].status, "failed");
+        assert_eq!(criteria(req, has, &test_failed)[0].status, "proven");
+        // TECH 68: any failed stage's artifact, not just test.log: security.md holding FAIL proves nothing
+        assert_eq!(criteria(req, has, &["hasil.md".to_string()])[0].status, "failed");
+        assert!(criteria("# Tugas\n- bukan di bagian kriteria", has, none).is_empty());
         // a path is not an artifact name
-        assert_eq!(criteria("## Kriteria\n- x [bukti: ../a, .b]", |_| true, false)[0].status, "untested");
+        assert_eq!(criteria("## Kriteria\n- x [bukti: ../a, .b]", |_| true, none)[0].status, "untested");
     }
 }

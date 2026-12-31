@@ -24,6 +24,8 @@ const MAX_TEXT: usize = 4000;
 pub const REQUEST_FILE: &str = "permintaan.md";
 /// written by the runner from the run's trace (FR-26, Laporan step input); available to any step that lists it
 pub const TRAIL_FILE: &str = "jejak.md";
+/// TECH 68 butir 4: the commit message draft the code-changing stage writes; shown in "Buka perubahan", never committed by Gembala
+pub const COMMIT_FILE: &str = "commit.md";
 
 const FALLBACK_ON: &[&str] = &["exit", "timeout", "unknown", "limit"];
 const EFFORTS: &[&str] = &["low", "medium", "high", "max"];
