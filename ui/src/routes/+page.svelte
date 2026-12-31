@@ -239,6 +239,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let editing = $state<{ kind: "tab" | "ws" | "pane"; id: string; value: string } | null>(null);
   let renameError = $state("");
   let welcome = $state<Agent[] | null>(null); // FR-43: short card on first open
+  // FR-119 pen 95: the agent whose install steps are open (null = the first) and whether the less common ones show
+  let welOpen = $state<string | null>(null);
+  let welMore = $state(false);
+  const MAIN_AGENTS = ["claude", "codex", "opencode", "omp"];
   let upgrade = $state<{ daemon: string; app: string; panes: number } | null>(null); // FR-21
   let wsAsk = $state<{ wi: number; busy: number } | null>(null); // FR-44: delete a workspace that's still running
   let rich = $state<{ pane: number; text: string; files?: string[]; error?: string; args?: any } | null>(null); // FR-14; files = attachment chips (pen 04)
@@ -4583,21 +4587,39 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         {/if}
       {:else}
         <span class="wm">{tt("wel.noneSub")}</span>
-        {#each [...(welcome ?? [])].sort((a, b) => Number(b.agent === "agy") - Number(a.agent === "agy")) as a, i (a.agent)}
-          {@render installRow(a, i === 0)}
-        {/each}
-        <span class="acts"><button class="mini" onclick={redetect}>{installing ? tt("wel.checking") : tt("wel.recheck")}</button></span>
+        <!-- FR-119 pen 95: one agent open with its command, the rest one row each; the less common ones behind the footer line -->
+        {@const all = [...(welcome ?? [])].sort((a, b) => Number(b.agent === "agy") - Number(a.agent === "agy"))}
+        {@const main = all.filter((a) => MAIN_AGENTS.includes(a.agent))}
+        {@const rest = all.filter((a) => !MAIN_AGENTS.includes(a.agent))}
+        <div class="wacc">
+          {#each welMore ? all : main as a (a.agent)}
+            {@render installRow(a, a.agent === (welOpen ?? (welMore ? all : main)[0]?.agent))}
+          {/each}
+        </div>
+        <span class="wfoot">
+          {#if rest.length && !welMore}<button class="wlink" onclick={() => (welMore = true)}>{tt("wel.more", { names: rest.map((a) => a.name).join(", ") })}</button>{:else}<span></span>{/if}
+          <button class="mini" onclick={redetect}>↻ {installing ? tt("wel.checking") : tt("wel.recheck")}</button>
+        </span>
       {/if}
     </div>
   {/snippet}
   <!-- FR-99 P1: one agent that isn't installed: type its install command into a new terminal tab (the user presses Enter), copy it, or read the official guide -->
-  {#snippet installRow(a: Agent, first: boolean)}
-    <span class="wrow inst">
-      <span class="aico {a.agent}">{GLYPH[a.agent] ?? "›"}</span><span class="grow">{a.name}{#if a.agent === "gemini"}<small>{tt("wel.geminiLoginHint")}</small>{/if}{#if !simple}<code class="wcmd">{a.install}</code>{/if}</span>
-      <button class="mini" class:pri={first} disabled={!a.install} onclick={() => installInTerminal(a)}>{tt("wel.install")}</button>
-      <button class="mini" disabled={!a.install} onclick={() => navigator.clipboard?.writeText(a.install).catch(() => {})}>{tt("wel.copy")}</button>
-      {#if GUIDE[a.agent]}<button class="mini" onclick={() => (linkAsk = GUIDE[a.agent])}>{tt("wel.guide")} ↗</button>{/if}
-    </span>
+  {#snippet installRow(a: Agent, open: boolean)}
+    <div class="winst" class:open>
+      <span class="wrow inst">
+        <span class="aico {a.agent}">{GLYPH[a.agent] ?? "›"}</span>
+        <span class="grow">{a.name}<small>{a.agent === "gemini" ? tt("wel.geminiLoginHint") : tOr(`wel.desc.${a.agent}`, "")}</small></span>
+        {#if !open}<button class="mini" disabled={!a.install} onclick={() => (welOpen = a.agent)}>{tt("wel.installShort")}</button>{/if}
+      </span>
+      {#if open}
+        <span class="wcmdrow"><code class="wcmd">{a.install}</code><button class="mini" disabled={!a.install} aria-label={tt("wel.copy")} onclick={() => navigator.clipboard?.writeText(a.install).catch(() => {})}>⧉</button></span>
+        <span class="wrow">
+          <button class="mini pri" disabled={!a.install} onclick={() => installInTerminal(a)}>›_ {tt("wel.install")}</button>
+          {#if GUIDE[a.agent]}<button class="mini" onclick={() => (linkAsk = GUIDE[a.agent])}>↗ {tt("wel.guide")}</button>{/if}
+        </span>
+        <small class="wnote">{tt(a.install.startsWith("npm") ? "wel.noteNpm" : "wel.noteBrew")}</small>
+      {/if}
+    </div>
   {/snippet}
   <!-- FR-97: asked once while ui.mode is "ask"; a click picks, Esc = Full and it isn't asked again -->
   {#if askMode}
@@ -6812,6 +6834,66 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     background: var(--bg);
     color: var(--fg);
     padding: 24px;
+  }
+  /* FR-119 pen 95 */
+  .wacc {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .winst {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 10px 12px;
+    border-top: 1px solid var(--line);
+  }
+  .winst:first-child {
+    border-top: 0;
+  }
+  .winst.open {
+    background: var(--card);
+  }
+  .winst small {
+    display: block;
+    color: var(--muted);
+  }
+  .wcmdrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+  }
+  .wcmdrow .wcmd {
+    flex: 1;
+    color: var(--fg);
+    font-size: 12px;
+  }
+  .wnote {
+    color: var(--muted);
+  }
+  .wfoot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .wlink {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--muted);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .wlink:hover {
+    color: var(--fg);
   }
   .modeq h1 {
     margin: 0;
