@@ -4601,11 +4601,38 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   {/snippet}
   <!-- FR-97: asked once while ui.mode is "ask"; a click picks, Esc = Full and it isn't asked again -->
   {#if askMode}
-    <div class="confirm ask modeq" role="dialog" aria-label={tt("mode.ask")}>
-      <b class="wtitle">{tt("mode.ask")}</b>
-      <span class="wm">{tt("mode.askSub")}</span>
-      <button class="wopen" onclick={() => setMode("full")}><b>{tt("mode.full")}</b><small>{tt("mode.fullSub")}</small></button>
-      <button class="wopen" onclick={() => setMode("simple")}><b>{tt("mode.simple")}</b><small>{tt("mode.simpleSub")}</small></button>
+    <!-- FR-119 pen 94: a full page with a preview of each mode -->
+    <div class="modeq" role="dialog" aria-label={tt("mode.ask")}>
+      <h1>{tt("mode.ask")}</h1>
+      <p class="msub">{tt("mode.askSub")}</p>
+      <div class="mcards">
+        <div class="mcard">
+          <div class="mpv term" aria-hidden="true">
+            <span class="ok">~/gembala&nbsp;&nbsp;main</span>
+            <span>❯ cargo test -p core</span>
+            <span class="dim">&nbsp;&nbsp;test result: ok. 48 passed</span>
+            <span>❯ claude --model opus</span>
+            <span class="cc">✳ Claude Code · Opus</span>
+            <span>● Read(requirements/BRD.md)</span>
+          </div>
+          <b>{tt("mode.full")}</b>
+          <small>{tt("mode.fullSub")}</small>
+          <button class="mbtn" onclick={() => setMode("full")}>{tt("mode.fullBtn")}</button>
+        </div>
+        <div class="mcard">
+          <div class="mpv easy" aria-hidden="true">
+            <b>{tt("mode.pvTitle")}</b>
+            <small>{tt("mode.pvSub")}</small>
+            <span class="pvb">{@render icon("mail")}{tt("mode.pvMsg")}</span>
+            <span class="pvb">{@render icon("file")}{tt("mode.pvDiff")}</span>
+            <span class="pvb">{@render icon("bell")}{tt("mode.pvAnswer")}</span>
+          </div>
+          <b>{tt("mode.simple")}</b>
+          <small>{tt("mode.simpleSub")}</small>
+          <button class="mbtn" onclick={() => setMode("simple")}>{tt("mode.simpleBtn")}</button>
+        </div>
+      </div>
+      <p class="msub">{tt("mode.same")}</p>
     </div>
   {/if}
   <!-- with the Start panel showing, the card sits above it inside the pane (pen 01) -->
@@ -6772,10 +6799,99 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     display: block;
     color: var(--muted);
   }
-  .modeq .wopen {
+  /* FR-119 pen 94 */
+  .modeq {
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    display: flex;
     flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    background: var(--bg);
+    color: var(--fg);
+    padding: 24px;
+  }
+  .modeq h1 {
+    margin: 0;
+    font-size: 28px;
+    font-weight: 600;
+  }
+  .modeq .msub {
+    margin: 0;
+    color: var(--muted);
+    font-size: 14px;
+  }
+  .mcards {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 420px));
+    gap: 20px;
+    margin: 22px 0 18px;
+  }
+  .mcard {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 18px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--card);
+  }
+  .mcard > b {
+    margin-top: 10px;
+    font-size: 17px;
+  }
+  .mcard > small {
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .mpv {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-height: 196px;
+    padding: 14px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--bg);
+  }
+  .mpv.term {
+    font: 12px "SF Mono", Menlo, monospace;
+  }
+  .mpv .ok { color: var(--tx-green); }
+  .mpv .dim { color: var(--muted); }
+  .mpv .cc { color: var(--tx-claude); }
+  .mpv.easy small {
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+  .pvb {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--field);
+    font-size: 13px;
+  }
+  .mbtn {
+    margin-top: 14px;
+    padding: 9px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--field);
+    color: var(--fg);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .mbtn:hover {
+    border-color: var(--accent);
+  }
+  @media (max-width: 760px) {
+    .mcards { grid-template-columns: minmax(0, 420px); }
   }
   .scol.gone {
     display: none;
