@@ -432,8 +432,11 @@ fi
 l=$(loginctl show-user "${USER:-$(id -un)}" -p Linger --value 2>/dev/null | head -n 1 || true)
 case "$l" in yes|no) ;; *) l=unknown ;; esac
 o=$(uname -s 2>/dev/null || true)
+a=$(uname -m 2>/dev/null || true)
+w=false
+if [ -z "$g" ] || [ "$g" = "$HOME/.local/bin/gembala" ]; then w=true; fi
 esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\r\n'; }
-printf '{"ssh":true,"gembala":"%s","version":"%s","linger":"%s","os":"%s"}\n' "$(esc "$g")" "$(esc "$v")" "$l" "$(esc "$o")"
+printf '{"ssh":true,"gembala":"%s","version":"%s","linger":"%s","os":"%s","arch":"%s","own":%s}\n' "$(esc "$g")" "$(esc "$v")" "$l" "$(esc "$o")" "$(esc "$a")" "$w"
 "#;
 
 fn parse_host_check(stdout: &[u8]) -> io::Result<Value> {
@@ -454,6 +457,10 @@ fn parse_host_check(stdout: &[u8]) -> io::Result<Value> {
         "version": v["version"].as_str().unwrap_or(""),
         "linger": linger,
         "os": v["os"].as_str().unwrap_or(""),
+        "arch": v["arch"].as_str().unwrap_or(""),
+        "own": v["own"] == true,
+        // FR-114 (TECH 62.7): "" = this app can put its own version there, else why not
+        "install": crate::hostbin::possible(v["os"].as_str().unwrap_or(""), v["arch"].as_str().unwrap_or(""), v["own"] == true).err().unwrap_or(""),
     }))
 }
 

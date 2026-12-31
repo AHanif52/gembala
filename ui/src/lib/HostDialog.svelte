@@ -25,10 +25,12 @@
   let pairError = $state("");
   let copied = $state("");
   let runSeq = 0;
+  let installing = $state(false);
+  let installErr = $state("");
 
   const trimmed = $derived(name.trim());
   const valid = $derived(hostNameOk(trimmed));
-  const busy = $derived(checking || pairing);
+  const busy = $derived(checking || pairing || installing);
   const view = $derived(
     evaluateHostFlow({
       name: trimmed,
@@ -51,6 +53,7 @@
     pairStatus = null;
     pairError = "";
     copied = "";
+    installErr = "";
   }
 
   async function copyCmd(cmd: string) {
@@ -94,6 +97,19 @@
     }
   }
 
+  /// TECH 62.7: only from this click; the host is checked again right after
+  async function install() {
+    if (busy) return;
+    const seq = runSeq;
+    installErr = "";
+    installing = true;
+    const e = await invoke("host_install", { name: trimmed }).then(() => "", String);
+    installing = false;
+    if (seq !== runSeq) return;
+    if (e) installErr = e;
+    else void runCheck();
+  }
+
   function finish() {
     if (!view.canAdd) return;
     onAdded({ name: trimmed, bin: view.bin });
@@ -130,6 +146,7 @@
     <!-- svelte-ignore a11y_autofocus -->
     <input
       class="grow mono"
+      disabled={installing}
       bind:value={name}
       oninput={resetState}
       placeholder={t("host.inputPh")}
@@ -177,6 +194,14 @@
           <button class="mini" onclick={() => copyCmd(cmd)}>{copied === cmd ? t("common.copied") : t("host.copy")}</button>
         </div>
       {/if}
+      {#if check?.install === ""}
+        <div class="box-acts">
+          <button class="mini go" disabled={installing} onclick={install}>{installing ? t("host.installing") : t("host.install", { host: trimmed })}</button>
+        </div>
+      {:else if check?.install && view.os !== "Darwin"}
+        <p class="sub">{errText(check.install)}</p>
+      {/if}
+      {#if installErr}<p class="sub">{errText(installErr)}</p>{/if}
       <p class="sub">{t("host.card.installNote")}</p>
     </div>
   {:else if view.card === "outdated"}
@@ -189,6 +214,14 @@
           <button class="mini" onclick={() => copyCmd(cmd)}>{copied === cmd ? t("common.copied") : t("host.copy")}</button>
         </div>
       {/if}
+      {#if check?.install === ""}
+        <div class="box-acts">
+          <button class="mini go" disabled={installing} onclick={install}>{installing ? t("host.installing") : t("host.update", { host: trimmed })}</button>
+        </div>
+      {:else if check?.install && view.os !== "Darwin"}
+        <p class="sub">{errText(check.install)}</p>
+      {/if}
+      {#if installErr}<p class="sub">{errText(installErr)}</p>{/if}
     </div>
   {:else if view.card === "linger"}
     <div class="box warn">

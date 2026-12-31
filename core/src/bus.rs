@@ -391,10 +391,11 @@ impl Engine {
         self.queues.get(&to).map_or(0, VecDeque::len)
     }
 
-    /// FR-125: messages that need this pane alive: queued for or from it, a request it has not answered, a reply it waits for
+    /// FR-125: messages that need this pane alive: queued for or from it, waiting on a card of the user, a request it has not answered, a reply it waits for
     pub fn involved(&self, pane: u64) -> bool {
         self.queues.values().flatten().any(|q| q.msg.to == pane || q.msg.from == pane)
             || self.limbo.as_ref().is_some_and(|m| m.to == pane || m.from == pane)
+            || self.pending.iter().chain(self.opens.iter().map(|o| &o.msg)).chain(self.closes.iter().map(|c| &c.msg)).any(|m| m.to == pane || m.from == pane)
             || self.groups.iter().any(|g| g.members.iter().any(|x| x.fin == Fin::Waiting && (g.owner == pane || x.to == pane)))
     }
 

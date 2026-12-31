@@ -58,7 +58,7 @@ pub fn save(st: &State) {
     let mut list: Vec<Value> = live.iter().map(|(id, p)| record(st, *id, p)).collect();
     list.sort_by(|a, b| a["key"].as_str().cmp(&b["key"].as_str()));
     list.extend(st.asleep.lock().unwrap().iter().cloned());
-    let text = json!({"panes": list}).to_string();
+    let text = json!({"panes": list, "idle_sleep": st.idle_sleep.load(Ordering::Relaxed)}).to_string();
     let mut last = st.host_panes_last.lock().unwrap();
     if *last != text && config::write_atomic(&path(), text.as_bytes()).is_ok() {
         *last = text;
@@ -110,10 +110,83 @@ fn sleep(st: &Arc<State>, p: &Value) -> Res {
     }
     rec["state"] = json!(if busy { "keputus" } else { "tidur" });
     rec["since"] = json!(unix_now());
+    // before the pane's own exit event, so the app keeps its tab
+    ui_broadcast(st, &line(json!({"event": "host.slept", "params": {"pane": id, "sleeper": rec}})));
     st.asleep.lock().unwrap().push(rec);
     close_pane(st, id, &pane);
     save(st);
     Ok(json!({"key": pane.key}))
+}
+
+/// Minutes from the last run; a host that never had the setting starts with 5 when it is small (2 GB of RAM or less,
+/// the "mode hemat" of BRD FR-125) and with never otherwise.
+pub fn load_idle() -> u64 {
+    let v: Value = std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    v["idle_sleep"].as_u64().map_or_else(|| if hoststats::mem().is_some_and(|(total, _)| total <= 2200 << 20) { 5 } else { 0 }, |n| n.min(1440))
+}
+
+/// Agents that come back to the same conversation by its id. Gemini only knows `--resume latest`, OpenCode is unproven.
+const BY_ID: [&str; 5] = ["claude", "codex", "omp", "commandcode", "agy"];
+
+/// FR-125 (TECH 69.3): put agents to sleep that sat quiet for the set time. Every check has to pass, a doubt leaves the
+/// pane running. Called every 15 seconds; `low` counts the laps with memory nearly gone: from the second one (30 s) a
+/// minute of quiet is enough.
+// ponytail: a timer inside the agent (Claude's scheduled wake-ups) can't be seen from outside and stops with it; the
+// setting can be turned off per host, a per-pane switch when someone needs it
+pub fn idle(st: &Arc<State>, low: &mut u32) {
+    let mins = st.idle_sleep.load(Ordering::Relaxed);
+    if !st.headless || mins == 0 {
+        return;
+    }
+    *low = if hoststats::mem().is_some_and(|(_, a)| a < hoststats::SPARE) { *low + 1 } else { 0 };
+    let quiet = Duration::from_secs(60 * if *low >= 2 { 1 } else { mins });
+    let panes: Vec<(u64, Arc<Pane>)> = st.panes.lock().unwrap().iter().map(|(id, p)| (*id, p.clone())).collect();
+    for (id, pane) in &panes {
+        if panes.iter().any(|(_, p)| *p.helper_of.lock().unwrap() == Some(*id)) || !may_sleep(st, *id, pane, quiet) {
+            continue;
+        }
+        // `sleep` checks the status and open messages again itself
+        if sleep(st, &json!({"pane": id})).is_ok() {
+            eprintln!("{} pane {id}: asleep after {} quiet minutes", unix_now(), quiet.as_secs() / 60);
+        }
+    }
+}
+
+fn may_sleep(st: &State, id: u64, pane: &Pane, quiet: Duration) -> bool {
+    let Ok(t) = pane.terminal() else { return false };
+    let off = |b: &std::sync::atomic::AtomicBool| !b.load(Ordering::Relaxed);
+    // a profile's agent, still the one in front, whose own hooks tell the status (Codex only reports a turn's end, so
+    // its screen has to be still as well)
+    BY_ID.contains(&pane.agent.as_str())
+        && pane.born["profile"].is_string()
+        && off(&pane.exited)
+        && off(&pane.closing)
+        && off(&pane.trust)
+        && pane.manual.lock().unwrap().is_none()
+        && (!off(&pane.hooked) || (pane.agent == "codex" && pane.last_out.lock().unwrap().elapsed() >= quiet))
+        && matches!(*pane.status.lock().unwrap(), "idle" | "done")
+        && pane.status_at.lock().unwrap().elapsed() >= quiet
+        && pane.session.lock().unwrap().is_some()
+        && pane.subagents.load(Ordering::Relaxed) == 0
+        // someone is in the middle of something with it
+        && off(&pane.draft)
+        && pane.typed_at.lock().unwrap().is_none_or(|t| t.elapsed() >= quiet)
+        && !console::shows(st, id)
+        && pane.tg_ask.lock().unwrap().is_empty()
+        && pane.sent_check.lock().unwrap().is_none()
+        && pane.stuck.lock().unwrap().is_none()
+        && pane.limit.lock().unwrap().is_none()
+        && pane.login.lock().unwrap().is_none()
+        // helpers and harness panes belong to a run that addresses them by id
+        && pane.helper_of.lock().unwrap().is_none()
+        && { let reg = st.harness.lock().unwrap(); !reg.is_locked(id) && !reg.is_sender(id) }
+        && !st.engine.lock().unwrap().involved(id)
+        && !left_running(pane.base.lock().unwrap().as_ref(), &pty::tree(t.sid))
+}
+
+/// Something runs under the pane that wasn't there when its first turn began. No turn yet = nothing the agent started.
+fn left_running(base: Option<&std::collections::HashSet<i32>>, now: &[i32]) -> bool {
+    base.is_some_and(|b| now.iter().any(|p| !b.contains(p)))
 }
 
 /// Start a sleeper again through `pane.create`: same name, aliases, folder, workspace, history and agent session.
@@ -195,6 +268,12 @@ pub fn method(st: &Arc<State>, m: &str, p: &Value) -> Res {
     match m {
         "host.panes" => Ok(json!({"asleep": *st.asleep.lock().unwrap()})),
         "host.sleep" => sleep(st, p),
+        "host.idle" => {
+            let mins = p["mins"].as_u64().filter(|n| *n <= 1440).ok_or("bad_params")?;
+            st.idle_sleep.store(mins, Ordering::Relaxed);
+            save(st);
+            Ok(json!({"idle_sleep": mins}))
+        }
         "host.wake" => wake(st, p["key"].as_str().ok_or("bad_params")?, p),
         "host.forget" => {
             let key = p["key"].as_str().ok_or("bad_params")?;
@@ -207,5 +286,29 @@ pub fn method(st: &Arc<State>, m: &str, p: &Value) -> Res {
             Ok(json!({}))
         }
         _ => Err("unknown_method"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_build_left_running_keeps_the_pane_awake() {
+        let base = std::collections::HashSet::from([10, 11]); // the agent and its MCP server
+        assert!(!left_running(Some(&base), &[10, 11]));
+        assert!(!left_running(Some(&base), &[10]), "a server that ended is fine");
+        assert!(left_running(Some(&base), &[10, 11, 99]));
+        assert!(!left_running(None, &[10, 11, 99]), "never worked, so it started nothing");
+    }
+
+    #[test]
+    fn only_what_a_person_typed_is_a_draft() {
+        for typed in [&b"a"[..], b"halo", b"\r", b"\x7f", b"\x1b[200~teks\x1b[201~", b"\x1b[97;5u", b"\x1b\r"] {
+            assert!(by_hand(typed), "{typed:?}");
+        }
+        for own in [&b"\x1b[I"[..], b"\x1b[O", b"\x1b[?1;2c", b"\x1b[<0;3;4M", b"\x1b]11;rgb:00/00/00\x07", b"\x1b[A"] {
+            assert!(!by_hand(own), "{own:?}");
+        }
     }
 }

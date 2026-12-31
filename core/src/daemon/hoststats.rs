@@ -85,10 +85,11 @@ pub fn stats(st: &State) -> Res {
         "agents": {"suggested": saran, "max": mentok},
         "panes": panes,
         "asleep": st.asleep.lock().unwrap().len(),
+        "idle_sleep": st.idle_sleep.load(Ordering::Relaxed),
     }))
 }
 
-const SPARE: u64 = 150 << 20;
+pub const SPARE: u64 = 150 << 20;
 /// What one more agent is taken to need. // ponytail: fixed; TECH 69.4 wants the median of this machine's last peaks
 const GUESS: u64 = 350 << 20;
 

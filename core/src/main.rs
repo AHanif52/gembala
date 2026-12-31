@@ -4,6 +4,7 @@ mod addon;
 mod bus;
 mod commandcode;
 mod config;
+mod console;
 mod daemon;
 mod diag;
 mod git;
@@ -35,7 +36,8 @@ use std::io::{Read, Write};
 use std::os::fd::FromRawFd;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: gembala daemon [--secret-fd N | --secret-sock <path> | --headless]
+const USAGE: &str = "usage: gembala                 (on a host, in a terminal: list the panes and open one)
+       gembala daemon [--secret-fd N | --secret-sock <path> | --headless]
        gembala bridge
        gembala --version
        gembala pair < {\"pub\":…,\"name\":…,\"id\":…}
@@ -85,10 +87,9 @@ fn main() -> ExitCode {
         }
         // FR-78: `addons <agent>` is called by the zsh `claude`/`codex` functions (internal, not in USAGE)
         cmd @ ("send" | "wait" | "read" | "reply" | "cancel" | "edit" | "handoff" | "close" | "report" | "status" | "watch" | "token" | "addons") => agent_cli(cmd, &args[1..]),
-        _ => {
-            eprintln!("{USAGE}");
-            ExitCode::from(2)
-        }
+        // FR-127: typed alone in an ssh session on a host; anywhere else (pipe, script, Mac) still the usage text
+        "" => console::run().unwrap_or_else(usage),
+        _ => usage(),
     }
 }
 

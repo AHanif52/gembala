@@ -7,7 +7,12 @@ export type HostCheck = {
   version: string;
   linger: "yes" | "no" | "unknown";
   os: string;
+  install?: string; // "" = this app can put its own version there, else the reason's error code (hostbin.rs)
 };
+
+/// FR-114 (TECH 62.7): every agent on the host is between turns and no shell runs a command: an update cuts nothing off.
+export const hostQuiet = (infos: ({ status?: string; busy?: string | null } | null)[]): boolean =>
+  infos.every((i) => !!i && (i.status === "idle" || i.status === "done" || (!i.status && !i.busy)));
 
 export type HostItem = {
   name: string;
@@ -17,6 +22,26 @@ export type HostItem = {
 
 export type PairEntry = { id: string; name: string; since: number };
 export type PairList = { active: PairEntry[]; pending: PairEntry[]; fp: string };
+
+/// FR-127: `gembala` in a terminal on the host. `size` = the pane has that terminal's size (nobody typed in the app since).
+export type ConsoleSession = { id: number; from: string; since: number; pane: number | null; size: { rows: number; cols: number } | null };
+export type Consoles = { on: boolean; fp: string; locked: boolean; sessions: ConsoleSession[] };
+
+/// The host's reply is untrusted; `null` = a host older than FR-127.
+export function cleanConsoles(v: any): Consoles | null {
+  if (!v || typeof v.on !== "boolean") return null;
+  const dim = (n: unknown) => Number.isInteger(n) && (n as number) > 0 && (n as number) <= 1000;
+  const sessions = (Array.isArray(v.sessions) ? v.sessions : [])
+    .filter((s: any) => s && Number.isInteger(s.id))
+    .map((s: any) => ({
+      id: s.id,
+      from: typeof s.from === "string" ? s.from.slice(0, 64) : "",
+      since: typeof s.since === "number" ? s.since : 0,
+      pane: Number.isInteger(s.pane) ? s.pane : null,
+      size: s.size && dim(s.size.rows) && dim(s.size.cols) ? { rows: s.size.rows, cols: s.size.cols } : null,
+    }));
+  return { on: v.on, fp: typeof v.fp === "string" ? v.fp : "", locked: v.locked === true, sessions };
+}
 
 export type StepId = "ssh" | "gembala" | "linger" | "pair";
 export type StepState = "idle" | "busy" | "ok" | "warn" | "fail";
@@ -247,7 +272,7 @@ export function evaluateHostFlow(input: HostFlowInput): HostFlowView {
 }
 
 /// FR-125: `host.stats` of a connected host, sizes in bytes. A host older than this method has none.
-export type HostStats = { ram: { total: number; available: number }; agents: { suggested: number; max: number }; asleep: number; panes: { pane: number; rss: number }[] };
+export type HostStats = { ram: { total: number; available: number }; agents: { suggested: number; max: number }; asleep: number; idle_sleep?: number; panes: { pane: number; rss: number }[] };
 
 /// "0.6 of 1 GB": one decimal under 10 GB, none above; the total is rounded up to what the plan is sold as (953 MB = 1 GB).
 export function ramLine(s: Pick<HostStats, "ram">): { used: string; total: string } {

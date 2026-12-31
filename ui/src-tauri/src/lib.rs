@@ -1,4 +1,5 @@
 // The UI is only a daemon client (BRD R-5): never open a PTY here.
+mod hostbin;
 mod daemon;
 mod i18n;
 #[path = "../../../core/src/md_ext.rs"]
@@ -31,7 +32,9 @@ const ALLOWED: &[&str] =
       // FR-114 / SEC-44: remote host pairing management
       "pair.list", "pair.approve", "pair.reject", "pair.remove",
       // FR-125: a host's sleeping panes, its systemd unit and what it has left
-      "host.panes", "host.wake", "host.forget", "host.sleep", "host.autostart", "host.stats"];
+      "host.panes", "host.wake", "host.forget", "host.sleep", "host.idle", "host.autostart", "host.stats",
+      // FR-127 / SEC-46: opening panes from a terminal on the host
+      "console.status", "console.enable", "console.disable", "console.kick"];
 
 /// Pane shortcuts (FR-37, 38, 39, 50), Warp-style defaults. Id = action the webview runs; labels in i18n.rs.
 const PANE_KEYS: &[(&str, &str)] = &[
@@ -357,6 +360,12 @@ async fn host_check(name: String) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || daemon::check_host(&name).map_err(|e| e.to_string()))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// FR-114 (TECH 62.7): the user clicked "Pasang" or "Update" for this host. Never called on a reconnect.
+#[tauri::command]
+async fn host_install(name: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || hostbin::install(&name).map_err(|e| e.to_string())).await.map_err(|e| e.to_string())?
 }
 
 /// FR-114 / SEC-44: if connected, remove this Mac's pair id from the host (ignoring errors), then forget both Keychain items.
@@ -1053,7 +1062,7 @@ pub fn run() {
                 w.app_handle().exit(0);
             }
         })
-        .invoke_handler(tauri::generate_handler![daemon_call, host_check, host_forget, host_pair, host_connect, host_disconnect, quit, open_url, md_file_action, reveal_dir, shortcuts, badge, attention, forget_secret, save_paste, forget_paste, notify_pane, withdraw, pick_files, pick_folder, resolve_paths, copy_text, paste_text, shot_window, list_dir, list_commands, shell_history, git_branches, npm_scripts, proc_list, system_lang, take_opened])
+        .invoke_handler(tauri::generate_handler![daemon_call, host_check, host_install, host_forget, host_pair, host_connect, host_disconnect, quit, open_url, md_file_action, reveal_dir, shortcuts, badge, attention, forget_secret, save_paste, forget_paste, notify_pane, withdraw, pick_files, pick_folder, resolve_paths, copy_text, paste_text, shot_window, list_dir, list_commands, shell_history, git_branches, npm_scripts, proc_list, system_lang, take_opened])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|app, ev| {

@@ -1618,7 +1618,7 @@ mod tests {
             hooks:profile::Hooks { exe:String::new(), dir:PathBuf::new() }, engine:Mutex::default(),
             pane_subs:Mutex::default(), audit:None, harness:Mutex::default(), tg:Mutex::default(),
             update:Mutex::default(), usage:Mutex::default(), models:Mutex::default(), report_shot:Mutex::default(), outbox_last:Mutex::default(),
-            asleep:Mutex::default(), host_panes_last:Mutex::default(),
+            asleep:Mutex::default(), host_panes_last:Mutex::default(), idle_sleep:AtomicU64::new(0), console:Mutex::default(),
         })
     }
 

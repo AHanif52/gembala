@@ -9,7 +9,7 @@
   import { pretty, type Account, type Agent, type Config, type Profile, type Ui } from "./config";
   import { newer, type Upd } from "./update";
   import { lineDiff } from "./diff";
-  import { ramLine, shortFp, type HostItem, type HostStats, type PairList } from "./hosts";
+  import { ramLine, shortFp, type Consoles, type HostItem, type HostStats, type PairList } from "./hosts";
   import RecipeSummary from "./RecipeSummary.svelte";
   import type { AiAsk, AiDraft } from "./harness";
   import { errText, loc, t, tn, tOr } from "./i18n/state.svelte";
@@ -40,6 +40,11 @@
     onAddHost = () => {},
     onRemoveHost = () => {},
     onReconnect = () => {},
+    consoles = {},
+    appVer = "",
+    hostUpd = {},
+    onHostUpdate = () => {},
+    onHostWaitEnd = () => {},
   }: {
     cfg: Config;
     workspaces?: { id: string; name: string; accounts?: Record<string, string> }[]; // FR-78: MCP and plugins per workspace
@@ -65,6 +70,11 @@
     onAddHost?: () => void;
     onRemoveHost?: (name: string) => void;
     onReconnect?: (name: string) => void;
+    consoles?: Record<string, Consoles>;
+    appVer?: string;
+    hostUpd?: Record<string, { state: "wait" | "busy" | "error"; err?: string }>; // FR-114: updating a host's gembala
+    onHostUpdate?: (name: string, wait: boolean) => void;
+    onHostWaitEnd?: (name: string) => void;
   } = $props();
 
   // FR-61: Claude Code accounts (own config folder through CLAUDE_CONFIG_DIR); Utama is always there
@@ -275,6 +285,38 @@
     const r = await call("host.autostart", { on }, host).catch((e) => ({ error: String(e) }));
     if (r?.error) hostErr = String(r.error).includes("no_systemd") ? t("set.host.noSystemd", { host }) : errText(r.error, r.args);
     else hostAuto = { ...hostAuto, [host]: r };
+  }
+  // FR-127 / SEC-46: the code is shown once, here only; the fingerprint kept on this Mac tells when somebody else changed it
+  let sshCode = $state<{ host: string; code: string } | null>(null);
+  let sshCopied = $state(false);
+  const FP = "gembala.console.";
+  let sshFp = $state<Record<string, string>>({});
+  $effect(() => {
+    for (const [h, c] of Object.entries(consoles)) {
+      if (sshFp[h] !== undefined) continue;
+      const kept = localStorage.getItem(FP + h) ?? "";
+      if (!kept && c.on) localStorage.setItem(FP + h, c.fp);
+      sshFp[h] = kept || (c.on ? c.fp : "");
+    }
+  });
+  async function sshAct(host: string, method: "console.enable" | "console.disable" | "console.kick", params: Record<string, unknown> = {}) {
+    hostErr = "";
+    if (method !== "console.kick") sshCode = null;
+    const r = await call(method, params, host).catch((e) => ({ error: String(e) }));
+    if (r?.error) return void (hostErr = errText(r.error, r.args));
+    if (method === "console.kick") return;
+    const fp = String(r?.status?.fp ?? "");
+    sshFp[host] = fp;
+    fp ? localStorage.setItem(FP + host, fp) : localStorage.removeItem(FP + host);
+    sshCopied = false;
+    if (r?.code) sshCode = { host, code: String(r.code) };
+  }
+  const newCode = (host: string) => sshAct(host, "console.enable", { lang: loc().startsWith("id") ? "id" : "en", name: host });
+  async function setIdle(host: string, mins: number) {
+    hostErr = "";
+    const r = await call("host.idle", { mins }, host).catch((e) => ({ error: String(e) }));
+    if (r?.error) hostErr = errText(r.error, r.args);
+    else hostStats[host].idle_sleep = r.idle_sleep;
   }
   async function pairAct(host: string, method: "pair.approve" | "pair.reject" | "pair.remove", id: string) {
     hostErr = "";
@@ -1519,6 +1561,26 @@
           {@const pl = hostPairs[h.name]}
           {@const hs = hostStats[h.name]}
           {@const au = hostAuto[h.name]}
+          {@const old = !!hostVer[h.name] && newer(appVer, hostVer[h.name])}
+          {@const hu = hostUpd[h.name]}
+          {#if old || hu}
+            <!-- FR-114 (TECH 62.7): the daemon there is older than this app -->
+            <h4>{t("set.host.upd", { host: h.name })}</h4>
+            <section>
+              <div class="row">
+                <span class="grow">
+                  {t("set.host.updVer", { old: hostVer[h.name] ?? "?", ver: appVer })}
+                  <small>{hu?.state === "busy" ? t("set.host.updBusy") : hu?.state === "wait" ? t("set.host.updWaiting") : hu?.err ? hu.err : t(hs ? "set.host.updSub" : "set.host.updSubOld")}</small>
+                </span>
+                {#if hu?.state === "wait"}
+                  <button class="mini" onclick={() => onHostWaitEnd(h.name)}>{t("common.cancel")}</button>
+                {:else if hu?.state !== "busy"}
+                  <button class="mini" onclick={() => onHostUpdate(h.name, true)}>{t("set.host.updWait")}</button>
+                {/if}
+                {#if hu?.state !== "busy"}<button class="mini danger" onclick={() => onHostUpdate(h.name, false)}>{t("set.host.updNow")}</button>{/if}
+              </div>
+            </section>
+          {/if}
           {#if hs || au}
             <!-- FR-125: what the machine can carry, and whether its daemon comes back after a restart -->
             <h4>{t("set.host.machine", { host: h.name })}</h4>
@@ -1530,12 +1592,50 @@
                   <span class="m nowrap">{t("set.host.ramOf", ram)}{hs.asleep ? ` · ${t("set.host.asleepN", { n: hs.asleep })}` : ""}</span>
                 </div>
               {/if}
+              {#if hs?.idle_sleep !== undefined}
+                <div class="row">
+                  <span class="grow">{t("set.host.idle")}<small>{t("set.host.idleSub")}</small></span>
+                  <select aria-label={t("set.host.idle")} value={hs.idle_sleep} onchange={(e) => setIdle(h.name, +e.currentTarget.value)}>
+                    {#each [5, 15, 30, 60] as n}<option value={n}>{t("set.general.mins", { n })}</option>{/each}
+                    <option value={0}>{t("set.general.never")}</option>
+                  </select>
+                </div>
+              {/if}
               {#if au}
                 <div class="row">
                   <span class="grow">{t("set.host.autostart")}<small>{t(au.systemd ? "set.host.autostartSub" : "set.host.noSystemd", { host: h.name })}</small></span>
                   <input type="checkbox" role="switch" checked={au.unit} disabled={!au.systemd} onchange={(e) => setAutostart(h.name, e.currentTarget.checked)} aria-label={t("set.host.autostart")} />
                 </div>
               {/if}
+            </section>
+          {/if}
+          {@const con = consoles[h.name]}
+          {#if con}
+            <!-- FR-127: `gembala` typed in an ssh session on the host -->
+            <h4>{t("set.host.ssh")}</h4>
+            <section>
+              <div class="row">
+                <span class="grow">{t("set.host.sshOn")}<small>{t("set.host.sshSub", { host: h.name })}</small></span>
+                <input type="checkbox" role="switch" checked={con.on} onchange={(e) => (e.currentTarget.checked ? newCode(h.name) : sshAct(h.name, "console.disable"))} aria-label={t("set.host.sshOn")} />
+              </div>
+              {#if sshCode?.host === h.name}
+                <div class="row">
+                  <span class="grow"><b class="m sshcode">{sshCode.code}</b><small>{t("set.host.sshOnce")}</small></span>
+                  <button class="mini" onclick={() => navigator.clipboard?.writeText(sshCode!.code).then(() => (sshCopied = true)).catch(() => {})}>{t(sshCopied ? "set.host.sshCopied" : "wel.copy")}</button>
+                  <button class="mini pri" onclick={() => (sshCode = null)}>{t("set.host.sshSaved")}</button>
+                </div>
+              {:else if con.on}
+                <div class="row">
+                  <span class="grow">{t("set.host.sshCode")}<small>{t(con.locked ? "set.host.sshLocked" : sshFp[h.name] && sshFp[h.name] !== con.fp ? "set.host.sshChanged" : "set.host.sshCodeSub")}</small></span>
+                  <button class="mini" onclick={() => newCode(h.name)}>{t("host.sshNewCode")}</button>
+                </div>
+              {/if}
+              {#each con.sessions as s (s.id)}
+                <div class="row">
+                  <span class="grow">{t("set.host.sshSession", { from: s.from || "?" })}<small>{new Date(s.since * 1000).toLocaleTimeString(loc(), { hour: "2-digit", minute: "2-digit" })}{s.pane && meta?.[s.pane]?.name ? ` · ${meta[s.pane].name}` : ""}</small></span>
+                  <button class="mini danger" onclick={() => sshAct(h.name, "console.kick", { id: s.id })}>{t("host.sshKick")}</button>
+                </div>
+              {/each}
             </section>
           {/if}
           <h4>
@@ -2062,6 +2162,13 @@
     color: var(--muted);
     font-size: 12px;
     font-weight: 400;
+  }
+  .m.sshcode {
+    display: block;
+    margin: 0;
+    text-align: left;
+    user-select: text;
+    font-size: 14px;
   }
   h4 > .hfp {
     margin-left: auto;

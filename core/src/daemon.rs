@@ -212,6 +212,11 @@ struct Pane {
     /// FR-86: when this pane last replied or (after that) got a new message; a quiet helper is closed `[ui] helper_idle_close` later
     replied_at: Mutex<Option<std::time::Instant>>,
     typed_at: Mutex<Option<std::time::Instant>>,
+    /// FR-125: the user typed something and no turn has started since, so it may still sit unsent in the prompt
+    draft: std::sync::atomic::AtomicBool,
+    /// FR-125: the processes under the pane's shell when its first turn began: the agent and its MCP servers. One that
+    /// came later may be a build left running, and the pane isn't put to sleep under it.
+    base: Mutex<Option<std::collections::HashSet<i32>>>,
     /// SEC-3 fallback: 128-bit token for processes detached from the pane session (e.g. a tmux server, profile `token = true`)
     /// or that can't use sockets (FR-66: sandboxed Codex, created through `gembala token`)
     token: Mutex<Option<String>>,
@@ -335,6 +340,10 @@ struct State {
     asleep: Mutex<Vec<Value>>,
     /// FR-125: the text last written to `panes.json`, so an unchanged list costs no write
     host_panes_last: Mutex<String>,
+    /// FR-125: minutes an agent on a host may sit quiet before it is put to sleep; 0 = never (hostpanes.rs)
+    idle_sleep: AtomicU64,
+    /// FR-127: `gembala` in an ssh session on this host (console.rs)
+    console: Mutex<console::Console>,
 }
 
 struct UiClient(Arc<State>, u64);
@@ -355,6 +364,7 @@ mod models;
 mod structured;
 mod hostpanes;
 mod hoststats;
+mod console;
 
 type Res = Result<Value, &'static str>;
 /// FR-62: (running block + its start time, manual agent block waiting for its resume command)
@@ -434,6 +444,8 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
         outbox_last: Mutex::default(),
         asleep: Mutex::new(if headless { hostpanes::load() } else { Vec::new() }),
         host_panes_last: Mutex::default(),
+        idle_sleep: AtomicU64::new(if headless { hostpanes::load_idle() } else { 0 }),
+        console: Mutex::new(if headless { console::load() } else { Default::default() }),
     });
     restore_outbox(&st);
     let st7 = st.clone();
@@ -575,6 +587,7 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
     // pane channel: identity is fixed once at hello (getsid or token), not from message content
     let mut ident: Option<u64> = None;
     let mut _ui: Option<UiClient> = None;
+    let mut console: Option<console::Guard> = None;
     loop {
         let mut buf = String::new();
         let cap = if ready && chan == Chan::Ui { MAX_UI_LINE } else { MAX_LINE };
@@ -598,6 +611,24 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
                 nonce = r.as_ref().ok().and_then(|v| v["nonce"].as_str().map(String::from));
                 reply(&tx, id, r);
                 continue;
+            }
+            // FR-127: a person at a terminal on the host, not an app: its own proof and its own methods
+            if method == "hello" && chan == Chan::Ui && p["client"] == "console" {
+                let r = if p["proto"].as_u64() != Some(PROTO) { Err("version_mismatch") } else if tainted { Err("unauthorized") } else {
+                    console::hello(&st, conn, st.pane_of_pid(peer).is_some(), r.get_ref(), p)
+                };
+                match r {
+                    Ok((guard, v)) => {
+                        console = Some(guard);
+                        ready = true;
+                        reply(&tx, id, Ok(v));
+                        continue;
+                    }
+                    Err(e) => {
+                        reply(&tx, id, Err(e));
+                        return Ok(());
+                    }
+                }
             }
             let r = if method == "hello" { hello(&st, chan, peer, signed, tainted, nonce.take().as_deref(), p) } else { Err("hello_required") };
             ready = r.is_ok();
@@ -785,6 +816,10 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
             reply(&tx, id, r);
             continue;
         }
+        if console.is_some() && let Some(r) = console::method(&st, conn, method, p) {
+            reply(&tx, id, r);
+            continue;
+        }
         if method == "pane.attach" {
             match st.pane(p) {
                 Ok(pane) => {
@@ -816,7 +851,11 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
             reply(&tx, id, structured::detach(&st, p, conn));
             continue;
         }
-        reply(&tx, id, ui_method(&st, peer, method, p));
+        let r = ui_method(&st, peer, method, p);
+        if method == "pane.write" && st.headless && r.is_ok() {
+            console::typed(&st, p); // FR-127: whoever typed last decides the pane's size
+        }
+        reply(&tx, id, r);
     }
 }
 
@@ -1009,8 +1048,9 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
         // FR-114 (SEC-44 (2)): devices of this host, approved or removed from a paired UI (layar 47)
         "pair.list" | "pair.approve" | "pair.reject" | "pair.remove" => pair_method(st, m, p),
         // FR-125: panes a restarted host still knows about (hostpanes.rs)
-        "host.panes" | "host.wake" | "host.forget" | "host.sleep" => hostpanes::method(st, m, p),
+        "host.panes" | "host.wake" | "host.forget" | "host.sleep" | "host.idle" => hostpanes::method(st, m, p),
         "host.stats" => hoststats::stats(st),
+        "console.status" | "console.enable" | "console.disable" | "console.kick" => console::ui(st, m, p),
         // FR-125: "Tetap nyala sesudah VPS restart" = the systemd user unit (unit.rs); without `on` it only reports
         "host.autostart" => {
             if !st.headless {
@@ -1993,6 +2033,7 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
             // PTY masters close with the process = the kernel sends SIGHUP to every pane session
             eprintln!("daemon exit: daemon.stop");
             save_logs(st, &mut HashMap::new());
+            hostpanes::save(st); // FR-125: on a host (an update) every pane is asleep after the next start
             let st = Arc::clone(st);
             thread::spawn(move || {
                 thread::sleep(Duration::from_millis(200));
@@ -2267,6 +2308,8 @@ fn make_pane(st: &State, p: &Value, kind: PaneKind, agent: String, key: String) 
         helper_of: Mutex::new(None),
         replied_at: Mutex::new(None),
         typed_at: Mutex::new(None),
+        draft: std::sync::atomic::AtomicBool::new(false),
+        base: Mutex::new(None),
         token: Mutex::new(None),
         status: Mutex::new(if ["claude", "codex", "opencode", "omp", "commandcode", "gemini", "custom"].contains(&agent.as_str()) { "idle" } else { "" }),
         agent,
@@ -3903,8 +3946,17 @@ fn trust_watch(st: &State, id: u64, pane: &Pane, on: bool) -> bool {
 fn type_into(st: &State, id: u64, pane: &Pane, data: &[u8]) -> Result<(), &'static str> {
     (&pane.terminal()?.master).write_all(data).map_err(|_| "io")?;
     *pane.typed_at.lock().unwrap() = Some(std::time::Instant::now());
+    if by_hand(data) {
+        pane.draft.store(true, Ordering::Relaxed);
+    }
     set_status(st, id, pane, "idle", Some("done"));
     Ok(())
+}
+
+/// Input a person made, not xterm by itself (answers to the program's queries, focus and mouse reports). Arrow keys look
+/// like those and don't count; a paste, a key in the kitty form and Shift+Enter do.
+fn by_hand(data: &[u8]) -> bool {
+    !data.starts_with(b"\x1b") || data.starts_with(b"\x1b[200~") || data.ends_with(b"u") || data == b"\x1b\r"
 }
 
 /// SEC-28: serialize the final status/generation check with the PTY write so a stale bar or Telegram button writes no byte.
@@ -3996,6 +4048,10 @@ fn put_sub(subs: &mut Vec<(u64, u64, SyncSender<String>)>, me: u64, conn: u64, t
 
 /// Tell the UI and pane channel subscribers (FR-8). A subscriber only gets panes it may read (SEC-21).
 fn status_changed(st: &State, id: u64, pane: &Pane, status: &str) {
+    if status == "working" && st.headless && let Ok(t) = pane.terminal() {
+        pane.draft.store(false, Ordering::Relaxed);
+        pane.base.lock().unwrap().get_or_insert_with(|| pty::tree(t.sid).into_iter().collect());
+    }
     telegram::on_status(st, id, pane, status);
     let cache = pane.claude.lock().unwrap();
     let (shell, reason) = (cache.shell, cache.reason.clone());
@@ -4115,7 +4171,7 @@ fn save_logs(st: &State, saved: &mut HashMap<u64, std::time::Instant>) {
 }
 
 fn save_logs_loop(st: Arc<State>) {
-    let mut saved = HashMap::new();
+    let (mut saved, mut low) = (HashMap::new(), 0);
     for n in (0..5760u32).cycle() {
         if n == 0 {
             history::sweep(); // at start, then daily (5760 x 15 s)
@@ -4126,6 +4182,7 @@ fn save_logs_loop(st: Arc<State>) {
         thread::sleep(Duration::from_secs(15));
         save_logs(&st, &mut saved);
         hostpanes::save(&st);
+        hostpanes::idle(&st, &mut low);
     }
 }
 

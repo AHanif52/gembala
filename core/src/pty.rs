@@ -179,6 +179,17 @@ pub fn wants_password(master: &File) -> bool {
     t.c_lflag & libc::ICANON != 0 && t.c_lflag & libc::ECHO == 0
 }
 
+/// Every process below `pid`, itself not included.
+pub fn tree(pid: i32) -> Vec<i32> {
+    let mut out = children(pid);
+    let mut i = 0;
+    while i < out.len() && out.len() < 4096 {
+        out.extend(children(out[i]));
+        i += 1;
+    }
+    out
+}
+
 /// Signal to the `busy` process; `0` = check it's still alive.
 pub fn signal((pid, group): (i32, bool), sig: libc::c_int) -> bool {
     unsafe { if group { libc::killpg(pid, sig) == 0 } else { libc::kill(pid, sig) == 0 } }

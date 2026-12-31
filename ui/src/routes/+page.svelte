@@ -48,6 +48,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { resolveLang, waitingReasonKey } from "$lib/i18n";
   import { errText, i18n, loc, t as tt, tn as ttn, tOr } from "$lib/i18n/state.svelte";
   import type { Key } from "$lib/i18n";
+  import { cleanConsoles, hostQuiet, type Consoles } from "$lib/hosts";
   import { cleanHosts, cleanSleepers, nextSlot, placeSleepers, retryIn, slotOf, type Host, type HostState, type Sleeper } from "$lib/remote";
 
   type Tab = { id: string; title: string; tree: Node; focus: number; color?: string; parent?: string; opener?: number; helpersOpen?: boolean; restOpen?: boolean; shellsOpen?: boolean; grid?: string[]; gridRows?: boolean; gridRatio?: { x: number; y: number } };
@@ -154,6 +155,65 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const hostOf = (p: number) => (slotOf(p) ? hosts.find((h) => h.slot === slotOf(p)) : undefined);
   // FR-125: panes a host still knows about but no longer runs (its daemon or the machine restarted); also `dead`,
   // so nothing polls or types into them. Never saved: every connect asks the host again.
+  // FR-127: who opened panes from a terminal on each host, and the panes whose ssh session was just ended from here
+  let consoles = $state<Record<string, Consoles>>({});
+  let kicked = $state<Record<number, boolean>>({});
+  const sshOn = (pane: number) => Object.values(consoles).flatMap((c) => c.sessions).find((s) => s.pane === pane);
+  function setConsoles(host: string, v: unknown) {
+    const c = cleanConsoles(v);
+    if (!c) return void delete consoles[host];
+    if (c.locked && !consoles[host]?.locked) say(tt("host.sshLocked", { host }));
+    for (const s of c.sessions) if (s.pane) delete kicked[s.pane];
+    consoles[host] = c;
+  }
+  async function kickSsh(pane: number, id: number) {
+    const h = hostOf(pane);
+    if (!h) return;
+    try {
+      await call("console.kick", { id }, h.name);
+      kicked[pane] = true;
+    } catch (e) {
+      say(errText(e));
+    }
+  }
+  // FR-114 (TECH 62.7): updating a host. "wait" = the user chose to update once everything there is quiet; kept only in this
+  // window and only for this app version, so a closed app or a dropped host forgets it
+  let hostUpd = $state<Record<string, { state: "wait" | "busy" | "error"; err?: string }>>({});
+  async function updateHost(name: string, wait: boolean) {
+    if (hostUpd[name]?.state === "busy") return;
+    if (wait) return void (hostUpd[name] = { state: "wait" });
+    const h = hosts.find((x) => x.name === name);
+    if (!h) return;
+    const waited = hostUpd[name]?.state === "wait";
+    hostUpd[name] = { state: "busy" };
+    try {
+      await invoke("host_install", { name });
+      // the copy took a while: someone may have started something in the meantime
+      if (waited && !(await quietHost(name))) return void (hostUpd[name] = { state: "wait" });
+      // the old daemon ends, its panes are asleep; the next connection starts the new one
+      await call("daemon.stop", {}, name).catch(() => {});
+      await new Promise((r) => setTimeout(r, 1500));
+      delete hostUpd[name];
+      await connectHost(h);
+    } catch (e) {
+      hostUpd[name] = { state: "error", err: errText(e) };
+    }
+  }
+  async function quietHost(name: string) {
+    const ids: number[] = await call("pane.list", {}, name);
+    return hostQuiet(await Promise.all(ids.map((pane) => call("pane.info", { pane }).catch(() => null))));
+  }
+  let quietAsk = false;
+  async function waitingUpdates() {
+    if (quietAsk) return;
+    quietAsk = true;
+    for (const [name, u] of Object.entries(hostUpd)) {
+      if (u.state !== "wait") continue;
+      if (hostState[name] !== "ok") delete hostUpd[name];
+      else if (await quietHost(name).catch(() => false)) await updateHost(name, false);
+    }
+    quietAsk = false;
+  }
   let asleep = $state<Record<number, Sleeper>>({});
   let waking = $state<Record<number, string>>({}); // "" = starting, else why it failed
   /// the pane lives on a host this window can't reach now: its screen stays as last seen (mockup 45)
@@ -2800,6 +2860,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       const ids: number[] = await call("pane.list", {}, h.name);
       hostState[h.name] = "ok";
       delete hostTry[h.name];
+      setConsoles(h.name, await call("console.status", {}, h.name).catch(() => null));
       const mine = wss.flatMap((w) => w.tabs.flatMap((t) => panes(t.tree))).filter((p) => slotOf(p) === h.slot);
       // FR-125: a host older than this answers unknown_method: then it has no sleepers
       const sleepers = cleanSleepers((await call("host.panes", {}, h.name).catch(() => null))?.asleep);
@@ -2872,6 +2933,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
 
   /// FR-125: put a live host pane to sleep: its memory is freed on the host, its tab stays with Wake
+  function slept(pane: number, rec: Sleeper) {
+    asleep[pane] = rec;
+    dead[pane] = true;
+    if (meta[pane]) meta[pane].status = undefined;
+  }
   async function sleepPane(pane: number) {
     const h = hostOf(pane);
     if (!h || asleep[pane] || dead[pane]) return;
@@ -2879,9 +2945,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       const { key } = await call("host.sleep", { pane }, h.name);
       const rec = cleanSleepers((await call("host.panes", {}, h.name)).asleep).find((x) => x.key === key);
       if (!rec) return;
-      asleep[pane] = rec;
-      dead[pane] = true;
-      if (meta[pane]) meta[pane].status = undefined;
+      slept(pane, rec);
     } catch (e) {
       say(errText(e));
     }
@@ -3355,6 +3419,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     now = Date.now();
     // FR-114: a lost host tries again on its own schedule; an outdated one waits for an update
     for (const h of hosts) if (hostState[h.name] === "lost" && now >= (hostTry[h.name]?.at ?? 0)) void connectHost(h);
+    void waitingUpdates();
     const ids = Object.keys(meta).map(Number).filter((p) => !dead[p] && !paneCut(p));
     // jalur1 item 2: a hidden window polls every 10 s, not never: FR-40 "long command done" and "asks for a password" are only
     // seen here. One batched `pane.infos` for this Mac's panes; host panes (their id picks the host) and an older daemon keep
@@ -3466,6 +3531,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       }
       // FR-114: a host's ssh dropping is that host's business; only this Mac's daemon going is the old "lost"
       if (payload.event === "daemon.lost") payload.host && payload.host !== "local" ? hostLost(payload.host) : onLost();
+      // FR-125: the host put a quiet agent to sleep itself; its tab stays, with the wake card
+      if (payload.event === "host.slept") {
+        const [rec] = cleanSleepers([payload.params.sleeper]);
+        if (rec && meta[payload.params.pane]) slept(payload.params.pane, rec);
+      }
+      if (payload.event === "console.changed" && payload.host) setConsoles(payload.host, payload.params);
       if (payload.event === "msg.event") (onMsgEvent(payload.params), refreshMsgs().then(sweep));
       if (payload.event === "harness.state") onRun(payload.params);
       if (payload.event === "harness.notice") runNotice(payload.params);
@@ -3958,6 +4029,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 {#if stText(hs)}<span class="st {hs}">{paneStatusText(pane)}</span>{/if}
                 <!-- FR-27: token saver on for this pane (read, test log, artifacts are reduced) -->
                 {#if meta[pane]?.saver}<span class="hsaver" title={tt("pane.saverTip")}>{tt("pane.saver")}</span>{/if}
+                <!-- FR-127: this pane is open in an ssh terminal too; ending that session leaves the code as it is -->
+                {#if sshOn(pane)}
+                  {@const s = sshOn(pane)!}
+                  <span class="hssh" title={tt("host.sshTip", { from: s.from || "?" })}>{tt("host.sshOpen")}{s.size ? ` · ${s.size.cols} × ${s.size.rows}` : ""}</span>
+                  <button class="hb hkick" onclick={() => kickSsh(pane, s.id)}>{tt("host.sshKick")}</button>
+                {:else if kicked[pane]}
+                  <span class="hssh">{tt("host.sshKicked")}</span>
+                  <button class="hb hkick" onclick={() => (delete kicked[pane], (settingsSec = "host"), (settingsOpen = true))}>{tt("host.sshNewCode")}</button>
+                  <button class="hb" aria-label={tt("host.sshHide")} title={tt("host.sshHide")} onclick={() => delete kicked[pane]}>×</button>
+                {/if}
                 <!-- FR-78: add-ons of the running agent in this workspace, names in the tooltip -->
                 {#if addonsOf(pane).length}<span class="hadd" title="Add-on: {addonsOf(pane).join(', ')}">{ttn("pane.addons", addonsOf(pane).length)}</span>{/if}
                 <!-- the folder once is enough: the agent toolbar already shows it -->
@@ -4048,7 +4129,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 }}
                 resume={meta[pane].ccResume ?? ""} onresumed={() => meta[pane] && delete meta[pane].ccResume} />
               {:else if active}
-              <Tile bind:this={tiles[pane]} {pane} codexPane={agentOf(pane) === "codex"} focused={at.ws === wi && at.tab === ti && pane === t.focus && lempar?.pane !== pane && rich?.pane !== pane && !ed} {ui} zoom={zoom + (meta[pane]?.zoom ?? 0)} {onexit} onlink={(url: string) => onlink(pane, url)}
+              <Tile bind:this={tiles[pane]} {pane} codexPane={agentOf(pane) === "codex"} ssh={sshOn(pane)?.size ?? null} focused={at.ws === wi && at.tab === ti && pane === t.focus && lempar?.pane !== pane && rich?.pane !== pane && !ed} {ui} zoom={zoom + (meta[pane]?.zoom ?? 0)} {onexit} onlink={(url: string) => onlink(pane, url)}
                 onpasted={(path: string) => meta[pane] && (meta[pane].pastes = [...(meta[pane].pastes ?? []), path])}
                 online={(line: string) => onLine(pane, line)} onkey={(key: string) => onMentionKey(pane, key)}
                 onprompt={(on: boolean) => ((atPrompt[pane] = on), on || (ran[pane] = true))}
@@ -4806,7 +4887,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     oninstall={(a: Pick<Agent, "name" | "install">) => ((settingsOpen = false), installInTerminal(a))} onguide={(agent: string) => (GUIDE[agent] ? () => (linkAsk = GUIDE[agent]) : undefined)}
     onresetHints={() => { helperTip = true; hintReset += 1; try { localStorage.removeItem(TIP_KEY); } catch {} }} onwhatsnew={() => (settingsOpen = false, openWhatsNew())}
     hosts={hosts.map((h) => ({ name: h.name, bin: h.bin ?? "", state: hostState[h.name] ?? "connecting" }))} onAddHost={() => ((settingsOpen = false), (hostAsk = true))}
-    onRemoveHost={removeHost} onReconnect={(n: string) => { const h = hosts.find((x) => x.name === n); if (h) void connectHost(h); }} />
+    {consoles} {appVer} {hostUpd} onHostUpdate={updateHost} onHostWaitEnd={(n: string) => delete hostUpd[n]} onRemoveHost={removeHost} onReconnect={(n: string) => { const h = hosts.find((x) => x.name === n); if (h) void connectHost(h); }} />
 {/if}
 {#if hostAsk}
   <HostDialog {appVer} onTerminal={hostTerminal} onClose={() => (hostAsk = false)}
@@ -6525,6 +6606,17 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .hadd {
     flex: none;
     color: var(--muted);
+  }
+  .hssh {
+    flex: none;
+    color: var(--warn-text, var(--accent));
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .hb.hkick {
+    width: auto;
+    padding: 0 6px;
+    font-size: 11px;
   }
   .hsaver {
     flex: none;
