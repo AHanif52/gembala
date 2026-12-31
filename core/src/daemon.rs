@@ -1870,6 +1870,11 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
             let sent = telegram::send_answer(st, id, &pane, key, seq);
             Ok(json!({"sent": sent, "reason": if sent { Value::Null } else { json!("gone") }}))
         }
+        // jalur1 item 2: every pane's `pane.info` in one round trip (the UI poll asked N times per lap); a gone pane = null
+        "pane.infos" => Ok(Value::Object(
+            p["panes"].as_array().ok_or("bad_params")?.iter().filter_map(Value::as_u64)
+                .map(|id| (id.to_string(), ui_method(st, peer, "pane.info", &json!({"pane": id})).unwrap_or(Value::Null))).collect(),
+        )),
         "pane.info" => {
             let pane = st.pane(p)?;
             if pane.terminal().is_err() { return structured::info(&pane); }

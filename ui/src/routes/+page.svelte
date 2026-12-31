@@ -3217,13 +3217,20 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   });
 
   // folder and process of each pane for the tab title, subtitle, and agent icon (FR-52)
+  let batchOk = true; // false once the daemon says it has no `pane.infos`
   async function poll() {
     now = Date.now();
     // FR-114: a lost host tries again on its own schedule; an outdated one waits for an update
     for (const h of hosts) if (hostState[h.name] === "lost" && now >= (hostTry[h.name]?.at ?? 0)) void connectHost(h);
     const ids = Object.keys(meta).map(Number).filter((p) => !dead[p] && !paneCut(p));
-    // sent all at once (the daemon client multiplexes by id), not waiting one by one (TECH 19 Responsive)
-    const infos = await Promise.all(ids.map((p) => call("pane.info", { pane: p }).catch(() => null)));
+    // jalur1 item 2: nothing to refresh in a hidden window (the visibilitychange handler polls once on return); one batched
+    // `pane.infos` for this Mac's panes, host panes (their id picks the host) and an older daemon keep `pane.info` per pane
+    if (document.hidden) return;
+    const one = (p: number) => call("pane.info", { pane: p }).catch(() => null);
+    const local = ids.filter((p) => !hostOf(p));
+    let batch: Record<string, any> | null = null;
+    if (local.length && batchOk) batch = await call("pane.infos", { panes: local }).catch((e) => ((batchOk = !/unknown_method|method_not_allowed/.test(errText(e))), null));
+    const infos = await Promise.all(ids.map((p) => (batch && !hostOf(p) ? (batch[p] ?? null) : one(p))));
     for (const [k, p] of ids.entries()) {
       const i = infos[k];
       if (!i || !meta[p]) continue;
@@ -3354,6 +3361,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     call("update.status").then((r) => (upd = r)).catch(() => {});
     getVersion().then((v) => (appVer = v)).catch(() => {});
     const timer = setInterval(poll, 2000);
+    const onVisible = () => document.hidden || poll();
+    document.addEventListener("visibilitychange", onVisible);
     // FR-15: dragging a file onto the window = quoted path pasted into the focused pane (bracketed paste, no Enter)
     const unlistenDrop = getCurrentWebview().onDragDropEvent(({ payload }) => {
       if (payload.type !== "drop" || !tab || dead[tab.focus] || !payload.paths.length) return;
@@ -3393,6 +3402,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     })();
     return () => {
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onBlur);
       window.removeEventListener("keydown", onKey, true);
