@@ -193,6 +193,7 @@ impl Cli {
     /// Collect pane output (snapshot + events) until `want` shows up or the pane exits.
     fn attach_until(&mut self, pane: u64, want: &[&str]) -> String {
         let r = self.call("pane.attach", json!({"pane": pane}));
+        assert!(r["error"].is_null(), "pane.attach {pane}: {r}");
         let mut out = B64.decode(snapshot(&r)).unwrap();
         for e in std::mem::take(&mut self.events) {
             out.extend(B64.decode(e["params"]["data"].as_str().unwrap_or("")).unwrap());
@@ -550,7 +551,7 @@ fn ui_sambung_ulang_pane_masih_hidup() {
 fn env_pane_bersih() {
     let d = start("env");
     let mut ui = Cli::ui(&d);
-    let pane = ui.call("pane.create", json!({"cmd": "env; echo CWD=$(pwd); echo SELESAI-ENV", "rows": 50, "cols": 200}))["result"]["pane"].as_u64().unwrap();
+    let pane = ui.call("pane.create", json!({"cmd": "env; echo CWD=$(pwd); echo SELESAI-ENV; sleep 30", "rows": 50, "cols": 200}))["result"]["pane"].as_u64().unwrap();
     let out = ui.attach_until(pane, &["SELESAI-ENV"]);
     assert!(out.contains("GEMBALA_SOCKET="), "{out}");
     // daemon launched from cwd `/` (like an app from Finder), the pane still starts in home
@@ -850,7 +851,7 @@ fn addon_per_workspace() {
         std::thread::sleep(Duration::from_millis(100));
     }
     let run = |ui: &mut Cli, ws: &str| {
-        let pane = ui.call("pane.create", json!({"cmd": "echo; gembala addons claude; echo ADDON-END", "workspace": ws}))["result"]["pane"].as_u64().unwrap();
+        let pane = ui.call("pane.create", json!({"cmd": "echo; gembala addons claude; echo ADDON-END; sleep 30", "workspace": ws}))["result"]["pane"].as_u64().unwrap();
         ui.attach_until(pane, &["ADDON-END"])
     };
     let out = run(&mut ui, "w1");
@@ -951,7 +952,9 @@ fn md_write_of_a_big_file_goes_through() {
     let file = dir.join("big.md");
     std::fs::write(&file, "old\n").unwrap();
     let pane = ui.call("pane.create", json!({"cwd": dir.display().to_string()}))["result"]["pane"].as_u64().unwrap();
-    let opened = ui.call("md.read", json!({"pane": pane, "path": "big.md"}))["result"].clone();
+    let opened = ui.call("md.read", json!({"pane": pane, "path": "big.md"}));
+    assert!(opened["result"]["hash"].is_string(), "md.read: {opened}");
+    let opened = opened["result"].clone();
     let text = "word ".repeat(40_000);
     let r = ui.call("md.write", json!({"pane": pane, "path": "big.md", "hash": opened["hash"], "text": text}));
     assert_eq!(r["result"]["conflict"], false, "{r}");
