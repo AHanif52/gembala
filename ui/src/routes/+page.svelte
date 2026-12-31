@@ -44,13 +44,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { KINDS, actKey, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind } from "$lib/notice";
   import { frontCard, needPanes, needRows, type GateNeed, type HeldNeed, type MsgNeed, type NeedRow, type OpenNeed, type PaneNeed, type ReplyNeed, type StuckNeed } from "$lib/attention";
   import type { UsageRow } from "$lib/usage";
-  import { cleanGrid, GRID_MAX, type GridLine, gridInsert, gridLines, gridMove, gridRatio, gridRects, helperDots, helpersShown, splitRows, subtabRows, type HelperDot } from "$lib/subtabs";
+  import { cleanGrid, crossLink, GRID_MAX, type GridLine, gridInsert, gridLines, gridMove, gridRatio, gridRects, needsUser, ownerDot, relRows, splitRows, subtabRows, type HelperDot } from "$lib/subtabs";
   import { resolveLang, waitingReasonKey } from "$lib/i18n";
   import { errText, i18n, loc, t as tt, tn as ttn, tOr } from "$lib/i18n/state.svelte";
   import type { Key } from "$lib/i18n";
   import { cleanHosts, nextSlot, retryIn, slotOf, type Host, type HostState } from "$lib/remote";
 
-  type Tab = { id: string; title: string; tree: Node; focus: number; color?: string; parent?: string; opener?: number; helpersOpen?: boolean; restOpen?: boolean; shellsOpen?: boolean; grid?: string[]; gridRows?: boolean; gridRatio?: { x: number; y: number } };
+  type Tab = { id: string; title: string; tree: Node; focus: number; color?: string; parent?: string; opener?: number; helpersOpen?: boolean; shellsOpen?: boolean; grid?: string[]; gridRows?: boolean; gridRatio?: { x: number; y: number } };
   type Ws = { id: string; name: string; root: string; tabs: Tab[]; collapsed?: boolean; accounts?: Record<string, string>; color?: string | null; brief?: string; host?: string }; // FR-61: default account per agent; FR-44: block color; FR-13: brief; FR-114: on an SSH host
   /// Per-pane data to restore (FR-45): profile and folder, no screen content (SEC-13).
   type Meta = {
@@ -160,7 +160,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let approveAt = $state<Record<number, number>>({}); // FR-65: since when a card waits for your OK in that pane
   let statusAt = $state<Record<number, number>>({}); // FR-101: daemon status time, milliseconds in the UI
   let previews = $state<Record<number, string>>({}); // hook answer, RAM only (SEC-13)
-  let quietAt = $state<Record<number, number>>({}); // FR-101: keep a new completion visible for one minute
+  let quietAt = $state<Record<number, number>>({}); // FR-101: since when a pane is done or idle
   let now = $state(Date.now()); // FR-65: time waiting in the queue, refreshed every poll
   let ack = $state<Record<number, true>>({});
   const readStatus = new Set<number>(); // FR-87: panes whose status was read once since the UI connected
@@ -291,10 +291,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     setGrid(o, cleanGrid({ ...o, grid: o.grid!.filter((x) => x !== id) }, ws!.tabs));
     if (tab?.id === id) at = { ws: at.ws, tab: ws!.tabs.indexOf(o) };
   };
-  const helperDot = (t: Tab): HelperDot => {
-    const s = meta[t.focus]?.status;
-    return s === "blocked" ? "blocked" : s === "working" ? "working" : s === "done" && !helperQuiet(t) ? "done" : "idle";
-  };
+  /// FR-116: "done" counts until that pane is seen, like the status text of its own row
+  const asDot = (s: string): HelperDot => (s in { blocked: 1, approve: 1, working: 1, done: 1 } ? (s as HelperDot) : "idle");
+  const helperDot = (t: Tab) => asDot(stat(t.focus));
   const hasGridOf = (t: Tab) => !t.parent && !!t.grid;
   const TIP_KEY = "gembala.hint.helper";
   let latestHelper = $state<{ id: string; parent: string } | null>(null);
@@ -314,21 +313,38 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const i = kids.findIndex((t) => t.id === tab?.id);
     openTab(at.ws, kids[i < 0 ? (step > 0 ? 0 : kids.length - 1) : (i + step + kids.length) % kids.length]);
   };
-  const helperQuiet = (t: Tab) => ["done", "idle"].includes(meta[t.focus]?.status ?? "") && (!quietAt[t.focus] || now - quietAt[t.focus] >= 60_000);
-  const helperStatus = (p: number) => {
+  /// status word and its time apart: a narrow rail (FR-116) keeps the word and moves the time to the tooltip
+  const statusParts = (p: number): { word: string; age: string } => {
     const s = meta[p]?.status;
-    if (stat(p) === "approve") return `${tt(wordKey("approve"))} ${ago(now - (approveAt[p] ?? now))}`;
-    if (s === "blocked") return `${paneStatusText(p) || tt("status.blocked")} · ${ago(now - (blockedAt[p] ?? now))}`;
-    if (s === "working" && statusAt[p]) return tt("helper.workingFor", { time: ago(now - statusAt[p]) });
-    if (s === "done" && quietAt[p]) return now - quietAt[p] >= 86_400_000 ? tt("helper.finishedYesterday") : tt("helper.finishedAt", { time: new Date(quietAt[p]).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) });
-    if (s === "idle" && quietAt[p]) return tt("helper.idleFor", { time: ago(now - quietAt[p]) });
-    return s === "done" ? tt("status.done") : paneStatusText(p) || tt("status.idle");
+    const since = (at?: number) => ago(now - (at ?? now));
+    if (stat(p) === "approve") return { word: tt(wordKey("approve")), age: since(approveAt[p]) };
+    if (s === "blocked") return { word: paneStatusText(p) || tt("status.blocked"), age: since(blockedAt[p]) };
+    if (s === "working" && statusAt[p]) return { word: tt("helper.workingFor", { time: "" }).trim(), age: since(statusAt[p]) };
+    if (s === "done" && quietAt[p])
+      return now - quietAt[p] >= 86_400_000
+        ? { word: tt("helper.finishedYesterday"), age: "" }
+        : { word: tt("helper.finishedAt", { time: "" }).trim(), age: new Date(quietAt[p]).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) };
+    if (s === "idle" && quietAt[p]) return { word: tt("helper.idleFor", { time: "" }).trim(), age: since(quietAt[p]) };
+    return { word: s === "done" ? tt("status.done") : paneStatusText(p) || tt("status.idle"), age: "" };
+  };
+  const helperStatus = (p: number) => {
+    const { word, age } = statusParts(p);
+    return age ? `${word}${stat(p) === "blocked" ? " · " : " "}${age}` : word;
   };
   const helperBlocked = (t: Tab) => meta[t.focus]?.status === "blocked";
-  const helperUnseen = (t: Tab) => meta[t.focus]?.status === "done" && !helperQuiet(t);
+  /// one rail row (FR-116); Sederhana spells the duration out, a clock time ("done 10:14") stays
+  const relInfo = (t: Tab) => {
+    const { word, age } = statusParts(t.focus);
+    // what it asks for (a tool name) is in the tooltip and the "Needs you" box; here it would push the name out
+    return { dot: helperDot(t), word: stat(t.focus) === "blocked" ? kindText(blockedKindOf(t.focus), "") : word, age: simple && age && meta[t.focus]?.status !== "done" ? tt("rel.ageSimple", { time: age }) : age };
+  };
+  const hostName = (p: number) => hostOf(p)?.name ?? tt("host.thisMac");
+  /// FR-116 item 5. A helper that moves to another workspace loses its owner (moveTab), so today only the host can differ
+  const relLink = (w: Ws, owner: number, child: number) => crossLink({ ws: w.name, host: hostName(owner) }, { ws: w.name, host: hostName(child) });
   // FR-101 item 1: a hand-split tab lists its agents and busy shells; a helper hangs under the pane that opened it
   const splitOf = (t: Tab) => (t.parent ? null : splitRows(panes(t.tree), (p) => !!paneAgent(p), (p) => !!meta[p]?.busy || meta[p]?.status === "blocked"));
-  const helperRows = (w: Ws) => subtabRows(w.tabs, helperQuiet, helperBlocked, tab?.id, helperUnseen, splitOf);
+  const helperRows = (w: Ws) =>
+    subtabRows(w.tabs, (t) => t.id === tab?.id || needsUser(helperDot(t)) || helperDot(t) === "done", (t, p) => (simple ? 0 : (meta[p ?? t.focus]?.subagents ?? 0)), splitOf);
   // FR-101 (4): only tabs on screen hold an xterm; every other tab is detached (the daemon keeps its panes and history),
   // so opening a tab re-attaches it from the daemon snapshot — scroll position and selection start fresh (TECH 24).
   // Phase 2: message drawer, manual send, message engine data from the daemon
@@ -1292,6 +1308,23 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (!meta[pane] || dead[pane]) return; // every pane: the branch also becomes the tab subtitle (FR-52)
     const g = await call("git.status", { pane }).catch(() => null);
     if (g && meta[pane]) meta[pane].git = g;
+  }
+
+  /// FR-116: the pane whose git summary stands for its workspace in the sidebar head: one in the root folder first (a
+  /// helper may sit in a worktree on another branch), then one below it, then any (on an SSH host `~` isn't expanded here)
+  const wsPane = (w: Ws) => {
+    const live = w.tabs.flatMap((t) => panes(t.tree)).filter((p) => meta[p] && !dead[p]);
+    const cwd = (p: number) => home(meta[p].cwd);
+    const root = home(w.root);
+    return live.find((p) => cwd(p) === root) ?? live.find((p) => cwd(p).startsWith(`${root}/`)) ?? live[0];
+  };
+  /// at most once per 10 s per workspace; a request inside that window waits for its end, so the last change still shows
+  const wsGitAt: Record<string, number> = {}; // time of the last or the already scheduled refresh
+  function refreshWsGit(w: Ws | undefined) {
+    const t = Date.now();
+    if (!w || (wsGitAt[w.id] ?? 0) > t) return;
+    wsGitAt[w.id] = Math.max(t, (wsGitAt[w.id] ?? 0) + 10_000);
+    setTimeout(() => { const p = wsPane(w); if (p !== undefined) refreshGit(p); }, wsGitAt[w.id] - t);
   }
 
   async function openChanges(pane: number) {
@@ -3083,6 +3116,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   $effect(() => {
     if (tab?.focus) refreshGit(tab.focus);
   });
+  // FR-116: git in the workspace head: every workspace once after the restore, then the one that gets focus
+  $effect(() => {
+    const w = wss[at.ws];
+    if (restored) untrack(() => (Object.keys(wsGitAt).length ? [w] : wss).forEach((x) => refreshWsGit(x)));
+  });
 
   // FR-40: Dock badge and Dock bounce only while the window isn't being looked at
   let seen = $state(document.hasFocus());
@@ -3237,6 +3275,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     delete ack[pane];
     if (status === "done" || status === "idle") {
       refreshGit(pane); // toolbar refreshed per turn (TECH 7a)
+      const w = wss.find((w) => w.id === wsIdOf(pane));
+      if (w && wsPane(w) !== pane) refreshWsGit(w); // FR-116: the sidebar head
       if (changes?.pane === pane) loadChanges(pane); // FR-22: the panel is refreshed too
     }
     if (!stale && status === "blocked") {
@@ -3494,8 +3534,21 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     {:else if name === "mail"}<rect x="1.5" y="3.5" width="13" height="9" rx="1.5" /><path d="M2 4.5l6 4.5l6-4.5" />
     {:else if name === "send"}<path d="M4 12L12 4M6 4h6v6" />
     {:else if name === "tasks"}<path d="M2.5 4h11M2.5 8h11M2.5 12h11" />
-    {:else if name === "phone"}<rect x="4.5" y="1.5" width="7" height="13" rx="1.5" /><path d="M7 12h2" />{/if}
+    {:else if name === "phone"}<rect x="4.5" y="1.5" width="7" height="13" rx="1.5" /><path d="M7 12h2" />
+    {:else if name === "bot"}<rect x="2.5" y="5.5" width="11" height="8" rx="1.5" /><path d="M8 5.5v-3M6 9v1M10 9v1" />
+    {:else if name === "laptop"}<rect x="3" y="3" width="10" height="7" rx="1" /><path d="M1.5 12.5h13" />
+    {:else if name === "server"}<rect x="2.5" y="2.5" width="11" height="4.5" rx="1" /><rect x="2.5" y="9" width="11" height="4.5" rx="1" /><path d="M5 4.8h.01M5 11.3h.01" />
+    {:else if name === "right"}<path d="M3 8h10M9 4l4 4-4 4" />{/if}
   </svg>
+{/snippet}
+
+{#snippet linkChip(l: { from: string; to: string; host: boolean } | null)}
+  <!-- FR-116 item 5: runs elsewhere. The row it sits on is the button that goes there -->
+  {#if l}
+    {@const kind = (name: string) => (!l.host ? "folder" : name === tt("host.thisMac") ? "laptop" : "server")}
+    {@const label = tt("rel.link", { from: l.from, to: l.to })}
+    <span class="rlink" role="img" title={label} aria-label={label}>{@render icon(kind(l.from))}{@render icon("right")}{@render icon(kind(l.to))}</span>
+  {/if}
 {/snippet}
 
 {#snippet chip(c: string, pane: number, g: any)}
@@ -3577,6 +3630,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
             {@const st = worst(w.tabs.flatMap((t) => panes(t.tree)))}
             {@const need = needCountIn(wi)}
             <span class="wsum">{#if need}{"· "}<span class="needsum">{tt("need.inWs", { n: need })}</span>{:else}{#if stText(st)}<span class="dot {st}" aria-hidden="true"></span><span class="st {st}">{stText(st)}</span>{" · "}{/if}{ttn("side.tabs", w.tabs.length)}{/if}</span>
+          {:else}
+            {@const g = meta[wsPane(w) ?? 0]?.git}
+            {#if g?.repo && g.branch}
+              <span class="wsgit" title={tt("ws.git", { branch: g.branch, files: g.files ?? 0, ahead: g.ahead ?? 0, behind: g.behind ?? 0 })}><span class="br">{g.branch}</span>{#if g.files}<span class="ch">{g.files}</span>{/if}{#if g.ahead}<span class="up">↑{g.ahead}</span>{/if}{#if g.behind}<span class="down">↓{g.behind}</span>{/if}</span>
+            {/if}
           {/if}
           <!-- FR-52: new tab in THIS workspace; right click/Option = pick a profile -->
           <button class="wsadd" title={tt("side.newTabTip", { name: w.name })} aria-label={tt("side.newTabAria", { name: w.name })}
@@ -3592,46 +3650,49 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       {#each w.collapsed ? [] : helperRows(w) as row (`${row.kind}:${row.tab.id}:${row.pane ?? ""}`)}
         {@const t = row.tab}
         {@const ti = w.tabs.indexOf(t)}
-        {#if row.kind === "summary"}
-          {@const children = row.children ?? w.tabs.filter((x) => x.parent === t.id)}
-          {@const waiting = children.filter(helperBlocked).length}
-          {@const shown = helpersShown(t, children, helperBlocked, helperUnseen, tab?.id)}
-          {@const dots = helperDots(children, helperDot)}
-          <button class="helper-summary" class:nested={row.pane !== undefined} aria-expanded={shown} onclick={() => (t.helpersOpen = !shown)}>
-            <span class="chev">{shown ? "▾" : "▸"}</span>
-            {#if simple}
-              {waiting ? tt("helper.countSimple", { n: children.length, m: waiting }) : tt("helper.count", { n: children.length })}
-            {:else}
-              {tt("helper.count", { n: children.length })}
-              <span class="hdots">
-                {#each dots.shown as d (d.tab.id)}
-                  {@const ag = paneAgent(d.tab.focus)}
-                  <span class="hico" class:ingrid={t.grid?.includes(d.tab.id)} title="{meta[d.tab.focus]?.name || title(d.tab)} · {helperStatus(d.tab.focus)}"><span class="aico {ag}">{GLYPH[ag] ?? "›"}</span><i class="dot {d.dot}"></i></span>
-                {/each}
-                {#if dots.more}<span class="hmore">+{dots.more}</span>{/if}
-              </span>
-            {/if}
-          </button>
-          {#if latestHelper?.parent === t.id && !confirm && !picker && !askMode && !linkAsk}
-            <div class="helper-tip" role="status">
-              {helperTip ? tt("helper.tip", { name: title(t), key: combo("tab.helper.next") }) : tt("helper.ready")}
-              <span class="helper-tip-actions"><button class="mini" onclick={() => { const child = w.tabs.find((x) => x.id === latestHelper?.id); if (child) openTab(wi, child); }}>{tt("helper.view")}</button>{#if helperTip}<button class="mini" onclick={dismissHelperTip}>{tt("helper.gotIt")}</button>{/if}</span>
-            </div>
-          {/if}
-        {:else if row.kind === "rest"}
-          {@const rest = row.rest ?? []}
-          {@const nDone = rest.filter((x) => meta[x.focus]?.status === "done").length}
-          {@const nIdle = rest.length - nDone}
-          <button class="helper-rest" class:nested={row.pane !== undefined} aria-expanded={!!row.open} title={rest.map((x) => meta[x.focus]?.name || title(x)).join(", ")} onclick={() => (t.restOpen = !row.open)}>{row.open ? tt("helper.restHide") : nIdle && nDone ? tt("helper.rest", { idle: nIdle, done: nDone }) : nDone ? tt("helper.restDone", { n: nDone }) : tt("helper.restIdle", { n: nIdle })}</button>
+        {#if row.kind === "rel"}
+          <!-- FR-116 (TECH 65): the rail, one line for everything an agent started -->
+          <div class="rel" class:under={row.pane !== undefined}>
+            {#each relRows(row.children ?? [], row.subagents ?? 0, relInfo) as r (r.kind === "rel" ? r.tab.id : r.kind)}
+              {#if r.kind === "relHead"}
+                <div class="relh">{tt("rel.head", { n: r.count })}{#if r.needs}{" "}<span class="needsum">{tt(simple ? "rel.needsSimple" : "rel.needs", { n: r.needs })}</span>{/if}</div>
+              {:else if r.kind === "relOther"}
+                <div class="relh">{tt("rel.other")}</div>
+                <div class="relsub">{@render icon("bot")}{ttn("rel.subagents", r.subagents)}</div>
+              {:else}
+                {@const c = r.tab}
+                {@const p = c.focus}
+                {@const st = stat(p)}
+                {@const ag = paneAgent(p)}
+                {@const name = !simple && meta[p]?.name && meta[p].name !== title(c) ? `${meta[p].name} · ${title(c)}` : title(c)}
+                <button class="tab relrow" class:on={at.ws === wi && ws?.tabs[at.tab]?.id === c.id && !showKey} data-wi={wi} data-ti={w.tabs.indexOf(c)} data-k={c.id}
+                  title={`${name} · ${helperStatus(p)}\n${tt("helper.shortcut", { next: combo("tab.helper.next"), prev: combo("tab.helper.prev") })}`}
+                  onpointerdown={(e) => startHelperDrag(e, w, wi, c)} oncontextmenu={(e) => tabMenu(e, wi, c)} onclick={() => openTab(wi, c)}
+                  ondblclick={() => (editing = { kind: "tab", id: c.id, value: c.title || title(c) })}>
+                  {#if editing?.kind === "tab" && editing.id === c.id}
+                    <!-- svelte-ignore a11y_autofocus -->
+                    <input class="edit" bind:value={editing.value} onkeydown={(e) => e.key === "Enter" && saveEdit()} onblur={saveEdit} autofocus aria-label={tt("side.tabName")} />
+                  {:else}
+                    <span class="dot {r.dot}" aria-hidden="true"></span>{#if ag}<span class="aico {ag}">{GLYPH[ag]}</span>{/if}<span class="cname">{name}</span>
+                    {#if mdPanel && mdDirty && panes(c.tree).includes(mdPanel.pane)}<span class="md-dot">● md</span>{/if}
+                    {@render linkChip(relLink(w, row.pane ?? t.focus, p))}
+                    <span class="cst st {st}">{r.word}{#if r.age}<span class="age">{" "}{r.age}</span>{/if}</span>
+                    <span class="x" role="button" tabindex="-1" aria-label={tt("side.closeTab", { name: title(c) })}
+                      onclick={(e) => (e.stopPropagation(), closeTabs(wi, [c]))} onkeydown={(e) => e.key === "Enter" && closeTabs(wi, [c])}>×</span>
+                  {/if}
+                </button>
+              {/if}
+            {/each}
+          </div>
         {:else if row.kind === "pane"}
-          <!-- FR-101 item 1 (TECH 29): a tab split by hand lists its agents as rows under the title; its helpers hang under the pane that opened them -->
+          <!-- FR-101 item 1 (TECH 29): a tab split by hand lists its agents as rows under the title; its helpers hang in a rail under the pane that opened them -->
           {@const p = row.pane!}
           {@const ps = stat(p)}
           {@const pa = paneAgent(p)}
-          <button class="tab helper" class:spine={row.spine} class:blocked={ps === "blocked"} class:approve={ps === "approve"} class:on={at.ws === wi && at.tab === ti && t.focus === p} onclick={() => jumpTo(p)}>
-            <span class="tt"><span class="dot {ps || 'idle'}" aria-hidden="true"></span>{#if pa}<span class="aico {pa}" title={pa}>{GLYPH[pa]}</span>{/if}{meta[p]?.name}{pa ? ` · ${agentLabel(p)}` : meta[p]?.busy ? ` · ${meta[p].busy}` : ""}</span>
+          {@const pdot = ownerDot(asDot(ps), w.tabs.filter((x) => x.parent === t.id && x.opener === p).map(helperDot))}
+          <button class="tab helper" class:blocked={ps === "blocked"} class:approve={ps === "approve"} class:on={at.ws === wi && at.tab === ti && t.focus === p} onclick={() => jumpTo(p)}>
+            <span class="tt"><span class="dot {pdot}" aria-hidden="true"></span>{#if pa}<span class="aico {pa}" title={pa}>{GLYPH[pa]}</span>{/if}{meta[p]?.name}{pa ? ` · ${agentLabel(p)}` : meta[p]?.busy ? ` · ${meta[p].busy}` : ""}</span>
             <span class="sub"><span class="st {ps}">{!pa && meta[p]?.busy && ps !== "blocked" ? tt("helper.workingFor", { time: ago(now - (meta[p].since ?? now)) }) : helperStatus(p)}</span>{ps === "blocked" || ps === "approve" ? ` · ${tt("helper.open")}` : ""}{acctOf(p) ? ` · ${acctOf(p)}` : ""}</span>
-            {#if meta[p]?.subagents}<span class="sub">└ {ttn("split.subagents", meta[p].subagents ?? 0)}</span>{/if}
             {#if ui.sidebar_preview && previews[p] && ps !== "blocked"}<span class="sub">{previews[p]}</span>{/if}
           </button>
         {:else if row.kind === "fold"}
@@ -3639,13 +3700,14 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         {:else}
         {@const n = order.findIndex((o) => o.t === t)}
         {@const agents = panes(t.tree).map((p) => meta[p]?.busy).filter(Boolean)}
-        {@const st = row.child ? stat(t.focus) : tabStatus(t)}
+        {@const st = tabStatus(t)}
+        <!-- FR-116 item 4: a helper that needs the user colors its owner's dot, also while the rail is folded -->
+        {@const dot = ownerDot(asDot(st), w.tabs.filter((x) => x.parent === t.id).map(helperDot))}
         <!-- FR-101 item 1 (TECH 29): a tab split by hand lists its agents as rows below the title, like helpers -->
-        {@const sp = row.child ? null : splitRows(panes(t.tree), (p) => !!paneAgent(p), (p) => !!meta[p]?.busy || meta[p]?.status === "blocked")}
-        <button class="tab {t.color ?? ''}" class:helper={!!row.child} class:nested={row.pane !== undefined} class:arrow={row.pane !== undefined && !row.grouped} class:on={at.ws === wi && at.tab === ti && !showKey} class:blocked={st === "blocked"} class:approve={st === "approve"} data-wi={wi} data-ti={ti}
+        {@const sp = splitOf(t)}
+        <button class="tab {t.color ?? ''}" class:on={at.ws === wi && at.tab === ti && !showKey} class:blocked={st === "blocked"} class:approve={st === "approve"} data-wi={wi} data-ti={ti}
           class:lift={(dragging?.kind === "tab" && dragging.wi === wi && dragging.ti === ti) || (dragging?.kind === "ws" && dragging.wi === wi)}
-          data-k={t.id} title={row.child ? tt("helper.shortcut", { next: combo("tab.helper.next"), prev: combo("tab.helper.prev") }) : undefined}
-          onpointerdown={(e) => (row.child ? startHelperDrag(e, w, wi, t) : startDrag(e, "tab", wi, ti))} oncontextmenu={(e) => tabMenu(e, wi, t)}
+          data-k={t.id} onpointerdown={(e) => startDrag(e, "tab", wi, ti)} oncontextmenu={(e) => tabMenu(e, wi, t)}
           onclick={() => openTab(wi, t)}
           ondblclick={() => (editing = { kind: "tab", id: t.id, value: t.title || title(t) })}>
           {#if editing?.kind === "tab" && editing.id === t.id}
@@ -3653,21 +3715,30 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
             <input class="edit" bind:value={editing.value} onkeydown={(e) => e.key === "Enter" && saveEdit()} onblur={saveEdit} autofocus aria-label={tt("side.tabName")} />
           {:else}
             {@const ag = panes(t.tree).map(agentOf).find(Boolean) ?? ""}
-            {#if sp}<span class="tt">{title(t)}</span>{:else}
-            <span class="tt">{#if row.child || ag || stText(st)}<span class="dot {st || 'idle'}" aria-hidden="true"></span>{/if}{#if ag}<span class="aico {ag}" title={ag}>{GLYPH[ag]}</span>{/if}{#if hasGridOf(t)}<span class="gico" title={tt("grid.tabTip")}>▦</span>{/if}<span class="cname" title={row.child ? title(t) : undefined}>{ag && !simple && meta[t.focus]?.name && meta[t.focus].name !== title(t) ? `${meta[t.focus].name} · ` : ""}{title(t)}</span>{#if row.child && !row.grouped}<span class="htag">{tt("helper.tag")}</span>{/if}{#if mdPanel && mdDirty && panes(t.tree).includes(mdPanel.pane)}<span class="md-dot">● md</span>{/if}{#if row.child}{#if st === "blocked" || st === "approve"}<span class="hopen">{tt("helper.openShort")}</span>{:else}<span class="cst st {st}">{helperStatus(t.focus)}</span>{/if}{/if}</span>{/if}
-            <span class="n"><span class="k">{!row.child && n >= 0 && n < 9 ? combo(`tab.goto.${n + 1}`) : ""}</span><span class="x" role="button" tabindex="-1" aria-label={tt("side.closeTab", { name: title(t) })}
+            {#if sp}<span class="tt">{#if needsUser(dot)}<span class="dot {dot}" aria-hidden="true"></span>{/if}{title(t)}</span>{:else}
+            <span class="tt">{#if ag || stText(st) || dot !== "idle"}<span class="dot {dot}" aria-hidden="true"></span>{/if}{#if ag}<span class="aico {ag}" title={ag}>{GLYPH[ag]}</span>{/if}{#if hasGridOf(t)}<span class="gico" title={tt("grid.tabTip")}>▦</span>{/if}<span class="cname">{ag && !simple && meta[t.focus]?.name && meta[t.focus].name !== title(t) ? `${meta[t.focus].name} · ` : ""}{title(t)}</span>{#if mdPanel && mdDirty && panes(t.tree).includes(mdPanel.pane)}<span class="md-dot">● md</span>{/if}</span>{/if}
+            <span class="n" class:haschip={!!row.count}>{@render linkChip(crossLink({ ws: w.name, host: w.host ?? tt("host.thisMac") }, { ws: w.name, host: hostName(t.focus) }))}<span class="k">{n >= 0 && n < 9 ? combo(`tab.goto.${n + 1}`) : ""}</span>{#if row.count}
+              {@const toggle = (e: Event) => (e.preventDefault(), e.stopPropagation(), (t.helpersOpen = !row.open))}
+              <span class="relchip" role="button" tabindex="0" aria-expanded={!!row.open} aria-label={tt("rel.toggle", { n: row.count })} title={tt("rel.toggle", { n: row.count })}
+                onpointerdown={(e) => e.stopPropagation()} ondblclick={(e) => e.stopPropagation()} onclick={toggle} onkeydown={(e) => (e.key === "Enter" || e.key === " ") && toggle(e)}>{row.count}<i aria-hidden="true">{row.open ? "▾" : "▸"}</i></span>{/if}<span class="x" role="button" tabindex="-1" aria-label={tt("side.closeTab", { name: title(t) })}
                 onclick={(e) => (e.stopPropagation(), closeTabs(wi, [t]))} onkeydown={(e) => e.key === "Enter" && closeTabs(wi, [t])}>×</span></span>
             {@const g = meta[t.focus]?.git}
             <!-- FR-61: accounts other than Utama show in the tab caption -->
             <!-- agents already show as an icon; other processes (npm, vim) are still named -->
             {@const idle = meta[t.focus]?.agent === "shell" && !meta[t.focus]?.busy ? meta[t.focus]?.shell : ""}
             {@const rest = [g?.repo ? (simple ? tt("helper.branch", { name: g.branch }) : g.branch) : "", where(meta[t.focus]?.cwd, w.root), ...agents.filter((a) => !AGENTS.includes(a!)), acctOf(t.focus), idle].filter((x) => x && x !== title(t)).join(" · ")}
-            {#if !sp && !row.child && (ag || stText(st) || rest)}
-              <span class="sub" title={home(meta[t.focus]?.cwd)}>{#if panes(t.tree).length > 1}<!-- satu titik per pane: pane selesai tidak menutupi pane lain yang masih bekerja -->{#each panes(t.tree) as p (p)}<span class="dot pdot {stat(p) || 'idle'}" title="{meta[p]?.name} {helperStatus(p)}"></span>{/each}{/if}{#if row.child || ag || stText(st)}<span class="st {st}">{helperStatus(t.focus)}</span>{/if}{st === "blocked" || st === "approve" ? ` · ${tt("helper.open")}` : ""}{#if rest}{row.child || ag || stText(st) || panes(t.tree).length > 1 ? " · " : ""}{rest}{/if}</span>
+            {#if !sp && (ag || stText(st) || rest)}
+              <span class="sub" title={home(meta[t.focus]?.cwd)}>{#if panes(t.tree).length > 1}<!-- satu titik per pane: pane selesai tidak menutupi pane lain yang masih bekerja -->{#each panes(t.tree) as p (p)}<span class="dot pdot {stat(p) || 'idle'}" title="{meta[p]?.name} {helperStatus(p)}"></span>{/each}{/if}{#if ag || stText(st)}<span class="st {st}">{helperStatus(t.focus)}</span>{/if}{st === "blocked" || st === "approve" ? ` · ${tt("helper.open")}` : ""}{#if rest}{ag || stText(st) || panes(t.tree).length > 1 ? " · " : ""}{rest}{/if}</span>
             {/if}
-            {#if ui.sidebar_preview && !sp && !row.child && previews[t.focus] && st !== "blocked"}<span class="sub">{previews[t.focus]}</span>{/if}
+            {#if ui.sidebar_preview && !sp && previews[t.focus] && st !== "blocked"}<span class="sub">{previews[t.focus]}</span>{/if}
           {/if}
         </button>
+        {#if latestHelper?.parent === t.id && !confirm && !picker && !askMode && !linkAsk}
+          <div class="helper-tip" role="status">
+            {helperTip ? tt("helper.tip", { name: title(t), key: combo("tab.helper.next") }) : tt("helper.ready")}
+            <span class="helper-tip-actions"><button class="mini" onclick={() => { const child = w.tabs.find((x) => x.id === latestHelper?.id); if (child) openTab(wi, child); }}>{tt("helper.view")}</button>{#if helperTip}<button class="mini" onclick={dismissHelperTip}>{tt("helper.gotIt")}</button>{/if}</span>
+          </div>
+        {/if}
         {/if}
       {/each}
       {#if !w.collapsed}
@@ -5152,64 +5223,142 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     margin-left: 16px;
     border-left: 1px solid var(--line);
   }
-  /* FR-101 item 1: a helper hangs under the split pane that opened it. The pane (.spine) and its helper rows (.nested) share one
-     blue line down the left edge and a faint tint; the helper content steps in instead of the box. */
-  .tab.helper.nested {
-    margin-left: 16px;
-    padding-left: 22px;
-  }
-  .helper-summary.nested {
-    margin-left: 16px;
-    padding-left: 26px;
-  }
-  .helper-rest.nested {
-    margin-left: 16px;
-    padding-left: 34px;
-  }
-  .tab.helper.spine,
-  .tab.helper.nested,
-  .helper-summary.nested,
-  .helper-rest.nested {
-    border-left: 2px solid color-mix(in srgb, var(--tx-blue) 60%, transparent);
-    border-radius: 0 4px 4px 0;
-    background-image: linear-gradient(90deg, color-mix(in srgb, var(--tx-blue) 9%, transparent), transparent 80%);
-  }
-  /* the .wsg column has a 2px gap: pull the next member up so the line has no break */
-  :is(.tab.helper.spine, .tab.helper.nested, .helper-summary.nested, .helper-rest.nested) + :is(.tab.helper.nested, .helper-summary.nested, .helper-rest.nested) {
-    margin-top: -2px;
-  }
-  /* the corner arrow says "belongs to the pane above": on the single helper row and on the "N helpers" summary */
-  .tab.helper.arrow .tt::before,
-  .helper-summary.nested::before {
-    content: "↳";
-    color: var(--muted);
-    margin-right: 6px;
-  }
-  .helper-summary.nested .chev {
-    margin-left: 4px;
-  }
-  /* "helper" tag: a helper row looks like a split pane row otherwise */
-  .htag {
-    flex: none;
-    margin-left: 6px;
-    padding: 0 4px;
-    border: 1px solid var(--line);
-    border-radius: 4px;
-    color: var(--muted);
-    font-size: 10px;
-    letter-spacing: 0.03em;
-  }
-  /* the name gives way first on a thin row (full name in the tooltip): on a narrow sidebar the tag and the status left it
-     no room at all, so the tag goes before the name does */
-  .tab.helper {
+  /* FR-116 (pen 48): the rail, one line down everything an agent started, stepped in from its owner's icon */
+  .rel {
     container-type: inline-size;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0 4px 4px 11px;
+    padding-left: 4px;
+    border-left: 1px solid color-mix(in srgb, var(--muted) 40%, transparent); /* --line can't be seen on the light workspace tint */
   }
-  @container (max-width: 280px) {
-    .htag {
+  .rel.under {
+    margin-left: 27px;
+  }
+  .relh,
+  .relsub {
+    padding: 1px 4px;
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .relsub {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .rel .needsum {
+    color: var(--tx-amber);
+  }
+  .tab.relrow {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 4px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  /* the dot and the status say it; a filled box per row is for tabs */
+  .tab.relrow:not(.on):not(:hover) {
+    background: none;
+  }
+  .relrow .dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    margin: 0;
+  }
+  .relrow .aico {
+    flex: none;
+    margin: 0;
+    font-size: 11px;
+  }
+  /* the name gives way first (whole in the tooltip), then the time: the status word is what tells a helper needs you */
+  .relrow .cname {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .relrow .cst {
+    flex: none;
+    margin-left: 4px;
+    color: var(--muted);
+  }
+  .relrow .cst.blocked,
+  .relrow .cst.approve {
+    font-weight: 400;
+  }
+  @container (max-width: 170px) {
+    .relrow .age {
       display: none;
     }
   }
-  .helper-summary, .helper-fold {
+  .rlink {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 2px;
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--tx-blue) 15%, transparent);
+    color: var(--tx-blue);
+  }
+  .rlink :global(.ic) {
+    width: 10px;
+    height: 10px;
+  }
+  /* FR-116 item 3: how much the rail holds, and its fold switch */
+  .relchip {
+    display: inline-block;
+    padding: 0 5px;
+    border: 1px solid color-mix(in srgb, var(--muted) 45%, transparent); /* --line disappears on the selected row */
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .relchip:hover {
+    border-color: var(--muted);
+    color: var(--fg);
+  }
+  .relchip i {
+    margin-left: 3px;
+    font-size: 9px;
+    font-style: normal;
+  }
+  /* the chip sits where the shortcut was; the shortcut comes back on hover, next to it */
+  .tab .n.haschip .k {
+    display: none;
+  }
+  .tab:hover .n.haschip .k {
+    display: inline;
+    margin-right: 4px;
+  }
+  .n.haschip .x {
+    margin-left: 4px;
+  }
+  .wsgit {
+    display: inline-flex;
+    flex: 0 1 auto;
+    gap: 6px;
+    min-width: 0;
+    color: var(--muted);
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .wsgit .br {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .wsgit .ch {
+    color: var(--tx-amber);
+  }
+  .wsgit .up {
+    color: var(--tx-green);
+  }
+  .wsgit .down {
+    color: var(--tx-red);
+  }
+  .helper-fold {
     border: 0;
     background: transparent;
     color: var(--muted);
@@ -5424,48 +5573,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     background: var(--tx-red);
     color: var(--bg);
   }
-  .hdots {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    margin-left: 6px;
-  }
-  .hico {
-    position: relative;
-    display: inline-block;
-    padding: 1px 2px;
-    border-radius: 4px;
-  }
-  .hico.ingrid {
-    box-shadow: 0 0 0 1px #3b82f6;
-  }
-  .hico .aico {
-    margin: 0;
-  }
-  .hico .dot {
-    position: absolute;
-    right: -2px;
-    bottom: -1px;
-    width: 6px;
-    height: 6px;
-    margin: 0;
-  }
-  .hmore,
-  .helper-rest {
-    font-size: 11px;
-    color: var(--muted);
-  }
-  .helper-rest {
-    padding: 2px 8px 4px 34px;
-    background: none;
-    border: 0;
-    font-family: inherit;
-    text-align: left;
-    cursor: pointer;
-  }
-  .helper-rest:hover {
-    color: var(--fg);
-  }
   .cst {
     margin-left: 8px;
     font-size: 11px;
@@ -5475,32 +5582,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     align-items: center;
     white-space: nowrap;
   }
-  .tab.helper .cname {
-    flex: 0 1 auto; /* the name gives way (full name in the tooltip): dot and status are what tells a helper is working */
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .tab.helper .cst,
   .tab.helper .tt .dot {
     flex: none;
-  }
-  .tab.helper .hopen {
-    flex: none;
-  }
-  .tab.helper .tt .dot {
     margin-right: 4px;
   }
   .tab.helper .tt .aico {
     margin-right: 1px;
-  }
-  .hopen {
-    margin-left: 4px;
-    padding: 0 4px;
-    border: 1px solid var(--tx-amber);
-    border-radius: 8px;
-    font-size: 10px;
-    color: var(--tx-amber);
   }
   .helper-head > span {
     flex: 1;
@@ -5764,6 +5851,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     color: var(--fg);
   }
   .hostg .hico {
+    padding: 1px 2px;
     color: var(--muted);
   }
   .hostg .hname {
@@ -5834,10 +5922,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     color: inherit;
   }
   /* active/hover tab in a colored block: tint of the block color, not a gray box */
-  .wsg:is(.red, .orange, .yellow, .green, .blue, .purple, .pink, .cyan, .brown) > .tab:hover:not(.on) {
+  .wsg:is(.red, .orange, .yellow, .green, .blue, .purple, .pink, .cyan, .brown) .tab:hover:not(.on) {
     background: color-mix(in srgb, var(--c) 12%, transparent);
   }
-  .wsg:is(.red, .orange, .yellow, .green, .blue, .purple, .pink, .cyan, .brown) > .tab.on {
+  .wsg:is(.red, .orange, .yellow, .green, .blue, .purple, .pink, .cyan, .brown) .tab.on {
     background: color-mix(in srgb, var(--c) 24%, transparent);
   }
   /* FR-59: pemilih folder */

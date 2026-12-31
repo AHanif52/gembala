@@ -1,71 +1,74 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { cleanGrid, gridInsert, gridLines, gridMove, gridRects, helperDots, helpersShown, splitRows, subtabRows } from "./subtabs.ts";
+import { cleanGrid, crossLink, gridInsert, gridLines, gridMove, gridRects, ownerDot, relCount, relRows, splitRows, subtabRows } from "./subtabs.ts";
 
 const kinds = (rows) => rows.map((r) => `${r.kind}:${r.tab.id}`);
 const none = () => false;
+const ids = (row) => row.children.map((t) => t.id);
 
-test("one helper is a thin row under its owner, no summary", () => {
-  const tabs = [{ id: "other" }, { id: "owner" }, { id: "h1", parent: "owner" }];
-  assert.deepEqual(kinds(subtabRows(tabs, () => true, none)), ["tab:other", "tab:owner", "tab:h1"]);
+test("helpers live in one rail under their owner, a single helper too, never as rows of their own", () => {
+  const tabs = [{ id: "other" }, { id: "owner", helpersOpen: true }, { id: "h1", parent: "owner" }];
+  const rows = subtabRows(tabs, none);
+  assert.deepEqual(kinds(rows), ["tab:other", "tab:owner", "rel:owner"]);
+  assert.deepEqual(ids(rows[2]), ["h1"]);
+  assert.deepEqual(rows.slice(0, 2).map((r) => [r.count, r.open]), [[0, false], [1, true]]);
 });
 
-test("two or more helpers: collapsed summary by default, quiet ones never show a row", () => {
-  const tabs = [{ id: "owner" }, { id: "a", parent: "owner" }, { id: "b", parent: "owner" }];
-  assert.deepEqual(kinds(subtabRows(tabs, () => true, none)), ["tab:owner", "summary:owner"]);
-});
-
-test("opens on its own for blocked, unseen done or the selected helper; quiet ones fold into one rest row", () => {
-  const tabs = [{ id: "owner" }, { id: "wait", parent: "owner" }, { id: "q1", parent: "owner" }, { id: "q2", parent: "owner" }];
-  const quiet = (t) => t.id.startsWith("q");
-  const rows = subtabRows(tabs, quiet, (t) => t.id === "wait");
-  assert.deepEqual(kinds(rows), ["tab:owner", "summary:owner", "tab:wait", "rest:owner"]);
-  assert.equal(rows.at(-1).count, 2);
-  assert.deepEqual(rows.at(-1).rest.map((t) => t.id), ["q1", "q2"]);
-  assert.deepEqual(kinds(subtabRows(tabs, quiet, none, undefined, (t) => t.id === "wait")), ["tab:owner", "summary:owner", "tab:wait", "rest:owner"]);
-  const sel = subtabRows(tabs, quiet, none, "q2");
-  assert.deepEqual(kinds(sel), ["tab:owner", "summary:owner", "tab:wait", "tab:q2", "rest:owner"]);
-  assert.deepEqual(sel.at(-1).rest.map((t) => t.id), ["q1"]);
-});
-
-test("restOpen: clicking the rest row gives quiet helpers their rows, rest row stays to fold them back", () => {
-  const tabs = [{ id: "owner", restOpen: true }, { id: "wait", parent: "owner" }, { id: "q1", parent: "owner" }, { id: "q2", parent: "owner" }];
-  const rows = subtabRows(tabs, (t) => t.id.startsWith("q"), (t) => t.id === "wait");
-  assert.deepEqual(kinds(rows), ["tab:owner", "summary:owner", "tab:wait", "tab:q1", "tab:q2", "rest:owner"]);
-  assert.equal(rows.at(-1).open, true);
-});
-
-test("restOpen: the fold-back row stays when the only quiet helper is the selected one", () => {
-  const tabs = [{ id: "owner", restOpen: true }, { id: "wait", parent: "owner" }, { id: "q1", parent: "owner" }];
-  const rows = subtabRows(tabs, (t) => t.id === "q1", (t) => t.id === "wait", "q1");
-  assert.deepEqual(kinds(rows), ["tab:owner", "summary:owner", "tab:wait", "tab:q1", "rest:owner"]);
-});
-
-test("manual open/close beats automatic", () => {
+test("the rail opens on its own when a helper needs a look; a manual open or close wins", () => {
   const mk = (helpersOpen) => [{ id: "owner", helpersOpen }, { id: "w", parent: "owner" }, { id: "x", parent: "owner" }];
-  assert.deepEqual(kinds(subtabRows(mk(false), none, (t) => t.id === "w")), ["tab:owner", "summary:owner"]);
-  assert.deepEqual(kinds(subtabRows(mk(true), () => true, none)), ["tab:owner", "summary:owner", "rest:owner"]);
-  const auto = mk(undefined);
-  assert.equal(helpersShown(auto[0], auto.slice(1), (t) => t.id === "w", none), true);
-  assert.equal(helpersShown(auto[0], auto.slice(1), none, none), false);
-  assert.equal(helpersShown({ id: "o", helpersOpen: false }, [{ id: "w" }], () => true, none), false);
+  const w = (t) => t.id === "w";
+  assert.deepEqual(kinds(subtabRows(mk(undefined), none)), ["tab:owner"]);
+  assert.deepEqual(kinds(subtabRows(mk(undefined), w)), ["tab:owner", "rel:owner"]);
+  assert.deepEqual(kinds(subtabRows(mk(false), w)), ["tab:owner"]);
+  assert.deepEqual(kinds(subtabRows(mk(true), none)), ["tab:owner", "rel:owner"]);
+  assert.equal(subtabRows(mk(false), w)[0].count, 2); // the chip still counts while folded
 });
 
-test("harness stages appear as separate rows under their owner", () => {
+test("subagents only: a chip and a rail without helpers, also under their own split pane", () => {
+  const one = subtabRows([{ id: "o", helpersOpen: true }], none, () => 2);
+  assert.deepEqual(one.map((r) => [r.kind, r.count, r.subagents]), [["tab", 1, undefined], ["rel", undefined, 2]]);
+  const split = subtabRows([{ id: "o", helpersOpen: true }], none, (t, pane) => (pane === 41 ? 3 : 0), sp([41, 45]));
+  assert.deepEqual(split.map((r) => `${r.kind}:${r.pane ?? ""}`), ["tab:", "pane:41", "rel:41", "pane:45"]);
+  assert.equal(split[0].count, 1);
+});
+
+test("relCount: helpers plus one line per pane with subagents", () => {
+  assert.equal(relCount(0, []), 0);
+  assert.equal(relCount(4, [2]), 5);
+  assert.equal(relCount(1, [0, 3, 1]), 3);
+});
+
+test("relRows: who needs the user first, then working, done, idle; opening order inside a group", () => {
+  const kids = ["i1", "d1", "w1", "a1", "b1", "w2", "i2"].map((id) => ({ id }));
+  const info = (t) => ({ dot: { i: "idle", d: "done", w: "working", a: "approve", b: "blocked" }[t.id[0]], word: t.id });
+  const rows = relRows(kids, 2, info);
+  assert.deepEqual(rows[0], { kind: "relHead", count: 7, needs: 2 });
+  assert.deepEqual(rows.slice(1, -1).map((r) => r.word), ["b1", "a1", "w1", "w2", "d1", "i1", "i2"]);
+  assert.deepEqual(rows.at(-1), { kind: "relOther", subagents: 2 });
+  assert.deepEqual(relRows(kids.slice(0, 1), 0, info).map((r) => r.kind), ["relHead", "rel"]);
+  assert.deepEqual(relRows([], 1, info).map((r) => r.kind), ["relOther"]);
+});
+
+test("ownerDot: one helper that needs the user is enough; the owner's own status counts too", () => {
+  assert.equal(ownerDot("done", ["idle", "blocked", "working"]), "blocked");
+  assert.equal(ownerDot("idle", ["done", "working"]), "working");
+  assert.equal(ownerDot("blocked", ["working"]), "blocked");
+  assert.equal(ownerDot("done", []), "done");
+});
+
+test("crossLink: nothing in the same workspace and host, otherwise names what differs", () => {
+  const at = (ws, host) => ({ ws, host });
+  assert.equal(crossLink(at("a", "mac"), at("a", "mac")), null);
+  assert.deepEqual(crossLink(at("a", "mac"), at("b", "mac")), { from: "a", to: "b", host: false });
+  assert.deepEqual(crossLink(at("a", "mac"), at("a", "devbox")), { from: "mac", to: "devbox", host: true });
+});
+
+test("harness stages sit in their owner's rail, one without an owner is a normal tab", () => {
   const tabs = [{ id: "owner", helpersOpen: true }, { id: "stage-work", parent: "owner" }, { id: "stage-review", parent: "owner" }, { id: "unowned-stage" }];
-  assert.deepEqual(subtabRows(tabs, none, none).filter((r) => r.kind === "tab").map((r) => [r.tab.id, !!r.child]), [
-    ["owner", false], ["stage-work", true], ["stage-review", true], ["unowned-stage", false],
-  ]);
-});
-
-test("summary icons: blocked, working, done, idle; max 4 and +N", () => {
-  const kids = ["i1", "d1", "w1", "b1", "w2", "i2"].map((id) => ({ id }));
-  const dot = (t) => ({ i: "idle", d: "done", w: "working", b: "blocked" })[t.id[0]];
-  const { shown, more } = helperDots(kids, dot);
-  assert.deepEqual(shown.map((s) => s.tab.id), ["b1", "w1", "w2", "d1"]);
-  assert.equal(more, 2);
-  assert.equal(helperDots(kids.slice(0, 2), dot).more, 0);
+  const rows = subtabRows(tabs, none);
+  assert.deepEqual(kinds(rows), ["tab:owner", "rel:owner", "tab:unowned-stage"]);
+  assert.deepEqual(ids(rows[1]), ["stage-work", "stage-review"]);
 });
 
 const owner = { id: "o" };
@@ -133,41 +136,22 @@ test("split tab: agents get rows, idle shells fold, only-shells stays one row", 
 
 const sp = (rows, folded = []) => () => ({ rows, folded });
 
-test("split tab: a helper hangs under the pane that opened it, unclaimed ones follow, +N shell comes last", () => {
-  const tabs = [{ id: "o" }, { id: "h", parent: "o", opener: 41 }, { id: "x", parent: "o" }];
-  const key = (r) => `${r.kind}:${r.tab.id}:${r.pane ?? ""}`;
-  assert.deepEqual(subtabRows(tabs, none, none, undefined, none, sp([41, 45], [46])).map(key), ["tab:o:", "pane:o:41", "tab:h:41", "pane:o:45", "tab:x:", "fold:o:"]);
+test("split tab: a rail hangs under the pane that opened its helpers, unclaimed ones follow, +N shell comes last", () => {
+  const tabs = [{ id: "o", helpersOpen: true }, { id: "h", parent: "o", opener: 41 }, { id: "x", parent: "o" }];
+  const key = (r) => `${r.kind}:${r.pane ?? ""}:${r.children?.map((t) => t.id) ?? ""}`;
+  const rows = subtabRows(tabs, none, undefined, sp([41, 45], [46]));
+  assert.deepEqual(rows.map(key), ["tab::", "pane:41:", "rel:41:h", "pane:45:", "rel::x", "fold::"]);
+  assert.equal(rows[0].count, 2);
 });
 
 test("a helper whose opener is gone from the tab, or that has none, is not lost", () => {
-  const tabs = [{ id: "o" }, { id: "gone", parent: "o", opener: 99 }, { id: "none", parent: "o" }];
-  const rows = subtabRows(tabs, none, none, undefined, none, sp([41, 45]));
-  assert.deepEqual(rows.map((r) => `${r.kind}:${r.tab.id}`), ["tab:o", "pane:o", "pane:o", "summary:o"]);
-  assert.deepEqual(rows.at(-1).children.map((t) => t.id), ["gone", "none"]);
-});
-
-test("two helpers of one pane get their own summary under that pane", () => {
-  const tabs = [{ id: "o" }, { id: "a", parent: "o", opener: 41 }, { id: "b", parent: "o", opener: 41 }];
-  const rows = subtabRows(tabs, none, none, undefined, none, sp([41]));
-  assert.deepEqual(rows.map((r) => `${r.kind}:${r.pane ?? ""}`), ["tab:", "pane:41", "summary:41"]);
-  assert.equal(rows.at(-1).count, 2);
+  const tabs = [{ id: "o", helpersOpen: true }, { id: "gone", parent: "o", opener: 99 }, { id: "none", parent: "o" }];
+  const rows = subtabRows(tabs, none, undefined, sp([41, 45]));
+  assert.deepEqual(kinds(rows), ["tab:o", "pane:o", "pane:o", "rel:o"]);
+  assert.deepEqual(ids(rows.at(-1)), ["gone", "none"]);
 });
 
 test("an opened shell fold lists the folded panes as rows and still offers the fold button", () => {
   const tabs = [{ id: "o", shellsOpen: true }];
-  assert.deepEqual(subtabRows(tabs, none, none, undefined, none, sp([41], [46])).map((r) => `${r.kind}:${r.pane ?? ""}`), ["tab:", "pane:41", "pane:46", "fold:"]);
-});
-
-test("rows under a summary are marked grouped (no arrow, no tag); a single helper and the summary are not", () => {
-  const one = subtabRows([{ id: "o" }, { id: "a", parent: "o", opener: 41 }], none, none, undefined, none, sp([41]));
-  assert.equal(one.at(-1).grouped, undefined);
-  const tabs = [{ id: "o", helpersOpen: true }, { id: "a", parent: "o", opener: 41 }, { id: "b", parent: "o", opener: 41 }];
-  const rows = subtabRows(tabs, none, none, undefined, none, sp([41]));
-  assert.deepEqual(rows.map((r) => `${r.kind}:${!!r.grouped}`), ["tab:false", "pane:false", "summary:false", "tab:true", "tab:true"]);
-});
-
-test("only a pane that has helpers hanging under it is a spine", () => {
-  const tabs = [{ id: "o" }, { id: "h", parent: "o", opener: 41 }];
-  const rows = subtabRows(tabs, none, none, undefined, none, sp([41, 45]));
-  assert.deepEqual(rows.filter((r) => r.kind === "pane").map((r) => [r.pane, r.spine]), [[41, true], [45, false]]);
+  assert.deepEqual(subtabRows(tabs, none, undefined, sp([41], [46])).map((r) => `${r.kind}:${r.pane ?? ""}`), ["tab:", "pane:41", "pane:46", "fold:"]);
 });

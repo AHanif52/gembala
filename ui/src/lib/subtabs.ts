@@ -1,57 +1,59 @@
-export type NestedTab = { id: string; parent?: string; opener?: number; helpersOpen?: boolean; restOpen?: boolean; shellsOpen?: boolean; grid?: string[]; gridRows?: boolean; gridRatio?: { x: number; y: number } };
-/// `pane` = on a `pane` row the split pane it shows; on a helper row (tab/summary/rest) the pane that opened those helpers, so the row hangs under it.
-/// `children` = the helpers a `summary` row counts (one group: those of one opener, or the ones nobody claims).
-/// `spine` = a `pane` row that has helpers hanging under it: the sidebar draws one line down the pane and all its helper rows.
-/// `grouped` = the row sits under a "N helpers" summary, so it carries neither the arrow nor the "helper" tag the summary already gives.
-export type SidebarRow<T> = { kind: "tab" | "summary" | "rest" | "pane" | "fold"; tab: T; count?: number; child?: boolean; rest?: T[]; open?: boolean; pane?: number; children?: T[]; grouped?: boolean; spine?: boolean };
-export type HelperDot = "blocked" | "working" | "done" | "idle";
+export type NestedTab = { id: string; parent?: string; opener?: number; helpersOpen?: boolean; shellsOpen?: boolean; grid?: string[]; gridRows?: boolean; gridRatio?: { x: number; y: number } };
+/// `tab` = an owner row: `count` = what its rails hold (the `N ▾` chip, 0 = no chip), `open` = the rails are open right now.
+/// `pane` = a split pane; on a `rel` row the pane that opened those helpers, so the rail hangs under it.
+/// `rel` = one rail: `children` = its helpers (those of one opener, or the ones nobody claims), `subagents` = running subagents.
+/// `fold` = the "+N shell" row, `count` = N.
+export type SidebarRow<T> = { kind: "tab" | "rel" | "pane" | "fold"; tab: T; count?: number; open?: boolean; pane?: number; children?: T[]; subagents?: number };
+/// `approve` = a card waits for the user's OK there: it needs the user just like `blocked`, in its own color (FR-87)
+export type HelperDot = "blocked" | "approve" | "working" | "done" | "idle";
+const RANK: Record<HelperDot, number> = { blocked: 0, approve: 1, working: 2, done: 3, idle: 4 };
+export const needsUser = (d: HelperDot) => d === "blocked" || d === "approve";
 
-// FR-101 varian B (TECH 37): roots keep their tab order; a helper always sits below its owner. One helper = a thin row;
-// two or more = one `summary` row that opens into thin rows, idle and seen-done helpers folding into one text `rest` row.
-// `helpersOpen` has three states: true/false = the user's choice, undefined = automatic (open while something needs a look).
+/// What a rail holds, for the `N ▾` chip: every helper, plus one "subagents working" line per pane that reports some.
+export const relCount = (helpers: number, subagents: number[]) => helpers + subagents.filter((n) => n > 0).length;
+
+/// FR-116 item 4: the owner's dot shows the most urgent of its own status and its helpers', also while the rail is folded.
+export const ownerDot = (own: HelperDot, children: HelperDot[]): HelperDot => children.reduce((a, d) => (RANK[d] < RANK[a] ? d : a), own);
+
+export type RelRow<T, I> = { kind: "relHead"; count: number; needs: number } | ({ kind: "rel"; tab: T } & I) | { kind: "relOther"; subagents: number };
+/// FR-116: the rows inside one rail. Helpers that need the user first, then working, done not yet seen, the rest (stable:
+/// opening order inside a group); the "Others" row only with subagents running.
+export function relRows<T, I extends { dot: HelperDot }>(children: T[], subagents: number, info: (t: T) => I): RelRow<T, I>[] {
+  const rels = children.map((tab) => ({ kind: "rel" as const, tab, ...info(tab) })).sort((a, b) => RANK[a.dot] - RANK[b.dot]);
+  return [
+    ...(rels.length ? [{ kind: "relHead" as const, count: rels.length, needs: rels.filter((r) => needsUser(r.dot)).length }] : []),
+    ...rels,
+    ...(subagents > 0 ? [{ kind: "relOther" as const, subagents }] : []),
+  ];
+}
+
+/// FR-116 item 5: the link chip, only for something running in another workspace or on another host. A host difference is
+/// named by its hosts, otherwise by the workspaces.
+export type Place = { ws: string; host: string };
+export const crossLink = (from: Place, to: Place): { from: string; to: string; host: boolean } | null =>
+  from.host !== to.host ? { from: from.host, to: to.host, host: true } : from.ws !== to.ws ? { from: from.ws, to: to.ws, host: false } : null;
+
+// FR-116 (TECH 65): roots keep their tab order; helpers live only in the rail below their owner, one helper too.
+// `helpersOpen` has three states: true/false = the user's choice, undefined = automatic (`auto`: something needs a look).
 //
 // A tab split by hand (`split`: its agent/busy panes and the idle ones folded into "+N shell") lists a `pane` row per pane
 // and a helper hangs right under the pane that opened it (`opener`, the asking pane's id, saved with the tab); helpers nobody
 // claims (opened by a pane that is gone, or by the harness) follow the pane rows, and the "+N shell" `fold` row comes last.
-export function subtabRows<T extends NestedTab>(tabs: T[], quiet: (tab: T) => boolean, blocked: (tab: T) => boolean, selected?: string, unseen: (tab: T) => boolean = () => false, split?: (tab: T) => { rows: number[]; folded: number[] } | null): SidebarRow<T>[] {
+export function subtabRows<T extends NestedTab>(tabs: T[], auto: (tab: T) => boolean, subagents: (tab: T, pane?: number) => number = () => 0, split?: (tab: T) => { rows: number[]; folded: number[] } | null): SidebarRow<T>[] {
   const rows: SidebarRow<T>[] = [];
-  const emit = (tab: T, children: T[], pane?: number) => {
-    if (!children.length) return;
-    if (children.length === 1) return void rows.push({ kind: "tab", tab: children[0], child: true, pane });
-    rows.push({ kind: "summary", tab, count: children.length, children, pane });
-    const auto = children.some((t) => blocked(t) || unseen(t) || t.id === selected);
-    if (!(tab.helpersOpen ?? auto)) return;
-    const folded = (t: T) => quiet(t) && t.id !== selected;
-    const show = (t: T) => !folded(t) || !!tab.restOpen; // `restOpen`: the user clicked the rest row, quiet helpers get their rows too
-    rows.push(...children.filter(show).map((t) => ({ kind: "tab" as const, tab: t, child: true, pane, grouped: true })));
-    const rest = children.filter(tab.restOpen ? quiet : folded); // open: the fold-back button stays even when only the selected one is quiet
-    if (rest.length) rows.push({ kind: "rest", tab, count: rest.length, rest, open: !!tab.restOpen, pane, grouped: true });
-  };
   for (const tab of tabs.filter((t) => !t.parent)) {
-    rows.push({ kind: "tab", tab });
     const children = tabs.filter((t) => t.parent === tab.id);
     const sp = split?.(tab) ?? null;
     const listed = sp ? [...sp.rows, ...(tab.shellsOpen ? sp.folded : [])] : [];
-    for (const pane of listed) {
-      const mine = children.filter((t) => t.opener === pane);
-      rows.push({ kind: "pane", tab, pane, spine: mine.length > 0 });
-      emit(tab, mine, pane);
-    }
-    emit(tab, children.filter((t) => t.opener === undefined || !listed.includes(t.opener)));
+    const rail = (children: T[], pane?: number): SidebarRow<T> => ({ kind: "rel", tab, pane, children, subagents: sp && pane === undefined ? 0 : subagents(tab, pane) });
+    const body: SidebarRow<T>[] = listed.flatMap((pane) => [{ kind: "pane", tab, pane }, rail(children.filter((t) => t.opener === pane), pane)]);
+    body.push(rail(children.filter((t) => t.opener === undefined || !listed.includes(t.opener))));
+    const count = relCount(children.length, body.map((r) => r.subagents ?? 0));
+    const open = tab.helpersOpen ?? children.some(auto);
+    rows.push({ kind: "tab", tab, count, open }, ...body.filter((r) => r.kind !== "rel" || (open && (r.children!.length || r.subagents))));
     if (sp?.folded.length) rows.push({ kind: "fold", tab, count: sp.folded.length });
   }
   return rows;
-}
-
-/// Is the summary row open right now? Same rule as `subtabRows`, for the chevron.
-export const helpersShown = <T extends NestedTab>(owner: T, children: T[], blocked: (t: T) => boolean, unseen: (t: T) => boolean, selected?: string) =>
-  owner.helpersOpen ?? children.some((t) => blocked(t) || unseen(t) || t.id === selected);
-
-/// Icons on the summary row: blocked first, then working, done not yet seen, the rest; max 4, `more` = the overflow count.
-export function helperDots<T extends { id: string }>(children: T[], dot: (t: T) => HelperDot): { shown: { tab: T; dot: HelperDot }[]; more: number } {
-  const rank: Record<HelperDot, number> = { blocked: 0, working: 1, done: 2, idle: 3 };
-  const sorted = children.map((tab) => ({ tab, dot: dot(tab) })).sort((a, b) => rank[a.dot] - rank[b.dot]);
-  return { shown: sorted.slice(0, 4), more: Math.max(0, sorted.length - 4) };
 }
 
 export const GRID_MAX = 4;
