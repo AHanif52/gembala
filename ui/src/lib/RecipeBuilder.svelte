@@ -721,7 +721,7 @@
                   <div class="acts"><button class="mini pri" disabled={c.busy || !c.need.trim() || !c.profile} onclick={formulate}>✦ {c.busy ? t("rb.cu.going") : t("rb.cu.go")}</button>
                     {#if !c.f}<button class="mini" onclick={() => (c.f = blank())}>{t("rb.cu.manual")}</button>{/if}</div>
                 {:else if c.f}
-                  <div class="acts"><button class="mini" disabled={c.busy || !c.need.trim()} onclick={reformulate}>↻ {t("rb.cu.again")}</button></div>
+                  <div class="acts start"><button class="mini" disabled={c.busy || !c.need.trim()} onclick={reformulate}>↻ {t("rb.cu.again")}</button></div>
                 {/if}
               {:else}<small>{t("rb.cu.noAgent")}</small>{/if}
             </div>
@@ -1492,6 +1492,9 @@
   }
   .mt {
     margin-top: 8px;
+  }
+  .acts.start {
+    justify-content: flex-start;
   }
   .cpick {
     display: flex;

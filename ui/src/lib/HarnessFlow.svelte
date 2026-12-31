@@ -219,7 +219,7 @@
             <ul class="crit">
               {#each snap.criteria as c (c.text)}
                 <li class="k-{c.status}">
-                  <span class="dot" aria-hidden="true">{c.status === "proven" ? "✓" : c.status === "failed" ? "✕" : "◌"}</span>
+                  <span class="dot" class:ring={c.status !== "proven" && c.status !== "failed"} aria-hidden="true">{c.status === "proven" ? "✓" : c.status === "failed" ? "✕" : ""}</span>
                   <span class="grow">{c.text}<small>{c.proof.length ? c.proof.join(", ") : ""} {tOr(`hn.crit.${c.status}`, t("hn.crit.untested"))}</small></span>
                 </li>
               {/each}
@@ -297,6 +297,7 @@
   .crit li{display:flex;gap:10px}
   .crit small{display:block;color:var(--muted)}
   .dot{width:16px;flex:none;color:var(--muted)}
+  .dot.ring::before{content:"";display:inline-block;width:11px;height:11px;border:1.5px dashed var(--muted);border-radius:50%;vertical-align:-1px}
   .k-proven .dot{color:var(--tx-green)}
   .k-failed .dot,.k-failed small{color:var(--tx-red)}
   .trail li{display:flex;align-items:baseline;gap:10px}

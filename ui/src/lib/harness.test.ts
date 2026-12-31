@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { acceptable, stepSecs, canStart, clock, findingFile, live, noCheckerFor, planSteps, restartDefault, restartStages, stagePanes, stepView, testCommand, stuckStep, tryAgents, withCriteria, criteriaCount } from "./harness.ts";
+import { acceptable, planIntro, stepSecs, canStart, clock, findingFile, live, noCheckerFor, planSteps, restartDefault, restartStages, stagePanes, stepView, testCommand, stuckStep, tryAgents, withCriteria, criteriaCount } from "./harness.ts";
 
 const step = (id, pane = null) => ({ id, name: id, kind: "work", human: false, shell: false, gate: false, agents: [], output: "", pane, pane_name: pane ? `p${pane}` : null, pane_agent: pane ? "claude" : null, message: null });
 const snap = (over) => ({ run: "r", recipe: "t", name: "T", workspace: "w", cwd: "/x", started_at: 0, state: "running", gate: null, current: 0, halt: null, halt_step: null, round: 0, max_rounds: 2, steps: [step("a", 1), step("b"), step("c")], trace: [], ...over });
@@ -98,4 +98,10 @@ test("stage time spans its own trace entries only", () => {
   const trace = [{ at: 10, code: "start", step: 0 }, { at: 70, code: "gate", step: 0 }, { at: 75, code: "start", step: 1 }];
   assert.equal(stepSecs(snap({ trace }), 0), 60);
   assert.equal(stepSecs(snap({ trace }), 1), null);
+});
+
+test("pen 82: plan intro is the text before the first numbered step, without headings", () => {
+  assert.equal(planIntro("# Plan\nDock keeps bouncing.\n\n1. Stop it\nbody\n2. Test it"), "Dock keeps bouncing.");
+  assert.equal(planIntro("1. Only steps\n2. Here"), "");
+  assert.equal(planIntro("no steps at all"), "");
 });

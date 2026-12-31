@@ -108,6 +108,13 @@ export function planSteps(text: string): PlanStep[] | null {
   return split(/^ {0,3}\d{1,3}[.)]\s+(\S.*)$/) ?? split(/^#{2,3}\s+(\S.*)$/);
 }
 
+/// pen 82: the plan's opening line(s) before its first numbered step (the "why"), headings dropped; "" = none
+export function planIntro(text: string): string {
+  const lines = text.split("\n");
+  const first = lines.findIndex((l) => /^ {0,3}\d{1,3}[.)]\s+\S/.test(l));
+  return first < 0 ? "" : lines.slice(0, first).filter((l) => !/^#/.test(l)).join("\n").trim();
+}
+
 /// FR-120 (3): "Lanjut walau belum lulus" only for a check that ran out of fix rounds or had nobody to fix it, and not the
 /// last stage. The daemon checks the same from its own record; this only decides whether the button shows.
 export function acceptable(s: Snap): boolean {
