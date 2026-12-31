@@ -373,7 +373,7 @@
     void profs;
     untrack(() => profAgent && follow());
   });
-  const subTitle = $derived(sub === "more" ? t(sec === "keamanan" ? "set.sec.inOut" : "set.more") : sub ? (profAgent ? nameOf(profAgent) : t(`set.nav.${sub}` as "set.nav.akun")) : "");
+  const subTitle = $derived(sub === "more" ? t(sec === "keamanan" ? "set.sec.inOut" : sec === "umum" ? "set.nav.kabar" : "set.more") : sub ? (profAgent ? nameOf(profAgent) : t(`set.nav.${sub}` as "set.nav.akun")) : "");
   const subDesc = $derived(profAgent ? t("set.desc.prof") : tOr(`set.desc.${sec}.${sub}`, t("set.desc.more")));
   let failed = $state("");
   let keys = $state<[string, string, string][]>([]);
@@ -746,7 +746,7 @@
   <button class="row to" onclick={open}><span class="grow">{name}<small>{note}</small></span>{#if n}<span class="m">{n}</span>{/if}<Icon name="right" size={14} /></button>
 {/snippet}
 <!-- FR-119 item 5: settings that rarely change move one page down; none are removed -->
-{#snippet more(note: "set.moreIs.umum" | "set.moreIs.tampilan" | "set.moreIs.harness" | "set.moreIs.keamanan")}
+{#snippet more(note: "set.moreIs.tampilan" | "set.moreIs.harness" | "set.moreIs.keamanan")}
   <section class="more">{@render link(t(sec === "keamanan" ? "set.sec.inOut" : "set.more"), t(note), () => go(sec, "more"))}</section>
 {/snippet}
 
@@ -814,7 +814,7 @@
             </select>
           </div>
         </section>
-        <h4>{t("set.general.notify")}</h4>
+        <h4>{t("set.general.notify")}<button class="lnk" onclick={() => go("umum", "more")}>{t("set.kabar.all")}<Icon name="right" size={12} /></button></h4>
         <section>
           <div class="row">
             <span>{t("set.general.blocked")}<small>{t("set.general.blockedSub")}</small></span>
@@ -849,9 +849,60 @@
             <button class="mini danger" aria-label={t("set.general.quitAll")} onclick={onquitall}>{t("set.general.quitAllBtn")}</button>
           </div>
         </section>
-        {@render more("set.moreIs.umum")}
       {:else if sec === "umum"}
+        <!-- FR-119 pen 177: Umum › Kabar, every notification switch in one place; the per-kind "needs you" switches stay below -->
         <h4>{t("set.general.notify")}</h4>
+        <section>
+          <div class="row">
+            <span>{t("set.general.blocked")}<small>{t("set.kabar.blockedSub")}</small></span>
+            <input type="checkbox" role="switch" aria-label={t("set.general.blocked")} checked={cfg.values.notify.on_blocked !== false} onchange={(e) => setNotify("on_blocked", e.currentTarget.checked)} />
+          </div>
+          <div class="row">
+            <span>{t("set.general.nApprove")}<small>{t("set.general.nApproveSub")}</small></span>
+            <input type="checkbox" role="switch" aria-label={t("set.general.nApprove")} checked={cfg.values.notify.on_approve !== false} onchange={(e) => setNotify("on_approve", e.currentTarget.checked)} />
+          </div>
+          <div class="row">
+            <span>{t("set.general.nFailed")}<small>{t("set.general.nFailedSub")}</small></span>
+            <input type="checkbox" role="switch" aria-label={t("set.general.nFailed")} checked={cfg.values.notify.on_failed !== false} onchange={(e) => setNotify("on_failed", e.currentTarget.checked)} />
+          </div>
+          <div class="row">
+            <span>{t("set.general.nLimit")}</span>
+            <input type="checkbox" role="switch" aria-label={t("set.general.nLimit")} checked={cfg.values.notify.on_limit !== false} onchange={(e) => setNotify("on_limit", e.currentTarget.checked)} />
+          </div>
+          <div class="row">
+            <span>{t("set.general.done")}<small>{t("set.kabar.doneSub")}</small></span>
+            <input type="checkbox" role="switch" aria-label={t("set.general.doneAria")} checked={cfg.values.notify.on_done !== false} onchange={(e) => setNotify("on_done", e.currentTarget.checked)} />
+          </div>
+          <div class="row">
+            <span>{t("set.kabar.long")}<small>{t("set.kabar.longSub")}</small></span>
+            <select aria-label={t("set.kabar.long")} value={cfg.values.notify.long_command_secs} onchange={(e) => setNotify("long_command_secs", +e.currentTarget.value)}>
+              {#each [10, 30, 60, 120, 300] as n}<option value={n}>{t("set.general.secs", { n })}</option>{/each}
+            </select>
+          </div>
+        </section>
+        <h4>{t("set.kabar.sounds")}</h4>
+        <section>
+          <div class="row">
+            <span>{t("set.general.sound")}<small>{t("set.kabar.soundSub")}</small></span>
+            <input type="checkbox" role="switch" aria-label={t("set.general.soundAria")} checked={cfg.values.notify.sound !== false} onchange={(e) => setNotify("sound", e.currentTarget.checked)} />
+          </div>
+          <div class="row">
+            <span>{t("set.general.soundDone")}</span>
+            <input type="checkbox" role="switch" aria-label={t("set.general.soundDoneAria")} checked={cfg.values.notify.sound_done === true} onchange={(e) => setNotify("sound_done", e.currentTarget.checked)} />
+          </div>
+        </section>
+        <h4>{t("set.kabar.helpers")}</h4>
+        <section>
+          <!-- FR-86: helpers an agent opened (FR-75) close after sitting quiet this long past their first reply -->
+          <div class="row">
+            <span>{t("set.general.helperIdle")}<small>{t("set.general.helperIdleSub")}</small></span>
+            <select aria-label={t("set.general.helperIdle")} value={ui.helper_idle_close} onchange={(e) => set("helper_idle_close", +e.currentTarget.value)}>
+              {#each [5, 15, 30, 60] as n}<option value={n}>{t("set.general.mins", { n })}</option>{/each}
+              <option value={0}>{t("set.general.never")}</option>
+            </select>
+          </div>
+        </section>
+        <h4>{t("set.kabar.kinds")}</h4>
         <section>
           <div class="row" class:off={cfg.values.notify.on_blocked === false}>
             <span>{t("set.general.nPermission")}</span>
@@ -866,35 +917,8 @@
             <input type="checkbox" role="switch" aria-label={t("set.general.nPassword")} checked={cfg.values.notify.on_password !== false} onchange={(e) => setNotify("on_password", e.currentTarget.checked)} />
           </div>
           <div class="row">
-            <span>{t("set.general.nApprove")}<small>{t("set.general.nApproveSub")}</small></span>
-            <input type="checkbox" role="switch" aria-label={t("set.general.nApprove")} checked={cfg.values.notify.on_approve !== false} onchange={(e) => setNotify("on_approve", e.currentTarget.checked)} />
-          </div>
-          <div class="row">
-            <span>{t("set.general.nFailed")}<small>{t("set.general.nFailedSub")}</small></span>
-            <input type="checkbox" role="switch" aria-label={t("set.general.nFailed")} checked={cfg.values.notify.on_failed !== false} onchange={(e) => setNotify("on_failed", e.currentTarget.checked)} />
-          </div>
-          <div class="row">
-            <span>{t("set.general.nLimit")}<small>{t("set.general.nLimitSub")}</small></span>
-            <input type="checkbox" role="switch" aria-label={t("set.general.nLimit")} checked={cfg.values.notify.on_limit !== false} onchange={(e) => setNotify("on_limit", e.currentTarget.checked)} />
-          </div>
-          <div class="row">
-            <span>{t("set.general.soundDone")}<small>{t("set.general.soundDoneSub")}</small></span>
-            <input type="checkbox" role="switch" aria-label={t("set.general.soundDoneAria")} checked={cfg.values.notify.sound_done === true} onchange={(e) => setNotify("sound_done", e.currentTarget.checked)} />
-          </div>
-        </section>
-        <h4>{t("set.look.panes")}</h4>
-        <section>
-          <div class="row">
             <span>{t("set.general.permissionBar")}<small>{t("set.general.permissionBarSub")}</small></span>
             <input type="checkbox" role="switch" aria-label={t("set.general.permissionBar")} checked={cfg.values.notify.permission_bar !== false} onchange={(e) => setNotify("permission_bar", e.currentTarget.checked)} />
-          </div>
-          <!-- FR-86: helpers an agent opened (FR-75) close after sitting quiet this long past their first reply -->
-          <div class="row">
-            <span>{t("set.general.helperIdle")}<small>{t("set.general.helperIdleSub")}</small></span>
-            <select aria-label={t("set.general.helperIdle")} value={ui.helper_idle_close} onchange={(e) => set("helper_idle_close", +e.currentTarget.value)}>
-              {#each [5, 15, 30, 60] as n}<option value={n}>{t("set.general.mins", { n })}</option>{/each}
-              <option value={0}>{t("set.general.never")}</option>
-            </select>
           </div>
           {#if ui.mode !== "simple"}<div class="row"><span>{t("set.general.daemon")}<small>{t("set.general.daemonSub")}</small></span><span class="m">{t("set.general.daemonState")}</span></div>{/if}
         </section>
@@ -2526,6 +2550,18 @@
     margin-left: auto;
     color: var(--fg);
     font-weight: 400;
+  }
+  h4 > .lnk {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: auto;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font: 400 12.5px system-ui, -apple-system, sans-serif;
+    cursor: pointer;
   }
   h4 > .mini + .mini {
     margin-left: 0;
