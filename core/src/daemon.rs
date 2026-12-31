@@ -2411,6 +2411,14 @@ fn record(st: &State, kind: &str, m: &bus::Msg, reason: Option<&str>) {
     if kind == "rejected" && !m.is_reply {
         group_end(st, &m.id, reason.unwrap_or("rejected"));
     }
+    // pen 92: a message held for a pane at its limit shows on that pane's card right away, not at the next pane.info
+    if kind == "queued" {
+        let pane = st.panes.lock().unwrap().get(&m.to).cloned();
+        let lim = pane.and_then(|p| p.limit.lock().unwrap().as_ref().filter(|l| !limit_left(l).is_zero()).map(|l| limit_json_q(st, m.to, l)));
+        if let Some(json) = lim {
+            limit_event(st, m.to, json);
+        }
+    }
 }
 
 /// FR-96: `id` (a request an agent sent) ended without an answer. Returns whether it was followed at all.
@@ -3100,10 +3108,13 @@ fn limit_json(l: &Limit) -> Value {
     json!({"reset_at": l.reset_at, "at_reset": l.at_reset, "left": limit_left(l).as_secs()})
 }
 
-/// `limit_json` plus how many messages wait in this pane's queue (the card says "2 pesan ditahan")
+/// `limit_json` plus how many messages wait in this pane's queue (the card says "2 pesan ditahan") and, for pen 92,
+/// the first five of them as the redacted 80-character previews the strip already shows (`Msg::summary`)
 fn limit_json_q(st: &State, id: u64, l: &Limit) -> Value {
     let mut v = limit_json(l);
-    v["queued"] = json!(st.engine.lock().unwrap().queue_len(id));
+    let eng = st.engine.lock().unwrap();
+    v["queued"] = json!(eng.queue_len(id));
+    v["held"] = json!(eng.queues.get(&id).map(|q| q.iter().take(5).map(|q| q.msg.summary()).collect::<Vec<_>>()).unwrap_or_default());
     v
 }
 
