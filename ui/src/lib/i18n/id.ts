@@ -1084,6 +1084,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "need.answer.none": "nunggu jawaban",
   "need.password": "minta password, ketik di terminalnya",
   "need.trust": "minta izin kerja di folder ini, jawab di Mac",
+  "need.cut": "keputus di tengah kerja, bangunin terus cek kerjaannya",
   "need.message": "mau nyuruh {to}, tanya lu dulu",
   "need.open": "mau minta bantuan {agent} baru",
   "need.messageFull": "kiriman nunggu persetujuan lu",

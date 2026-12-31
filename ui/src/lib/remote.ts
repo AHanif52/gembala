@@ -30,7 +30,7 @@ export const retryIn = (n: number) => Math.min(60, 5 * 2 ** Math.max(0, n));
 
 /// FR-125: a pane the host still knows about after its daemon went away (`host.panes`). `keputus` = its agent was
 /// in the middle of a turn.
-export type Sleeper = { key: string; state: "tidur" | "keputus"; name: string; agent: string; profile: string; cwd: string | null; session?: string };
+export type Sleeper = { key: string; state: "tidur" | "keputus"; name: string; agent: string; profile: string; cwd: string | null; session?: string; since: number };
 
 /// The host's reply is untrusted like any other: wrong shapes are dropped, the rest is used.
 export function cleanSleepers(v: unknown): Sleeper[] {
@@ -45,6 +45,7 @@ export function cleanSleepers(v: unknown): Sleeper[] {
       agent: str(r.agent) || "shell",
       profile: str(r.born?.profile) || "shell",
       cwd: str(r.cwd) || null,
+      since: typeof r.since === "number" ? r.since : 0, // unix seconds
       ...(str(r.session) ? { session: r.session } : {}),
     });
   }

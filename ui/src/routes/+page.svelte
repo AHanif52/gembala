@@ -2980,6 +2980,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const panes: PaneNeed[] = blockedSig
       ? blockedSig.split(",").map(Number).map((p) => ({ pane: p, kind: paneNeedKind(p), at: blockedAt[p] ?? now, ask: dialogs[p]?.ask, question: dialogs[p]?.question }))
       : [];
+    // FR-125: a host agent cut off mid-turn waits for the user to wake it and check its work
+    for (const [p, rec] of Object.entries(asleep)) if (rec.state === "keputus") panes.push({ pane: +p, kind: "cut", at: rec.since * 1000 || now });
     const messages: MsgNeed[] = (msgData?.pending ?? []).map((m: any) => ({ id: m.id, at: (m.at ?? 0) * 1000, from: m.from, to: m.to, pane: byName(m.to) ?? null }));
     const opens: OpenNeed[] = (msgData?.opens ?? []).map((o: any) => ({ id: o.id, at: (o.at ?? 0) * 1000, from: o.from, to: agentName(o.profile), pane: o.from_pane ?? null }));
     const held: HeldNeed[] = (msgData?.held ?? []).map((m: any) => ({ id: m.id, at: (m.at ?? 0) * 1000, from: m.from, to: m.to }));

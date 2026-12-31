@@ -1098,6 +1098,7 @@ export default {
   "need.answer.none": "waiting for an answer",
   "need.password": "asks for a password, type it in the terminal",
   "need.trust": "asks to work in this folder, answer on the Mac",
+  "need.cut": "was cut off mid-turn, wake it and check its work",
   "need.message": "wants to message {to}, asks you first",
   "need.open": "wants a new {agent} helper",
   "need.messageFull": "a message waits for your OK",

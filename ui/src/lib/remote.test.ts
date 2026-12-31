@@ -33,7 +33,7 @@ test("FR-114: reconnect waits grow to a minute", () => {
 test("FR-125: sleeping panes of a host keep their tab, get one, or close", () => {
   const raw = [
     { key: "00000000000000a1", state: "tidur", name: "claude-1", agent: "claude", cwd: "/srv/app", session: "s-1", born: { profile: "claude" } },
-    { key: "00000000000000b2", state: "keputus", name: "codex-1", agent: "codex", cwd: null, born: { profile: "codex" } },
+    { key: "00000000000000b2", state: "keputus", name: "codex-1", agent: "codex", cwd: null, since: 1798700000, born: { profile: "codex" } },
     { key: "00000000000000c3", state: "aneh", name: 7, born: {} },
     { key: "00000000000000a1", name: "kembar" },
     { key: "../x" },
@@ -45,6 +45,7 @@ test("FR-125: sleeping panes of a host keep their tab, get one, or close", () =>
     ["b2", "keputus", "codex-1", "codex", "codex", null, undefined],
     ["c3", "tidur", "", "shell", "shell", null, undefined],
   ]);
+  assert.deepEqual(s.map((x) => x.since), [0, 1798700000, 0]);
   assert.deepEqual(cleanSleepers("x"), []);
   const mine = [
     { pane: 3_000_001, hist: "00000000000000a1" }, // asleep on the host: stays

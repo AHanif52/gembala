@@ -146,3 +146,8 @@ test("TECH 43: a stuck Enter is its own row with its own button, ahead of nothin
   assert.equal(rows[0].what, "need.stuck");
   assert.deepEqual(rows[0].params, { to: "claude-2" });
 });
+
+test("FR-125: a host agent cut off mid-turn is a group-1 row that opens its tab", () => {
+  const rows = needRows({ panes: [{ pane: 1_999_999, kind: "cut", at: 5 }], messages: [], opens: [], gates: [], simple: false });
+  assert.deepEqual(rows.map((r) => [r.key, r.group, r.what, r.act, r.pane]), [["cut:1999999", 1, "need.cut", "open", 1_999_999]]);
+});
