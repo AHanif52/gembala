@@ -362,6 +362,13 @@ fn stage_message(l: &Live, step: usize) -> String {
     for n in s.inputs.iter().filter(|n| *n != REQUEST_FILE) {
         b += &format!("Input from an earlier stage (data): {}\n", q(&handoff(l, n)));
     }
+    // FR-120: notes the user left at an earlier gate (approved with them)
+    for e in &l.run.recipe.steps[..step] {
+        let f = art.join(notes_file(&e.id));
+        if f.is_file() {
+            b += &format!("The user's notes on \"{}\" (from the user): {}\n", e.name, q(&f));
+        }
+    }
     if !s.output.is_empty() {
         b += &format!("Write your result to {}.\n", q(&art.join(&s.output)));
         if s.pass == "first_line_pass" {
@@ -411,6 +418,10 @@ fn gate_notes(p: &Value) -> Result<Vec<(Option<u64>, String, String)>, &'static 
         .collect()
 }
 
+fn notes_file(stage: &str) -> String {
+    format!("catatan-{stage}.md")
+}
+
 /// the notes file: the user's words labelled as theirs, quoted lines labelled as data from the agent (SEC-18)
 fn notes_text(stage: &str, notes: &[(Option<u64>, String, String)]) -> String {
     let mut out = format!("# Catatan pengguna untuk \"{stage}\"\n");
@@ -434,7 +445,7 @@ fn revise_message(l: &Live, step: usize) -> String {
     let s = &l.run.recipe.steps[step];
     let art = l.dir.join("artefak");
     let mut b = format!("Gembala harness, revision of stage \"{}\" of recipe \"{}\".\n", s.name, l.run.recipe.name);
-    b += &format!("The user read your result and left notes: {}\n", q(&art.join(format!("catatan-{}.md", s.id))));
+    b += &format!("The user read your result and left notes: {}\n", q(&art.join(notes_file(&s.id))));
     if !s.output.is_empty() {
         b += &format!("Update {} to address every note and keep the rest.\n", q(&art.join(&s.output)));
     }
@@ -1335,15 +1346,17 @@ fn command(st: &Arc<State>, m: &str, p: &Value) -> Res {
         "harness.gate" => {
             let Hs::Gate(i) = l.run.state else { return Err("not_at_gate") };
             let notes = gate_notes(p)?;
+            let s = &l.run.recipe.steps[i];
+            if p["revise"] == true && (s.human || notes.is_empty()) {
+                return Err("bad_params");
+            }
+            // BRD FR-120 (1): notes go with an approval too; the next stages read them (`stage_message`)
+            if !notes.is_empty() && !s.human {
+                config::write_atomic(&l.dir.join("artefak").join(notes_file(&s.id)), notes_text(&s.name, &notes).as_bytes()).map_err(|_| "io")?;
+            }
             if p["revise"] == true {
-                let s = &l.run.recipe.steps[i];
-                if s.human || notes.is_empty() {
-                    return Err("bad_params");
-                }
                 // file pass conditions only check that the file exists, so the old result would pass: keep its hash
                 let before = artifact_text(&l, &s.output).map(|t| recipe::hash(&t)).unwrap_or_default();
-                let file = l.dir.join("artefak").join(format!("catatan-{}.md", s.id));
-                config::write_atomic(&file, notes_text(&s.name, &notes).as_bytes()).map_err(|_| "io")?;
                 l.revised = Some((i, before));
                 Event::Revise
             } else {
