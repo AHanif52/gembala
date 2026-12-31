@@ -4728,7 +4728,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         <textarea class="edit" bind:value={briefDlg.text} rows="8" maxlength="4000" spellcheck="false" autofocus placeholder={tt("tpl.briefPh")}></textarea>
         <small class="m">{tt("tpl.briefTest")} <code>Test: npm test</code></small>
       </div>
+      <!-- FR-119 pen 108: when the brief takes effect, and its length -->
+      <span class="bnote">ⓘ {tt("brief.when")}</span>
       <span class="acts">
+        <span class="m bwords">{tt("brief.words", { n: briefDlg.text.trim() ? briefDlg.text.trim().split(/\s+/).length : 0 })}</span>
         <button class="mini" onclick={() => (briefDlg = null)}>{tt("common.cancel")} <span class="keys">Esc</span></button>
         <button class="mini pri" onclick={saveBrief}>{tt("common.save")}</button>
       </span>
@@ -6591,6 +6594,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   .tpltask textarea {
     resize: vertical;
+  }
+  .briefdlg .bnote {
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .briefdlg .bwords {
+    margin-right: auto;
   }
   .briefdlg {
     width: min(560px, 92%);
