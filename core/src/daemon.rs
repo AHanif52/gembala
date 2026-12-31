@@ -143,6 +143,8 @@ struct Pane {
     under: Option<(u64, Arc<Pane>)>,
     /// FR-69: last terminal title (OSC 0/2) set by a program in the pane; RAM only (SEC-13)
     title: Mutex<String>,
+    /// FR-116 (TECH 73.2): model, effort, context % for the pane card; RAM only
+    meta: Mutex<Meta>,
     /// FR-70: potretan per giliran agent (antrean `snap::queue`)
     turns: Arc<Mutex<snap::Turns>>,
     /// FR-61: agent account id of this pane; empty = Utama. Typed agent: from its process's `CLAUDE_CONFIG_DIR`
@@ -711,6 +713,8 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
                             if status == "start" {
                                 *pane.last_preview.lock().unwrap() = None;
                                 pane.subagents.store(0, Ordering::Relaxed);
+                                // FR-116: a new session has no context use until its first answer
+                                set_meta(&st, me, &pane, |m| m.ctx = None);
                             } else if matches!(p["agent"].as_str(), Some("claude" | "codex"))
                                 && let Some(last) = p["last"].as_str()
                             {
@@ -984,6 +988,12 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
             let path = p["path"].as_str().ok_or("bad_params")?;
             if m == "md.read" { md::read(&cwd, workspace.as_deref(), path) }
             else { md::write(&cwd, workspace.as_deref(), path, p["hash"].as_str().ok_or("bad_params")?, p["text"].as_str().ok_or("bad_params")?) }
+        }
+        // FR-126: Folder panel, same roots and rules as `md.read` (TECH 71.1)
+        "dir.list" => {
+            let pane = st.pane(p)?;
+            let cwd = pane.cwd().ok_or("io")?;
+            md::list(&cwd, md_workspace(&pane).as_deref(), p["path"].as_str(), p["hidden"].as_bool() == Some(true))
         }
         "cc.create" => structured::create(st, p),
         "cc.run" => structured::run(st, p),
@@ -1909,6 +1919,8 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
                 "policy": pane.policy.lock().unwrap().name(), "readable": pane.readable.load(Ordering::Relaxed),
                 "session": *pane.session.lock().unwrap(), // FR-68: resume card even if the daemon stopped
                 "title": *pane.title.lock().unwrap(), // FR-69: label pane
+                // FR-116: pane card; null = unknown
+                "model": pane.meta.lock().unwrap().model.clone(), "effort": pane.meta.lock().unwrap().effort.clone(), "ctx": pane.meta.lock().unwrap().ctx,
                 "account": acct_label(st, &pane.account.lock().unwrap()), // FR-61: account chip
                 "account_id": *pane.account.lock().unwrap(), // FR-68: `claude-<account>` resume card even if the daemon stopped
                 // FR-61: session owned by another account: name for the label, id for Resume ("utama" = Utama)
@@ -2190,6 +2202,8 @@ fn make_pane(st: &State, p: &Value, kind: PaneKind, agent: String, key: String) 
         under: p["under"].as_u64().and_then(|u| Some((u, st.panes.lock().unwrap().get(&u)?.clone()))),
         key: key.clone(),
         title: Mutex::new(String::new()),
+        // FR-116: what the pane was opened with, until the agent's status line says otherwise
+        meta: Mutex::new(Meta::from_usage(p)),
         turns: Arc::default(),
         account: Mutex::new(String::new()),
         owner: Mutex::new(None),
@@ -3064,6 +3078,45 @@ fn ui_pane_event(st: &State, event: &str, params: Value) {
     ui_broadcast(st, &ev);
 }
 
+const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+
+/// FR-116 (TECH 73.2): what the pane card shows besides the status; `None` = unknown, never guessed
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Meta {
+    model: Option<String>,
+    effort: Option<String>,
+    ctx: Option<u8>,
+}
+
+impl Meta {
+    /// From `pane.create` params or a status line `usage`; checked again here, whatever the wrapper already did
+    fn from_usage(p: &Value) -> Meta {
+        Meta {
+            model: p["model"].as_str().map(|m| m.chars().filter(|c| !c.is_control()).take(40).collect::<String>()).filter(|m| !m.trim().is_empty()),
+            effort: p["effort"].as_str().filter(|e| EFFORTS.contains(e)).map(String::from),
+            ctx: p["ctx"].as_u64().filter(|c| *c <= 100).map(|c| c as u8),
+        }
+    }
+
+    /// What an event compares: ctx in steps of 5, so a status line drawn on every render doesn't flood the UI
+    fn shown(&self) -> (Option<&str>, Option<&str>, Option<u8>) {
+        (self.model.as_deref(), self.effort.as_deref(), self.ctx.map(|c| (c + 2) / 5 * 5))
+    }
+}
+
+/// FR-116: change a pane's meta; the UI hears `pane.meta` only when what it shows changed
+fn set_meta(st: &State, id: u64, pane: &Pane, change: impl FnOnce(&mut Meta)) {
+    let mut m = pane.meta.lock().unwrap();
+    let before = m.clone();
+    change(&mut m);
+    if m.shown() == before.shown() {
+        return;
+    }
+    let params = json!({"pane": id, "model": m.model, "effort": m.effort, "ctx": m.ctx});
+    drop(m);
+    ui_pane_event(st, "pane.meta", params);
+}
+
 /// FR-93: the reset time is the exhausted window of that login's Claude status line numbers; none = unknown
 fn set_limit(st: &State, id: u64, pane: &Pane) {
     let login = match pane.account.lock().unwrap().as_str() { "" => "utama".to_string(), a => a.to_string() };
@@ -3323,7 +3376,18 @@ fn pane_method_connected(st: &Arc<State>, me: u64, method: &str, p: &Value, conn
         "addons" => Ok(json!({"args": addon::args(&st.addons.lock().unwrap(), p["agent"].as_str().unwrap_or_default(), &my_ws)})),
         // FR-102: `gembala statusline` passes Claude's `rate_limits`; numbers only, nothing free-form
         "usage" if p["agent"].as_str() == Some("agy") => usage::from_agy(st, p),
-        "usage" => usage::from_claude(st, p),
+        "usage" => {
+            // FR-116: model/effort/context of this pane (identity from `hello`, never from the params); only what was sent
+            let new = Meta::from_usage(p);
+            if let Some(pane) = st.panes.lock().unwrap().get(&me).cloned() {
+                set_meta(st, me, &pane, |m| {
+                    if new.model.is_some() { m.model = new.model; }
+                    if new.effort.is_some() { m.effort = new.effort; }
+                    if new.ctx.is_some() { m.ctx = new.ctx; }
+                });
+            }
+            usage::from_claude(st, p)
+        }
         "token" => {
             // FR-66: pane token for sandboxed processes (spool path); created once, revoked when the pane closes
             let pane = st.panes.lock().unwrap().get(&me).cloned().ok_or("not_a_pane")?;

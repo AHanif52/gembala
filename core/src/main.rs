@@ -261,14 +261,34 @@ fn agy_status(state: &str, confirmation: bool) -> Option<&'static str> {
     }
 }
 
-/// The rate limits reach the daemon as numbers through the pane channel; the rest of the status line JSON stays here.
+/// FR-116 (TECH 73.2): model name (max 40 characters), a known effort level, and context use 0-100 from Claude's
+/// status line input. Absent or unknown = left out, never guessed.
+fn usage_fields(payload: &serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+    let mut out = serde_json::Map::new();
+    if let Some(m) = payload["model"]["display_name"].as_str().map(|m| m.chars().filter(|c| !c.is_control()).take(40).collect::<String>()).filter(|m| !m.trim().is_empty()) {
+        out.insert("model".into(), m.into());
+    }
+    if let Some(e) = payload["effort"]["level"].as_str().filter(|e| ["low", "medium", "high", "xhigh", "max"].contains(e)) {
+        out.insert("effort".into(), e.into());
+    }
+    let cw = &payload["context_window"];
+    if let (Some(used), Some(size)) = (cw["total_input_tokens"].as_f64(), cw["context_window_size"].as_f64().filter(|s| *s > 0.0)) {
+        out.insert("ctx".into(), ((used / size * 100.0).round().clamp(0.0, 100.0) as u64).into());
+    }
+    out
+}
+
+/// The rate limits and the pane's model/effort/context reach the daemon as plain values through the pane channel; the
+/// rest of the status line JSON stays here.
 fn send_usage(payload: &serde_json::Value) {
     let rate = &payload["rate_limits"];
-    if !rate.is_object() {
+    let mut params = usage_fields(payload);
+    if !rate.is_object() && params.is_empty() {
         return;
     }
     let Some(sock) = std::env::var_os("GEMBALA_SOCKET") else { return };
-    let dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
+    params.insert("dir".into(), std::env::var("CLAUDE_CONFIG_DIR").ok().into());
+    params.insert("rate_limits".into(), rate.clone());
     let token = std::env::var("GEMBALA_TOKEN").ok();
     let send = || -> std::io::Result<()> {
         use std::io::{BufRead, BufReader};
@@ -278,7 +298,7 @@ fn send_usage(payload: &serde_json::Value) {
         let mut l = String::new();
         writeln!(s, "{}", serde_json::json!({"id": 1, "method": "hello", "params": {"proto": daemon::PROTO, "client": "statusline", "token": token}}))?;
         r.read_line(&mut l)?;
-        writeln!(s, "{}", serde_json::json!({"id": 2, "method": "usage", "params": {"dir": dir, "rate_limits": rate}}))?;
+        writeln!(s, "{}", serde_json::json!({"id": 2, "method": "usage", "params": params}))?;
         r.read_line(&mut l)?;
         Ok(())
     };
@@ -643,6 +663,24 @@ mod tests {
         assert!(start.elapsed() < std::time::Duration::from_secs(4), "batas waktu tidak jalan");
         // a command that prints nothing is not an error
         assert_eq!(run_statusline("/bin/cat >/dev/null", "x"), Some(String::new()));
+    }
+
+    /// FR-116 (TECH 73.4)
+    #[test]
+    fn usage_fields_from_claude_status_line() {
+        let f = usage_fields(&serde_json::json!({
+            "model": {"id": "claude-opus-5-5", "display_name": "Opus 5.5 with a very long marketing suffix here"},
+            "effort": {"level": "xhigh"},
+            "context_window": {"total_input_tokens": 84_499, "context_window_size": 200_000},
+        }));
+        assert_eq!(f["model"], "Opus 5.5 with a very long marketing suff", "max 40");
+        assert_eq!((f["effort"].as_str(), f["ctx"].as_u64()), (Some("xhigh"), Some(42)));
+        let f = usage_fields(&serde_json::json!({"effort": {"level": "turbo"}, "context_window": {"total_input_tokens": 900, "context_window_size": 100}}));
+        assert!(f.get("effort").is_none(), "unknown effort dropped");
+        assert_eq!(f["ctx"], 100, "clamped");
+        for cw in [serde_json::json!({}), serde_json::json!({"total_input_tokens": 5, "context_window_size": 0})] {
+            assert!(usage_fields(&serde_json::json!({"context_window": cw})).is_empty(), "{cw}");
+        }
     }
 
     #[test]
