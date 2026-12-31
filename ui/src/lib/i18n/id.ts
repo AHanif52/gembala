@@ -1152,7 +1152,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "limit.move": "Lempar",
   "limit.moveTo": "Lempar pesan ke agent lain",
   "login.title": "{agent} belum login",
-  "login.body": "Loginnya belum ada atau udah kedaluwarsa. Ketik di pane ini, lalu jalanin lagi:",
+  "login.body": "Loginnya belum ada atau udah kedaluwarsa. Ketik ini di pane, terus jalanin lagi.",
   "login.copy": "Salin",
   "need.reply.later": "Belum bisa sekarang: {why}",
   "need.act.send": "Kirim sekarang",

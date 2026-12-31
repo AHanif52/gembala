@@ -4343,12 +4343,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
               </div>
             {:else if stack.front?.kind === "login" && meta[pane]?.loginStep}
               <!-- FR-32: logged out; the command is only shown as text, Gembala never runs a login -->
+              <!-- FR-119 pen 111: amber card, the command in a field with its copy button -->
               <div class="card login" role="alert">
-                <b>{tt("login.title", { agent: agentName(meta[pane].profile) })}</b>
-                <span>{tt("login.body")}</span>
-                <span class="acts"><small>{meta[pane].loginStep}</small>
-                  <button class="mini pri" onclick={() => copy(meta[pane].loginStep ?? "")}>{tt("login.copy")}</button>
-                </span>
+                <span class="chead">⇥ <b>{tt("login.title", { agent: agentName(meta[pane].profile) })}</b></span>
+                <small>{tt("login.body")}</small>
+                <span class="lcmd"><code>{meta[pane].loginStep}</code><button class="mini" onclick={() => copy(meta[pane].loginStep ?? "")} aria-label={tt("login.copy")}>⧉</button></span>
               </div>
             {:else if stack.front?.kind === "offer"}
               <!-- FR-99 P1: the sentence went to zsh; offer it to an agent instead -->
@@ -6466,7 +6465,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .card.limit .lopt small { color: var(--muted); }
   .card.limit .lgo { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
   .card.limit .lopt select { max-width: 100%; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; }
-  .card.login { border-color: color-mix(in srgb, var(--tx-amber) 25%, var(--card)); background: color-mix(in srgb, var(--tx-amber) 4%, var(--card)); }
+  .card.login { border-color: var(--dot-amber); background: color-mix(in srgb, var(--tx-amber) 5%, var(--card)); }
+  .card.login .chead { display: flex; align-items: center; gap: 8px; }
+  .card.login > small { color: var(--muted); }
+  .card.login .lcmd { display: flex; align-items: center; gap: 8px; margin-top: 6px; padding: 6px 6px 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+  .card.login .lcmd code { flex: 1; font: 12.5px "SF Mono", Menlo, monospace; }
   .card select.mini { max-width: 160px; }
   /* FR-119 pen 74/78: a card that waits for the user's OK is amber, with a headline */
   .card.need {

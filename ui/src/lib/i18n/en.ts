@@ -1165,7 +1165,7 @@ export default {
   "limit.move": "Move",
   "limit.moveTo": "Move the messages to another agent",
   "login.title": "{agent} isn't logged in",
-  "login.body": "There's no login yet, or it expired. Type this in the pane, then run it again:",
+  "login.body": "No login yet, or it expired. Type this in the pane, then run it again.",
   "login.copy": "Copy",
   "need.reply.later": "Can't right now: {why}",
   "need.act.send": "Send now",
