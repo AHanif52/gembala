@@ -431,24 +431,31 @@
   .aico.gemini { color: var(--tx-gemini); }
   .aico.commandcode { color: var(--tx-commandcode); }
   .aico.agy { color: var(--tx-agy); }
+  /* FR-119 pen 91: state as a colored dot and word, no outline */
   .pill {
-    padding: 1px 8px;
-    border: 1px solid var(--line);
-    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     color: var(--muted);
-    font-size: 11px;
-    font-weight: 600;
+    font-size: 12px;
     white-space: nowrap;
   }
-  .pill.run { border-color: var(--tx-blue); color: var(--tx-blue); }
-  .pill.wt, .pill.hold { border-color: var(--tx-amber); color: var(--tx-amber); }
-  .pill.ok { border-color: var(--tx-green); color: var(--tx-green); }
-  .pill.bad, .pill.lim { border-color: var(--tx-red); color: var(--tx-red); }
+  .pill::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .pill.run { color: var(--tx-blue); }
+  .pill.wt, .pill.hold { color: var(--tx-amber); }
+  .pill.ok { color: var(--tx-green); }
+  .pill.bad, .pill.lim { color: var(--tx-red); }
   .fold {
     display: flex;
     justify-content: space-between;
     padding: 8px 11px;
-    border: 1px dashed var(--line);
+    border: 0;
     border-radius: 10px;
     background: transparent;
     color: var(--muted);
