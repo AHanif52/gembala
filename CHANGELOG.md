@@ -2,6 +2,34 @@
 
 `scripts/rilis.sh` puts the section of the version being released on its GitHub release page.
 
+## 0.1.18
+
+### English
+
+- Machines: run agents on a Linux machine (a VPS, for example) and see their panes in the same sidebar as this Mac's. Add one with "Add a machine": pick it from `~/.ssh/config`, and the app installs Gembala there and pairs with it. It connects through your own `ssh`; no extra port is opened on the machine.
+- Panes on a machine keep running while the Mac is off or asleep. After a restart or a crash there, its panes are listed as asleep and nothing starts until you press Wake. When memory runs out, an agent is stopped before Gembala itself.
+- Put a pane on a machine to sleep to free its memory, and wake it later in the same session. Machines with 2 GB of RAM or less do this by themselves after 5 quiet minutes; you can change it in Settings > Machines.
+- A machine's menu lets you log in, rename, update, turn off or remove it. Its settings show RAM and disk, and whether it keeps running after a restart.
+- `gembala` typed in an ssh session on a machine can list and open its panes. It is off until you turn it on, and asks for a code the app shows once.
+- Each machine can have its own Telegram bot, which sends notices while you are away from the Mac.
+- Lighter: less CPU while nothing happens and fewer calls with many panes open. The default scrollback is now 1,000 lines per pane.
+- Messages between agents: replies now reach an agent that is busy, wait out a permission dialog, and follow a session that was closed and resumed in another pane. A helper that was closed is reported as closed.
+- A pane no longer stays "blocked" after you answer a dialog on screen.
+- The side panel refuses more files that may hold secrets, such as `token.json` or `credentials.yaml`.
+
+### Indonesia
+
+- Mesin: jalanin agent di mesin Linux (misalnya VPS) dan lihat pane-nya di sidebar yang sama dengan pane di Mac ini. Tambah lewat "Tambah mesin": pilih dari `~/.ssh/config`, lalu app masang Gembala di sana dan menyandingkannya. Sambungannya lewat `ssh` lu sendiri; nggak ada port tambahan yang dibuka di mesin itu.
+- Pane di mesin tetap jalan waktu Mac mati atau tidur. Sesudah mesin itu restart atau crash, pane-nya tampil tidur dan nggak ada yang nyala sampai lu pencet Bangunin. Kalau memorinya habis, agent yang dihentikan duluan, bukan Gembala.
+- Pane di mesin bisa ditidurin buat ngosongin memorinya, lalu dibangunin lagi di sesi yang sama. Mesin dengan RAM 2 GB atau kurang melakukannya sendiri setelah 5 menit sepi; bisa diubah di Setelan > Mesin.
+- Menu tiap mesin: login, ganti nama, update, matiin, atau hapus. Setelannya menampilkan RAM dan disk, dan apakah mesin itu tetap jalan sesudah restart.
+- `gembala` yang diketik di sesi ssh di mesin bisa menampilkan dan membuka pane-nya. Mati sampai lu nyalain, dan minta kode yang ditampilkan app sekali.
+- Tiap mesin bisa punya bot Telegram sendiri, yang ngirim kabar waktu lu lagi nggak di depan Mac.
+- Lebih ringan: CPU lebih kecil waktu diam dan panggilan lebih sedikit waktu banyak pane terbuka. Riwayat bawaan sekarang 1.000 baris per pane.
+- Pesan antar agent: balasan sekarang sampai ke agent yang lagi sibuk, menunggu dialog izin selesai, dan mengikuti sesi yang ditutup lalu dilanjutkan di pane lain. Helper yang ditutup dilaporkan ditutup.
+- Pane nggak lagi nyangkut "terblokir" setelah lu jawab dialog di layar.
+- Panel samping menolak lebih banyak file yang mungkin berisi rahasia, seperti `token.json` atau `credentials.yaml`.
+
 ## 0.1.17
 
 ### English
