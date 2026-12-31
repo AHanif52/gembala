@@ -3,7 +3,7 @@
   // the whole thing, then "Setujui" sends the notes along and "Minta direvisi" gives the stage back to the same agent.
   // UI channel only; the daemon writes the notes file and decides what the buttons mean.
   import { call } from "./daemon";
-  import { planSteps, type Snap } from "./harness";
+  import { planIntro, planSteps, type Snap } from "./harness";
   import { errText, t, tn } from "./i18n/state.svelte";
 
   let { snap, onchange }: { snap: Snap; onchange: (s: Snap) => void } = $props();
@@ -54,6 +54,7 @@
       <b>{t("hg.title", { name: step?.name ?? "" })}</b>
       {#if step?.output}<span class="file">{step.output}</span>{/if}
     </header>
+    {#if steps && text && planIntro(text)}<p class="intro">{planIntro(text)}</p>{/if}
     {#if snap.plan_unchanged}<p class="note warn" role="status">{t("hg.unchanged")}</p>{/if}
     {#if text === null && !error}<p class="m">…</p>{/if}
     {#if steps}
@@ -95,6 +96,10 @@
 </div></div>
 
 <style>
+  .intro {
+    margin: 0;
+    white-space: pre-line;
+  }
   .wrap{container-type:inline-size}
   .gate-view{display:grid;grid-template-columns:1fr;gap:14px;align-items:start}
   /* pen 82: plan on the left, the question on the right, when there's room (full-page flow) */
