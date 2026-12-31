@@ -139,6 +139,7 @@
     {:else if name === "move"}<path d="M1.5 3.5h4l1.5 1.5h7.5v8h-13zM7 9h5M10 7l2 2-2 2" />
     {:else if name === "copy"}<path d="M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3" />
     {:else if name === "folder"}<path d="M1.5 3.5h4l1.5 1.5h7.5v8h-13z" />
+    {:else if name === "send"}<path d="M14.5 1.5l-4.5 13-2.5-5.5-5.5-2.5zM14.5 1.5L7.5 8.5" />
     {:else if name === "account"}<circle cx="8" cy="5" r="2.8" /><path d="M2.5 14c.6-3 2.8-4.5 5.5-4.5s4.9 1.5 5.5 4.5" />
     {:else if name === "collapse"}<path d="M4.5 7L8 3.5 11.5 7M4.5 12.5L8 9l3.5 3.5" />
     {:else if name === "delete"}<path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4" />{/if}
