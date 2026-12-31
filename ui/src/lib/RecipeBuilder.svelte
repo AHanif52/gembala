@@ -1,8 +1,8 @@
 <script lang="ts">
   // FR-24, FR-25 (Harness 3b, B2 + B3): the card builder. It is another way to write the same recipe file: the UI keeps
   // the recipe as the daemon's JSON, `recipe.render` turns it into text + problems (nothing is written), and Simpan sends
-  // only the hash of the text the user reviewed (`recipe.save`, SEC-27). Layout follows Gembala.pen screens 23-24:
-  // cards side by side in the ALUR panel (scrolls sideways), Pustaka tahap + Resep panels below.
+  // only the hash of the text the user reviewed (`recipe.save`, SEC-27). Layout follows pen 72 (rework): short stage
+  // cards in a row, the picked stage's settings below them, the step library and the recipe-wide rules on the right.
   import { untrack } from "svelte";
   import { call } from "./daemon";
   import { lineDiff } from "./diff";
@@ -56,7 +56,8 @@
   let prev = $state<Prev | null>(null);
   let mode = $state<"edit" | "review">("edit");
   let compact = $state(false);
-  let chain = $state<{ id: string; left: number; top: number } | null>(null);
+  /// the stage whose settings show under the cards (its agents and backups, time, gate, instruction)
+  let sel = $state<string | null>(null);
   let menu = $state<string | null>(null);
   let tplMenu = $state(false);
   let leaving = $state(false);
@@ -117,7 +118,7 @@
     rec = { ...JSON.parse(JSON.stringify(tp.recipe)), name };
     tplId = tid;
     tplMenu = false;
-    chain = null;
+    sel = null;
   }
 
   // problems follow the cards a beat after the last change (nothing is written by a render)
@@ -169,7 +170,6 @@
     diags = r.errors ?? [];
     warns = r.warnings ?? [];
     prev = { text: r.text, hash: r.hash, base: r.diff_base ?? "" };
-    chain = null;
     showFile = !simple;
     mode = "review";
   }
@@ -261,7 +261,6 @@
     if (!rec) return;
     rec.steps = removeStep($state.snapshot(rec.steps) as BStep[], sid);
     menu = null;
-    if (chain?.id === sid) chain = null;
   };
 
   // ---- drag (pointer events: HTML5 drag-and-drop does not fire `drop` reliably in WKWebView) ----
@@ -308,19 +307,7 @@
   const dragAgent = (e: PointerEvent, i: number, from: number) =>
     track(e, "chain", from, () => rowEls, (to) => to !== from && to >= 0, (to) => patch(i, (s) => moveAgent(s, from, to)));
 
-  // the chain editor opens under its card, inside the ALUR panel (the card row scrolls, so the popover lives outside it)
-  let alurEl = $state<HTMLElement>();
-  let cardsEl = $state<HTMLElement>();
-  function openChain(sid: string, i: number) {
-    if (chain?.id === sid) return void (chain = null);
-    const c = cardEls[i]?.getBoundingClientRect();
-    const a = alurEl?.getBoundingClientRect();
-    const k = cardsEl?.getBoundingClientRect();
-    if (!c || !a || !k) return void (chain = { id: sid, left: 16, top: 200 });
-    chain = { id: sid, left: Math.max(8, Math.min(c.left - a.left, a.width - 496)), top: k.bottom - a.top - 6 };
-  }
   let libEl = $state<HTMLElement>();
-  const focusLib = () => libEl?.scrollIntoView({ block: "nearest", behavior: "smooth" });
 
   function onkey(e: KeyboardEvent) {
     if (!active || e.key !== "Escape") return;
@@ -330,57 +317,47 @@
     if (cust) cust = null;
     else if (leaving) leaving = false;
     else if (menu || tplMenu) (menu = null), (tplMenu = false);
-    else if (chain) chain = null;
     else if (mode === "review") mode = "edit";
     else leave();
   }
-  const chainStep = $derived(chain && rec ? rec.steps.find((s) => s.id === chain!.id) : undefined);
-  const chainIdx = $derived(chain ? idxOf(chain.id) : -1);
+  // a picked stage that went away (removed, other template) falls back to the first one an agent works
+  $effect(() => {
+    if (rec && !rec.steps.some((s) => s.id === sel)) sel = rec.steps.find((s) => !s.human)?.id ?? null;
+  });
+  const chainIdx = $derived(sel ? idxOf(sel) : -1);
+  const chainStep = $derived(chainIdx >= 0 ? rec?.steps[chainIdx] : undefined);
 </script>
 
 <svelte:window onkeydown={onkey} onpointerdown={(e) => (e.target as HTMLElement).closest?.(".menu, .mbtn, .tplbtn") || ((menu = null), (tplMenu = false))} />
 
-{#snippet advanced(s: any, i: number, a0: string)}
-  {#if flags(a0).model}<label class="fld"><span class="fl">{t("rb.model")}</span>
-          <input value={s.model} placeholder={t("rb.default")} aria-label={t("rb.model")} onchange={(e) => patch(i, (x) => setModel(x, a0, e.currentTarget.value))} /></label>{/if}
-  {#if flags(a0).effort}<label class="fld"><span class="fl">{t("rb.effort")}</span>
-          <select value={s.effort} aria-label={t("rb.effort")} onchange={(e) => patch(i, (x) => ({ ...x, effort: e.currentTarget.value }))}>
-            <option value="">{t("rb.default")}</option>{#each EFFORTS as ef}<option value={ef}>{ef}</option>{/each}</select></label>{/if}
-{/snippet}
 {#snippet card(s: BStep, i: number)}
   {@const errs = diagsFor(diags, s.id)}
   {@const a0 = s.agents[0]}
-  <div class="scard" class:ship={s.human} class:err={errs.length > 0} class:lifted={drag?.scope === "flow" && drag.from === i} class:open={chain?.id === s.id} bind:this={cardEls[i]}>
+  <!-- pen 72: a short card; clicking it opens its settings under the row. Ship is fixed: always last, the user's own -->
+  <div class="scard" class:ship={s.human} class:err={errs.length > 0} class:lifted={drag?.scope === "flow" && drag.from === i} class:open={sel === s.id} bind:this={cardEls[i]}
+    role="button" tabindex="0" aria-pressed={sel === s.id} onclick={() => !s.human && (sel = s.id)} onkeydown={(e) => (e.key === "Enter" || e.key === " ") && !s.human && (e.preventDefault(), (sel = s.id))}>
     <div class="top">
-      <span class="grip" class:lock={s.human} onpointerdown={(e) => dragStep(e, i)} role="button" tabindex="-1" aria-label={t("rb.grip")}>{s.human ? "🔒" : "⠿"}</span>
-      <span class="num">{String(i + 1).padStart(2, "0")}</span>
+      {#if s.human}
+        <span class="lockt">🔒 {t("rb.alwaysLast")}</span>
+      {:else}
+        <span class="grip" onpointerdown={(e) => dragStep(e, i)} role="button" tabindex="-1" aria-label={t("rb.grip")}>⠿</span>
+        <span class="num">{t("rb.stepN", { n: i + 1 })}</span>
+      {/if}
       <span class="grow"></span>
-      {#if !s.human}<span class="kind {kindOf(s)}">{t(`rb.kind.${kindOf(s)}`)}</span>
-        <button class="mbtn" aria-label={t("rb.more")} onclick={() => (menu = menu === s.id ? null : s.id)}>⋯</button>{/if}
-      {#if menu === s.id}<div class="menu" role="menu"><button class="danger" role="menuitem" onclick={() => remove(s.id)}>{t("rb.remove")}</button></div>{/if}
+      {#if errs.length}<span class="pill bad">{errs.length}</span>{/if}
+      {#if !s.human}<button class="mbtn" aria-label={t("rb.more")} onclick={(e) => (e.stopPropagation(), (menu = menu === s.id ? null : s.id))}>⋯</button>{/if}
+      {#if menu === s.id}<div class="menu" role="menu"><button class="danger" role="menuitem" onclick={(e) => (e.stopPropagation(), remove(s.id))}>{t("rb.remove")}</button></div>{/if}
     </div>
     <b class="ttl">{stepName(s)}</b>
     {#if s.human}
-      <p class="note">{t("rb.shipNote")}</p>
-      <div class="foot ship"><span>{t("rb.shipLast")}</span><span>{t("rb.shipFixed")}</span></div>
+      <span class="who1">{t("rb.you")}</span>
+      <small class="note">{t("rb.shipHuman")}</small>
+    {:else if s.shell}
+      <span class="who1">{t("rb.noAgent")}</span>
+      <small class="note">{mins(s.timeout_secs)}</small>
     {:else}
-      {#if s.shell}
-        <p class="note">{t("rb.shellNote")}</p>
-      {:else}
-        <label class="fld"><span class="fl">{t("rb.agent")}</span>
-          <select value={a0} onchange={(e) => patch(i, (x) => setPrimary(x, e.currentTarget.value))} aria-label={t("rb.agent")}>
-            {#each [...new Set([...installed.map((a) => a.agent), ...s.agents])] as a}<option value={a}>{label(a)}</option>{/each}</select></label>
-        {#if simple}<details class="adv"><summary>{t("rb.adv")}</summary>{@render advanced(s, i, a0)}</details>{:else}{@render advanced(s, i, a0)}{/if}
-        <button class="chainlink" class:on={chain?.id === s.id} onclick={() => openChain(s.id, i)}>
-          {s.agents.length > 1 ? t("rb.chainTo", { list: s.agents.slice(1).map(short).join(", ") }) : t("rb.chainAdd")}</button>
-      {/if}
-      {#each errs as d}<div class="errmsg">{diagText(d)}</div>{/each}
-      <div class="foot">
-        {#if !s.shell}<button class="gt" class:on={s.gate} aria-pressed={s.gate} title={t("rb.gate")} onclick={() => patch(i, (x) => ({ ...x, gate: !x.gate }))}>{s.gate ? t("rb.gateOn") : t("rb.gateOff")}</button>{/if}
-        <select class="tm" value={s.timeout_secs} aria-label={t("rb.timeout")} onchange={(e) => patch(i, (x) => ({ ...x, timeout_secs: +e.currentTarget.value }))}>
-          {#each timeouts(s.timeout_secs) as n}<option value={n}>{mins(n)}</option>{/each}</select>
-        {#if s.output && !simple}<span class="out" title={tOr(`rb.pass.${s.pass || "reply"}`, s.pass)}>{s.pass === "first_line_pass" ? "PASS · " : ""}{s.output}</span>{/if}
-      </div>
+      <span class="who1">{label(a0)}{s.model ? `, ${s.model}` : ""}</span>
+      <small class="note">{s.gate ? t("rb.gateNote") : s.agents.length > 1 ? t("rb.backups", { list: s.agents.slice(1).map(short).join(", ") }) : t("rb.noBackup")}</small>
     {/if}
   </div>
 {/snippet}
@@ -465,8 +442,7 @@
         {#if fail}<div class="bad" role="alert">{fail}</div>{/if}
         {#each diagsRecipe(diags) as d}<div class="warn" role="alert">{diagText(d)}</div>{/each}
 
-        <section class="alur" bind:this={alurEl}>
-          <div class="sec"><span>{t("rb.flow")}</span><i></i><span>{t("rb.dragHint")}</span></div>
+        <section class="alur">
           {#if compact}
             <div class="rtab">
               <div class="rh"><span></span><span>#</span><span>{t("rb.col.step")}</span><span>{t("rb.col.chain")}</span><span>{t("rb.col.model")}</span><span>{t("rb.col.time")}</span><span>{t("rb.col.gate")}</span></div>
@@ -488,100 +464,125 @@
             </div>
             <small class="legend">{installed.map((a) => label(a.agent)).join(" · ")} · {t("rb.legend")}</small>
           {:else}
-            <div class="cards" class:dragging={!!drag} bind:this={cardsEl}>
+            <div class="cards" class:dragging={!!drag}>
               {#each rec.steps as s, i (s.id)}
                 {#if drag?.scope === "flow" && drag.ok && drag.slot === i}<div class="dropv" aria-hidden="true"><span>{t("rb.drop")}</span></div>{/if}
-                {#if s.human}
-                  <button class="addcard" onclick={focusLib}><span class="plus">+</span>{t("rb.addStep")}</button><i class="wire"></i>
-                {/if}
                 {@render card(s, i)}
-                {#if i < rec.steps.length - 1}<i class="wire"></i>{/if}
+                {#if i < rec.steps.length - 1}<i class="wire" aria-hidden="true">›</i>{/if}
               {/each}
               {#if drag?.scope === "flow" && drag.ok && drag.slot === rec.steps.length}<div class="dropv" aria-hidden="true"><span>{t("rb.drop")}</span></div>{/if}
             </div>
           {/if}
-          <p class="rule">↵ {t("rb.rule", { n: rec.max_rounds })}</p>
-
-          {#if chain && chainStep && !chainStep.shell && !chainStep.human}
-            {@const s = chainStep}
-            {@const i = chainIdx}
-            <!-- layar 24: the fallback chain of this step (FR-25) -->
-            <div class="chainbox" style="left:{chain.left}px; top:{chain.top}px">
-              <div class="ch"><span class="lbl">{t("rb.chain")} · {stepName(s)}</span><span class="grow"></span><small>{t("rb.chainCount", { n: s.agents.length, max: MAX_CHAIN })}</small></div>
-              <p class="hint">{s.kind === "check" ? t("rb.chainCheck") : t("rb.chainWork")}</p>
-              {#each s.agents as a, j (a)}
-                <div class="crow" bind:this={rowEls[j]} class:lifted={drag?.scope === "chain" && drag.from === j} class:target={drag?.scope === "chain" && drag.from !== j && drag.slot === j}>
-                  <span class="grip" onpointerdown={(e) => dragAgent(e, i, j)} role="button" tabindex="-1" aria-label={t("rb.grip")}>⠿</span>
-                  <span class="no">{String(j + 1).padStart(2, "0")}</span>
-                  <span class="who2"><b>{label(a)}</b> <small>{j === 0 ? t("rb.primary") : t("rb.backup", { n: j })}</small></span>
-                  {#if flags(a).model}
-                    <input class="mi" value={modelOf(s, a)} placeholder={t("rb.defaultAgent")} aria-label={t("rb.model")} onchange={(e) => patch(i, (x) => setModel(x, a, e.currentTarget.value))} />
-                  {:else}<small>{t("rb.noModel")}</small>{/if}
-                  <span class="effc">
-                    {#if !flags(a).effort}<small>{t("rb.noEffort")}</small>
-                    {:else if j === 0}
-                      <select value={s.effort} aria-label={t("rb.effort")} onchange={(e) => patch(i, (x) => ({ ...x, effort: e.currentTarget.value }))}>
-                        <option value="">{t("rb.default")}</option>{#each EFFORTS as ef}<option value={ef}>{ef}</option>{/each}</select>
-                    {:else}{s.effort || t("rb.default")} <small>{t("rb.followCard")}</small>{/if}
-                  </span>
-                  <button class="x" disabled={s.agents.length < 2} aria-label={t("rb.removeAgent")} onclick={() => patch(i, (x) => removeAgent(x, a))}>×</button>
-                  {#if flags(a).cost}<div class="extra">{t("rb.cost")}
-                    <input class="mi sm" inputmode="decimal" value={s.max_cost ?? ""} placeholder={t("rb.noCap")}
-                      onchange={(e) => patch(i, (x) => ({ ...x, max_cost: e.currentTarget.value.trim() === "" || !(+e.currentTarget.value > 0) ? null : +e.currentTarget.value }))} />
-                    <small>{t("rb.costNote")}</small></div>{/if}
-                  {#if skipped(rec.steps, i).includes(a)}<div class="flag">⤳ {t("rb.skipped")}</div>{/if}
-                </div>
-              {/each}
-              <div class="addrow">
-                {#each (lib?.agents ?? []).filter((x) => !s.agents.includes(x.agent)) as x (x.agent)}
-                  <button class="mini" disabled={!canAddAgent(s, x.agent, lib?.agents ?? [])} title={!x.installed ? t("rb.notInstalled") : s.agents.length >= MAX_CHAIN ? t("rb.chainFull") : ""}
-                    onclick={() => patch(i, (y) => addAgent(y, x.agent, lib?.agents ?? []))}>+ {label(x.agent)}</button>
-                {/each}
-              </div>
-              {#if s.agents.length >= MAX_CHAIN}<small>{t("rb.chainFull")}</small>{/if}
-              <small class="c9">⊘ {t("rb.c9")}</small>
-              <div class="acts"><button class="mini pri" onclick={() => (chain = null)}>{t("rb.chainDone")}</button></div>
-            </div>
-          {/if}
+          <p class="rule">↻ {t("rb.rule", { n: rec.max_rounds })}</p>
         </section>
 
         <div class="below">
-          <section class="panel" bind:this={libEl}>
-            <h4>{t("rb.library")}</h4>
-            <div class="libgrid">
-              {#each lib?.steps ?? [] as c (c.id)}
-                <button class="li" disabled={used(rec.steps, c.id)} onclick={() => rec && (rec.steps = addStep($state.snapshot(rec.steps) as BStep[], c))}>
-                  <b>{c.name || c.id}</b>
-                  <small>{used(rec.steps, c.id) ? t("rb.inFlow") : t(`rb.kind.${c.human ? "gate" : c.shell ? "shell" : c.kind === "check" ? "check" : "work"}`)}</small></button>
-              {/each}
-              <button class="li cust" onclick={openCustom}><b>{t("rb.custom")}</b><small>{t("rb.customSub")}</small></button>
-            </div>
-          </section>
-
-          <section class="panel">
-            <h4>{t("rb.recipe")}</h4>
-            <div class="prow"><span class="grow">{t("rb.rounds")}</span>
-              <select value={rec.max_rounds} aria-label={t("rb.rounds")} onchange={(e) => rec && (rec.max_rounds = +e.currentTarget.value)}>{#each [0, 1, 2, 3] as n}<option value={n}>{t("rb.roundsOf", { n })}</option>{/each}</select></div>
-            <div class="prow"><span class="grow">{t("rb.total")}</span>
-              <select value={rec.total_secs} aria-label={t("rb.total")} onchange={(e) => rec && (rec.total_secs = +e.currentTarget.value)}>
-                {#each [...new Set([1800, 3600, 5400, 7200, rec.total_secs])].sort((a, b) => a - b) as n}<option value={n}>{n < 3600 ? t("hn.set.mins", { n: n / 60 }) : t("hn.set.hours", { n: n / 3600 })}</option>{/each}</select></div>
-            <div class="prow"><span class="grow">{t("rb.saver")}</span>
-              <input type="checkbox" role="switch" checked={rec.token_saver} aria-label={t("rb.saver")} onchange={(e) => rec && (rec.token_saver = e.currentTarget.checked)} /></div>
-            <div class="prow col"><span>{t("rb.trigger")}</span>
-              <div class="chips">
-                {#each ["exit", "timeout", "unknown", "limit"] as k}
-                  <button class="chip" class:off={!rec.fallback_on.includes(k)} aria-pressed={rec.fallback_on.includes(k)} onclick={() => toggleFallback(k)}>{tOr(`rb.fb.${k}`, k)}</button>
-                {/each}
+          {#if chainStep}
+            {@const s = chainStep}
+            {@const i = chainIdx}
+            {@const errs = diagsFor(diags, s.id)}
+            <!-- pen 72 "Atur <tahap>": the picked stage. Its fallback chain (FR-25) is edited in place, not in a popover -->
+            <section class="panel set" aria-label={t("rb.setTitle", { name: stepName(s) })}>
+              <div class="sethead">
+                <b>{t("rb.setTitle", { name: stepName(s) })}</b>
+                {#if s.need}<small class="grow">{s.need}</small>{:else}<span class="grow"></span>{/if}
+                <button class="mini ghost" onclick={() => remove(s.id)}>{t("rb.removeStep")}</button>
               </div>
-              <small>{t("rb.triggerNote")}</small></div>
-            <div class="prow"><span class="grow">{t("rb.onLimit")}</span>
-              <select value={rec.on_limit} aria-label={t("rb.onLimit")} onchange={(e) => rec && (rec.on_limit = e.currentTarget.value)}>
-                <option value="fallback">{t("rb.onLimitFallback")}</option>
-                <option value="wait">{t("rb.onLimitWait")}</option>
-              </select></div>
-            <small>{t("rb.onLimitNote")}</small>
-            <div class="hard">{t("rb.hard")}</div>
-          </section>
+              {#each errs as d}<div class="errmsg">{diagText(d)}</div>{/each}
+              {#if s.shell}
+                <p class="hint">{t("rb.shellNote")}</p>
+              {:else}
+                <h4>{t("rb.whoWorks")} <small>{t("rb.chainCount", { n: s.agents.length, max: MAX_CHAIN })}</small></h4>
+                <div class="chainlist">
+                  {#each s.agents as a, j (a)}
+                    <div class="crow" bind:this={rowEls[j]} class:lifted={drag?.scope === "chain" && drag.from === j} class:target={drag?.scope === "chain" && drag.from !== j && drag.slot === j}>
+                      <span class="grip" onpointerdown={(e) => dragAgent(e, i, j)} role="button" tabindex="-1" aria-label={t("rb.grip")}>⠿</span>
+                      <span class="who2"><b>{label(a)}</b> <small>{j === 0 ? t("rb.primaryLong") : t("rb.backupLong", { first: short(s.agents[0]) })}</small></span>
+                      {#if flags(a).model}
+                        <input class="mi" value={modelOf(s, a)} placeholder={t("rb.defaultAgent")} aria-label={t("rb.model")} onchange={(e) => patch(i, (x) => setModel(x, a, e.currentTarget.value))} />
+                      {/if}
+                      {#if flags(a).effort && j === 0}
+                        <select value={s.effort} aria-label={t("rb.effort")} onchange={(e) => patch(i, (x) => ({ ...x, effort: e.currentTarget.value }))}>
+                          <option value="">{t("rb.effortDefault")}</option>{#each EFFORTS as ef}<option value={ef}>{t("rb.effortOf", { e: ef })}</option>{/each}</select>
+                      {/if}
+                      <button class="x" disabled={s.agents.length < 2} aria-label={t("rb.removeAgent")} onclick={() => patch(i, (x) => removeAgent(x, a))}>×</button>
+                      {#if flags(a).cost}<div class="extra">{t("rb.cost")}
+                        <input class="mi sm" inputmode="decimal" value={s.max_cost ?? ""} placeholder={t("rb.noCap")}
+                          onchange={(e) => patch(i, (x) => ({ ...x, max_cost: e.currentTarget.value.trim() === "" || !(+e.currentTarget.value > 0) ? null : +e.currentTarget.value }))} />
+                        <small>{t("rb.costNote")}</small></div>{/if}
+                      {#if skipped(rec.steps, i).includes(a)}<div class="flag">⤳ {t("rb.skipped")}</div>{/if}
+                    </div>
+                  {/each}
+                  <div class="addrow">
+                    <span class="lbl">＋ {t("rb.addBackup")}</span>
+                    {#each (lib?.agents ?? []).filter((x) => !s.agents.includes(x.agent)) as x (x.agent)}
+                      <button class="mini" disabled={!canAddAgent(s, x.agent, lib?.agents ?? [])} title={!x.installed ? t("rb.notInstalled") : s.agents.length >= MAX_CHAIN ? t("rb.chainFull") : ""}
+                        onclick={() => patch(i, (y) => addAgent(y, x.agent, lib?.agents ?? []))}>{label(x.agent)}</button>
+                    {/each}
+                  </div>
+                </div>
+                <small class="hint">{s.kind === "check" ? t("rb.chainCheck") : t("rb.chainWork")} {t("rb.c9")}</small>
+              {/if}
+
+              <div class="rows">
+                <div class="prow"><span class="grow">{t("rb.timeout")}</span>
+                  <select value={s.timeout_secs} aria-label={t("rb.timeout")} onchange={(e) => patch(i, (x) => ({ ...x, timeout_secs: +e.currentTarget.value }))}>
+                    {#each timeouts(s.timeout_secs) as n}<option value={n}>{mins(n)}</option>{/each}</select></div>
+                {#if !s.shell}
+                  <div class="prow"><span class="grow">{t("rb.stopAfter")}<small>{t("rb.stopAfterSub")}</small></span>
+                    <input type="checkbox" role="switch" checked={s.gate} aria-label={t("rb.stopAfter")} onchange={(e) => patch(i, (x) => ({ ...x, gate: e.currentTarget.checked }))} /></div>
+                {/if}
+                {#if s.output && !simple}<div class="prow"><span class="grow">{t("rb.outFile")}</span><span class="out" title={tOr(`rb.pass.${s.pass || "reply"}`, s.pass)}>{s.pass === "first_line_pass" ? "PASS · " : ""}{s.output}</span></div>{/if}
+              </div>
+
+              {#if !s.shell}
+                <h4>{t("rb.instr")}</h4>
+                <textarea class="instr" rows="5" value={s.instruction} aria-label={t("rb.instr")} onchange={(e) => patch(i, (x) => ({ ...x, instruction: e.currentTarget.value }))}></textarea>
+              {/if}
+            </section>
+          {:else}
+            <section class="panel set"><p class="hint">{t("rb.shipNote")}</p></section>
+          {/if}
+
+          <div class="side">
+            <section class="panel" bind:this={libEl}>
+              <h4>{t("rb.library")}</h4>
+              <div class="libgrid">
+                {#each lib?.steps ?? [] as c (c.id)}
+                  <button class="li" disabled={used(rec.steps, c.id)} onclick={() => rec && (rec.steps = addStep($state.snapshot(rec.steps) as BStep[], c))}>
+                    <span class="grow"><b>{c.name || c.id}</b>
+                    <small>{used(rec.steps, c.id) ? t("rb.inFlow") : t(`rb.kind.${c.human ? "gate" : c.shell ? "shell" : c.kind === "check" ? "check" : "work"}`)}</small></span>
+                    {#if !used(rec.steps, c.id)}<span class="plus" aria-hidden="true">+</span>{/if}</button>
+                {/each}
+                <button class="li cust" onclick={openCustom}><b>✦ {t("rb.custom")}</b><small>{t("rb.customSub")}</small></button>
+              </div>
+            </section>
+
+            <section class="panel">
+              <h4>{t("rb.recipe")}</h4>
+              <div class="prow"><span class="grow">{t("rb.rounds")}</span>
+                <select value={rec.max_rounds} aria-label={t("rb.rounds")} onchange={(e) => rec && (rec.max_rounds = +e.currentTarget.value)}>{#each [0, 1, 2, 3] as n}<option value={n}>{t("rb.roundsOf", { n })}</option>{/each}</select></div>
+              <div class="prow"><span class="grow">{t("rb.total")}</span>
+                <select value={rec.total_secs} aria-label={t("rb.total")} onchange={(e) => rec && (rec.total_secs = +e.currentTarget.value)}>
+                  {#each [...new Set([1800, 3600, 5400, 7200, rec.total_secs])].sort((a, b) => a - b) as n}<option value={n}>{n < 3600 ? t("hn.set.mins", { n: n / 60 }) : t("hn.set.hours", { n: n / 3600 })}</option>{/each}</select></div>
+              <div class="prow"><span class="grow">{t("rb.saver")}</span>
+                <input type="checkbox" role="switch" checked={rec.token_saver} aria-label={t("rb.saver")} onchange={(e) => rec && (rec.token_saver = e.currentTarget.checked)} /></div>
+              <div class="prow col"><span>{t("rb.trigger")}</span>
+                <div class="chips">
+                  {#each ["exit", "timeout", "unknown", "limit"] as k}
+                    <button class="chip" class:off={!rec.fallback_on.includes(k)} aria-pressed={rec.fallback_on.includes(k)} onclick={() => toggleFallback(k)}>{rec.fallback_on.includes(k) ? "✓ " : ""}{tOr(`rb.fb.${k}`, k)}</button>
+                  {/each}
+                </div>
+                <small>{t("rb.triggerNote")}</small></div>
+              <div class="prow"><span class="grow">{t("rb.onLimit")}</span>
+                <select value={rec.on_limit} aria-label={t("rb.onLimit")} onchange={(e) => rec && (rec.on_limit = e.currentTarget.value)}>
+                  <option value="fallback">{t("rb.onLimitFallback")}</option>
+                  <option value="wait">{t("rb.onLimitWait")}</option>
+                </select></div>
+              <small>{t("rb.onLimitNote")}</small>
+              <div class="hard">{t("rb.hard")}</div>
+            </section>
+          </div>
         </div>
       </div>
     {/if}
@@ -645,11 +646,6 @@
 </div>
 
 <style>
-  .adv summary {
-    cursor: pointer;
-    color: var(--muted);
-    font-size: 11.5px;
-  }
   .rb {
     width: 100%;
     height: 100%;
@@ -842,21 +838,6 @@
     border-radius: 10px;
     background: var(--bg);
   }
-  .sec {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    margin-bottom: 12px;
-    color: var(--muted);
-    font: 10.5px "SF Mono", Menlo, monospace;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-  }
-  .sec i {
-    flex: 1;
-    height: 1px;
-    background: var(--line);
-  }
   .cards {
     display: flex;
     align-items: stretch;
@@ -871,27 +852,39 @@
     flex: none;
     align-self: center;
     width: 22px;
-    border-top: 1px dashed var(--muted);
-    opacity: 0.6;
+    text-align: center;
+    font-style: normal;
+    color: var(--muted);
   }
   .scard {
     position: relative;
     flex: none;
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    width: 190px;
+    gap: 4px;
+    width: 200px;
+    min-height: 120px;
     padding: 10px 12px;
     border: 1px solid var(--line);
     border-radius: 10px;
     background: var(--card);
+    cursor: pointer;
   }
   .scard.open {
-    border-color: var(--accent);
+    border-color: var(--tx-blue);
+    background: color-mix(in srgb, var(--tx-blue) 8%, var(--card));
   }
   .scard.ship {
-    border-color: var(--tx-amber);
-    min-height: 232px;
+    border-color: color-mix(in srgb, var(--need-btn) 55%, var(--line));
+    background: var(--need-bg);
+    cursor: default;
+  }
+  .lockt {
+    color: var(--tx-amber);
+    font-size: 12px;
+  }
+  .who1 {
+    font-size: 13px;
   }
   .scard.err,
   .rr.err {
@@ -938,7 +931,7 @@
     line-height: 1;
   }
   .ttl {
-    font-size: 17px;
+    font-size: 16px;
   }
   .note {
     margin: 0;
@@ -946,96 +939,12 @@
     font-size: 12px;
     line-height: 1.4;
   }
-  .fld {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 0 8px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    background: var(--bg);
-  }
-  .fl {
-    flex: none;
-    width: 46px;
-    color: var(--muted);
-    font: 9.5px "SF Mono", Menlo, monospace;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-  }
-  .fld select,
-  .fld input:not([type="checkbox"]) {
-    flex: 1;
-    min-width: 0;
-    padding: 6px 0;
-    border: 0;
-    background: transparent;
-  }
-  .chainlink {
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--tx-blue);
-    font: 12px system-ui;
-    text-align: left;
-    cursor: pointer;
-  }
-  .chainlink.on {
-    text-decoration: underline;
-  }
-  .foot {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px 10px;
-    margin-top: auto;
-    padding-top: 8px;
-    border-top: 1px solid var(--line);
-    color: var(--muted);
-    font: 10px "SF Mono", Menlo, monospace;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-  }
-  .foot.ship {
-    flex-direction: column;
-    align-items: flex-start;
-    border-top: 0;
-  }
-  .foot.ship span:first-child {
-    color: var(--tx-amber);
-  }
-  .foot select,
-  .foot .gt {
-    padding: 0;
-    border: 0;
-    background: none;
-    color: inherit;
-    font: inherit;
-    cursor: pointer;
-  }
-  .foot .gt.on {
-    color: var(--tx-amber);
-  }
   .out {
     overflow: hidden;
     text-overflow: ellipsis;
     max-width: 100%;
     white-space: nowrap;
     text-transform: none;
-  }
-  .addcard {
-    flex: none;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    width: 96px;
-    border: 1px dashed var(--muted);
-    border-radius: 10px;
-    background: none;
-    color: var(--fg);
-    font: inherit;
   }
   .plus {
     display: grid;
@@ -1095,21 +1004,6 @@
   }
 
   /* fallback chain editor: under its card, over the panels below (Gembala.pen 24) */
-  .chainbox {
-    position: absolute;
-    z-index: 5;
-    width: 480px;
-    padding: 12px 14px;
-    border: 1px solid var(--accent);
-    border-radius: 10px;
-    background: var(--card);
-    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
-  }
-  .ch {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-  }
   .lbl {
     color: var(--muted);
     font: 10px "SF Mono", Menlo, monospace;
@@ -1118,21 +1012,17 @@
   }
   .crow {
     display: grid;
-    grid-template-columns: 16px 22px 138px 1fr 118px 22px;
+    grid-template-columns: 16px minmax(0, 1fr) minmax(90px, 140px) minmax(90px, 140px) 22px;
     gap: 8px;
     align-items: center;
-    padding: 6px 8px;
-    margin: 6px 0;
-    border: 1px solid var(--line);
-    border-radius: 7px;
-    background: var(--bg);
+    padding: 8px 10px;
+  }
+  .crow + .crow,
+  .addrow {
+    border-top: 1px solid var(--line);
   }
   .crow.target {
     border-top: 2px solid var(--accent);
-  }
-  .no {
-    color: var(--muted);
-    font: 11px "SF Mono", Menlo, monospace;
   }
   .mi {
     min-width: 0;
@@ -1162,7 +1052,7 @@
   }
   .extra,
   .flag {
-    grid-column: 3 / 6;
+    grid-column: 2 / 5;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -1178,12 +1068,15 @@
   .addrow {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 6px;
-    margin: 6px 0;
+    padding: 8px 10px;
   }
-  .c9 {
-    display: block;
-    margin: 6px 0;
+  .addrow .lbl {
+    text-transform: none;
+    letter-spacing: 0;
+    font: 12px system-ui, -apple-system, sans-serif;
+    color: var(--fg);
   }
   .acts {
     display: flex;
@@ -1194,9 +1087,68 @@
 
   .below {
     display: grid;
-    grid-template-columns: 1fr 380px;
+    grid-template-columns: minmax(0, 1fr) minmax(300px, 380px);
     gap: 16px;
     align-items: start;
+  }
+  @media (max-width: 1000px) {
+    .below {
+      grid-template-columns: 1fr;
+    }
+  }
+  .side {
+    display: grid;
+    gap: 16px;
+  }
+  .set {
+    display: grid;
+    gap: 10px;
+    padding: 14px 16px 16px;
+    background: var(--card);
+  }
+  .set h4,
+  .panel h4 {
+    padding: 0;
+  }
+  .sethead {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+  .sethead b {
+    font-size: 15px;
+  }
+  .sethead small {
+    color: var(--muted);
+  }
+  .mini.ghost {
+    border-color: transparent;
+    background: none;
+    color: var(--muted);
+  }
+  .chainlist,
+  .rows {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+  }
+  .rows .prow + .prow {
+    border-top: 1px solid var(--line);
+  }
+  .rows .prow small {
+    display: block;
+    color: var(--muted);
+  }
+  .instr {
+    width: 100%;
+    box-sizing: border-box;
+    resize: vertical;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--fg);
+    font: 13px/1.6 system-ui, -apple-system, sans-serif;
   }
   .panel {
     border: 1px solid var(--line);
@@ -1206,18 +1158,22 @@
   .panel h4 {
     margin: 0;
     padding: 12px 14px 8px;
+    font: 600 13px system-ui, -apple-system, sans-serif;
+  }
+  .panel h4 small {
+    font-weight: 400;
     color: var(--muted);
-    font: 10.5px "SF Mono", Menlo, monospace;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
   }
   .libgrid {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(2, 1fr);
     gap: 8px;
     padding: 0 14px 14px;
   }
   .li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     padding: 9px 11px;
     border: 1px solid var(--line);
     border-radius: 8px;
@@ -1228,9 +1184,20 @@
   }
   .li small {
     display: block;
-    font: 9.5px "SF Mono", Menlo, monospace;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    color: var(--muted);
+    font-size: 11.5px;
+  }
+  .li .plus {
+    width: auto;
+    height: auto;
+    border: 0;
+    color: var(--muted);
+  }
+  .li.cust {
+    grid-column: 1 / -1;
+    flex-direction: column;
+    align-items: flex-start;
+    border-color: color-mix(in srgb, var(--tx-blue) 50%, var(--line));
   }
   .cveil {
     position: absolute; /* over the builder only (its .rpane is fixed), the sidebar stays usable */
@@ -1345,14 +1312,12 @@
     gap: 5px;
   }
   .chip {
-    padding: 2px 9px;
-    border: 1px solid var(--accent);
+    padding: 3px 10px;
+    border: 1px solid var(--tx-blue);
     border-radius: 999px;
-    background: none;
+    background: color-mix(in srgb, var(--tx-blue) 10%, transparent);
     color: var(--fg);
-    font: 10.5px "SF Mono", Menlo, monospace;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
+    font: 12px system-ui, -apple-system, sans-serif;
   }
   .chip.off {
     border-color: var(--line);
