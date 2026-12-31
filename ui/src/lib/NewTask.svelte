@@ -386,7 +386,7 @@
   }
   .seg button.on {
     border-color: var(--accent);
-    background: var(--pri-bg);
+    background: color-mix(in srgb, var(--accent) 12%, var(--bg));
   }
   .chain {
     color: var(--muted);

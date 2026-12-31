@@ -6461,7 +6461,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .card.limit .lheld { margin-top: 6px; font-size: 13px; }
   .card.limit .lopts { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin-top: 6px; }
   .card.limit .lopt { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
-  .card.limit .lopt.on { border-color: var(--accent); background: var(--pri-bg); }
+  .card.limit .lopt.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--bg)); }
   .card.limit .lopt small { color: var(--muted); }
   .card.limit .lgo { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
   .card.limit .lopt select { max-width: 100%; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; }
@@ -6770,7 +6770,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   .tplc.on {
     border-color: var(--accent);
-    background: var(--pri-bg);
+    background: color-mix(in srgb, var(--accent) 12%, var(--bg));
   }
   .roles {
     border: 1px solid var(--line);

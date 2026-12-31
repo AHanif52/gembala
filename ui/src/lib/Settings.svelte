@@ -312,7 +312,7 @@
   let panePid = $state<Record<number, string>>({});
   let stopAsk = $state(false);
   async function loadProcs() {
-    procs = await invoke<Proc[]>("proc_list").catch(() => []);
+    procs = (await invoke<Proc[] | null>("proc_list").catch(() => null)) ?? [];
     const ids: number[] = await call("pane.list").catch(() => []);
     const infos = await Promise.all(ids.map((pane) => call("pane.info", { pane }).catch(() => null)));
     panePid = Object.fromEntries(infos.filter((i) => i?.pid).map((i) => [i.pid, i.pane_name]));
