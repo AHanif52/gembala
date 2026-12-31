@@ -56,8 +56,8 @@
   /// the stage running now (running or taken over), shown on the left with its task and its inputs
   const now = $derived(snap.state === "running" || snap.state === "taken_over" ? (snap.current ?? null) : null);
   /// Sederhana: "Claude Code (kalau macet: Codex, lalu Oh My Pi)" instead of "claude › codex › omp"
-  const chain = (agents: string[]) => (!simple || agents.length < 2 ? agents.join(" › ") : t("hn.chainS", { first: agentName(agents[0]), rest: agents.slice(1).map(agentName).join(t("hn.chainSep")) }));
-  const who = (a: string) => (simple ? agentName(a) : a);
+  const chain = (agents: string[]) => (!simple || agents.length < 2 ? agents.map(agentName).join(" › ") : t("hn.chainS", { first: agentName(agents[0]), rest: agents.slice(1).map(agentName).join(t("hn.chainSep")) }));
+  const who = (a: string) => agentName(a); // pen 81: the agent's name ("Oh My Pi"), never its id
   const line = (e: Snap["trace"][number]) => [simple ? tOr(`hn.evS.${e.code}`, tOr(`hn.ev.${e.code}`, e.code)) : tOr(`hn.ev.${e.code}`, e.code), e.step != null ? stepName(e.step) : "", e.agent ? who(e.agent) : ""].filter(Boolean).join(" · ");
   const hm = (unix: number) => new Date(unix * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const mins = (secs: number | null) => (secs == null ? "" : t("hn.mins", { n: Math.max(1, Math.round(secs / 60)) }));
@@ -80,7 +80,7 @@
       </p>
     </div>
     <!-- 3b: the recipe this run uses, as a builder tab (layar 22); a run started from text has no recipe file -->
-    {#if snap.recipe}<button onclick={() => onrecipe(snap.recipe)}>{t("hn.recipe")}</button>{/if}
+    {#if snap.recipe}<button onclick={() => onrecipe(snap.recipe)}>{t("hn.seeRecipe")}</button>{/if}
     {#if live(snap)}
       <button class="stop" onclick={() => act("harness.stop")}>{t("hn.stop")}</button>
     {:else if snap.panes?.some(has)}
@@ -215,12 +215,12 @@
         {#if snap.criteria?.length}
           {@const n = criteriaCount(snap.criteria)}
           <section class="box" aria-label={t("hn.criteria")}>
-            <div class="head"><b class="grow">{t("hn.criteria")}</b><small class="m">{t("hn.crit.count", { a: n.proven, b: n.failed, c: n.untested })}</small></div>
+            <div class="head"><b class="grow">{t("hn.criteria")}</b><small class="m" title={t("hn.crit.count", { a: n.proven, b: n.failed, c: n.untested })}>{t("hn.crit.of", { n: n.proven, of: n.proven + n.failed + n.untested })}</small></div>
             <ul class="crit">
               {#each snap.criteria as c (c.text)}
                 <li class="k-{c.status}">
                   <span class="dot" aria-hidden="true">{c.status === "proven" ? "✓" : c.status === "failed" ? "✕" : "◌"}</span>
-                  <span class="grow">{c.text}<small>{c.proof.length ? c.proof.join(", ") : ""} {t(`hn.crit.${c.status}`)}</small></span>
+                  <span class="grow">{c.text}<small>{c.proof.length ? c.proof.join(", ") : ""} {tOr(`hn.crit.${c.status}`, t("hn.crit.untested"))}</small></span>
                 </li>
               {/each}
             </ul>

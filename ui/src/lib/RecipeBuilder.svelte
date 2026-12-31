@@ -346,7 +346,7 @@
   });
   /// the agent the "limit" scenario takes out: Execute's first (else the first agent of the first stage that has one)
   const limited = $derived(rec ? ((rec.steps.find((s) => s.id === "execute") ?? rec.steps.find((s) => s.agents.length))?.agents[0] ?? null) : null);
-  const limitStep = $derived(rec?.steps.find((s) => s.agents[0] === limited && !s.human));
+  const limitStep = $derived(rec?.steps.find((s) => s.id === "execute" && s.agents[0] === limited) ?? rec?.steps.find((s) => s.agents[0] === limited && !s.human));
   const sim = $derived(rec ? simulate(rec.steps, scenario === "limit" ? limited : null) : []);
   const movedN = $derived(sim.filter((r) => r.moved).length);
   /// who does Execute in the "limit" case: a check that had that agent moves off it
@@ -357,8 +357,8 @@
   const checkSteps = $derived(rec ? rec.steps.filter((s) => s.kind === "check" && !s.human && !s.shell) : []);
   const worker0 = $derived(rec?.steps.find((s) => s.id === "execute")?.agents[0] ?? "");
   /// with the first work agent at its limit, check stages left with one agent: if that one fails too, the run stops
-  const lone = $derived(limited ? checkSteps.filter((s) => s.agents.filter((a) => a !== limited && a !== simWorker).length === 1) : []);
-  const spare = $derived(lone.length ? installed.find((a) => lone.every((s) => canAddAgent(s, a.agent, lib?.agents ?? []))) ?? null : null);
+  const lone = $derived(limited ? checkSteps.filter((s) => s.agents.filter((a) => a !== worker0).length > 1 && s.agents.filter((a) => a !== limited && a !== simWorker).length === 1) : []);
+  const spare = $derived(lone.length ? installed.find((a) => ![limited, worker0, simWorker].includes(a.agent) && lone.every((s) => canAddAgent(s, a.agent, lib?.agents ?? []))) ?? null : null);
   function addSpare() {
     if (!rec || !spare) return;
     const ids = new Set(lone.map((s) => s.id));
@@ -395,10 +395,11 @@
   {@const errs = diagsFor(diags, s.id)}
   {@const a0 = s.agents[0]}
   {@const r = sim[i]}
+  {@const ship = s.human && i === (rec?.steps.length ?? 0) - 1}
   <!-- pen 86: a stage card with its agent and model; the "what if" row marks the cards that change agent -->
-  <div class="scard" class:ship={s.human} class:err={errs.length > 0} class:moved={r?.moved} class:lifted={drag?.scope === "flow" && drag.from === i} class:open={sel === s.id} bind:this={cardEls[i]}>
+  <div class="scard" class:ship class:err={errs.length > 0} class:moved={r?.moved} class:lifted={drag?.scope === "flow" && drag.from === i} class:open={sel === s.id} bind:this={cardEls[i]}>
     <div class="top">
-      {#if s.human}
+      {#if ship}
         <span class="lockt">🔒 {t("rb.alwaysLast")}</span>
       {:else}
         <span class="grip" onpointerdown={(e) => dragStep(e, i)} role="button" tabindex="-1" aria-label={t("rb.grip")}>⠿</span>
@@ -406,15 +407,17 @@
       {/if}
       <span class="grow"></span>
       {#if errs.length}<span class="pill bad">{errs.length}</span>{/if}
-      {#if !s.human}<button class="mbtn" aria-label={t("rb.more")} onclick={() => (menu = menu === s.id ? null : s.id)}>⋯</button>{/if}
+      {#if !ship}<button class="mbtn" aria-label={t("rb.more")} onclick={() => (menu = menu === s.id ? null : s.id)}>⋯</button>{/if}
       {#if menu === s.id}<div class="menu" role="menu">
-        {#if !s.shell}<button role="menuitem" onclick={() => ((sel = s.id), (menu = null))}>{t("rb.setMore")}</button>{/if}
+        {#if !s.shell && !s.human}<button role="menuitem" onclick={() => ((sel = s.id), (menu = null))}>{t("rb.setMore")}</button>{/if}
         <button class="danger" role="menuitem" onclick={() => remove(s.id)}>{t("rb.remove")}</button></div>{/if}
     </div>
     <b class="ttl">{stepName(s)}</b>
     {#if s.human}
+      <!-- a human stage in the middle is a stop, not Ship: only the last one is locked there -->
       <span class="who1">{t("rb.you")}</span>
-      <small class="note">{t("rb.shipCard")}</small>
+      <small class="note">{ship ? t("rb.shipCard") : t("rb.humanStop")}</small>
+      {#if !ship}<div class="foot"><span class="grow"></span><span class="wait">✋ {t("rb.waitsYou")}</span></div>{/if}
     {:else}
       <small class="kindw">{s.shell ? t("rb.kindw.shell") : s.kind === "check" ? t("rb.kindw.check") : t("rb.kindw.work")}</small>
       {#if s.shell}
@@ -560,7 +563,7 @@
               {#each rec.steps as s, i (s.id)}
                 {#if drag?.scope === "flow" && drag.ok && drag.slot === i}<div class="dropv" aria-hidden="true"><span>＋ {t("rb.stepN", { n: i + 1 })}</span></div>{/if}
                 {@render card(s, i)}
-                {#if i < rec.steps.length - 1 && !s.human}
+                {#if i < rec.steps.length - 1}
                   <button class="ins" class:on={insertAt === i + 1} aria-pressed={insertAt === i + 1} title={t("rb.insertHere")} aria-label={t("rb.insertHere")}
                     onclick={() => (insertAt = insertAt === i + 1 ? null : i + 1)}>+</button>
                 {/if}
@@ -568,7 +571,7 @@
               {#if drag?.scope === "flow" && drag.ok && drag.slot === rec.steps.length}<div class="dropv" aria-hidden="true"><span>{t("rb.drop")}</span></div>{/if}
             </div>
           {/if}
-          <p class="rule" class:hot={scenario === "fail"}>↻ {scenario === "fail" ? t("rb.sim.failText", { n: rec.max_rounds, step: execName }) : t("rb.rule", { n: rec.max_rounds })}</p>
+          <p class="rule" class:hot={scenario === "fail"}>↻ {scenario === "fail" ? t("rb.sim.failText", { n: rec.max_rounds, step: execName }) : (checkSteps.length ? t("rb.rule", { n: rec.max_rounds, step: execName, from: stepName(checkSteps[0]) }) : t("rb.ruleNoCheck"))}</p>
         </section>
 
         {#if chainStep}
@@ -687,7 +690,7 @@
             {/each}
             {#if spare}<button class="mini spare" onclick={addSpare}>＋ {t("rb.addSpare", { agent: label(spare.agent) })}</button>{/if}
             {#each oks as k}<div class="ck okc"><span aria-hidden="true">✓</span><span class="grow">{t(k)}</span></div>{/each}
-            <div class="ck gate sep"><span aria-hidden="true">✋</span><span class="grow">{t("rb.gatesN", { n: gates.length })}<small>{gates.map((g) => (g.human ? t("rb.beforeCommit") : t("rb.afterStep", { step: stepName(g) }))).join(", ")}</small></span></div>
+            <div class="ck gate sep"><span aria-hidden="true">✋</span><span class="grow">{t("rb.gatesN", { n: gates.length })}<small>{gates.map((g, k) => (g.human && k === gates.length - 1 && g === rec?.steps.at(-1) ? t("rb.beforeCommit") : g.human ? stepName(g) : t("rb.afterStep", { step: stepName(g) }))).join(", ")}</small></span></div>
           </section>
         </div>
       </div>
@@ -975,11 +978,12 @@
   }
   .scard {
     position: relative;
-    flex: none;
+    flex: 1 1 0; /* pen 86: five cards share the row; more than fit scroll sideways */
     display: flex;
     flex-direction: column;
     gap: 4px;
-    width: 200px;
+    min-width: 168px;
+    max-width: 240px;
     min-height: 120px;
     padding: 10px 12px;
     border: 1px solid var(--line);
@@ -992,8 +996,6 @@
     background: color-mix(in srgb, var(--tx-blue) 8%, var(--card));
   }
   .scard.ship {
-    border-color: color-mix(in srgb, var(--need-btn) 55%, var(--line));
-    background: var(--need-bg);
     cursor: default;
   }
   .scard.moved {
@@ -1097,7 +1099,8 @@
     display: flex;
     align-items: center;
   }
-  .chk-head h4 {
+  .check .chk-head h4 {
+    margin: 0;
     padding: 0;
   }
   .okv {
@@ -1124,7 +1127,7 @@
     color: var(--tx-green);
   }
   .lockt {
-    color: var(--tx-amber);
+    color: var(--muted);
     font-size: 12px;
   }
   .who1 {
@@ -1575,9 +1578,6 @@
   }
   .cfoot {
     padding-top: 4px;
-  }
-  .li.cust {
-    border-color: var(--accent);
   }
   .prow {
     display: flex;
