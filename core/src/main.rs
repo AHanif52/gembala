@@ -565,7 +565,11 @@ fn start_headless(dir: &std::path::Path) -> std::io::Result<std::os::unix::net::
     }
     rundir::ensure_private_dir(dir)?;
     use std::os::unix::fs::OpenOptionsExt;
-    let log = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(dir.join("headless.log"))?;
+    let log = dir.join("headless.log");
+    if std::fs::metadata(&log).is_ok_and(|m| m.len() > 10 << 20) {
+        let _ = std::fs::rename(&log, dir.join("headless.log.1")); // one older generation is kept
+    }
+    let log = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(log)?;
     let mut c = Command::new(std::env::current_exe()?);
     c.args(["daemon", "--headless"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
     // own session: the daemon and its panes outlive this ssh session's bridge

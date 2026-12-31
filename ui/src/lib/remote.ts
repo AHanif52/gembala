@@ -4,8 +4,11 @@
 export const SLOT = 1_000_000;
 
 /// A host as saved in layout.json: ssh name (alias or user@host), gembala path there when not on PATH, id slot.
-export type Host = { name: string; bin?: string; slot: number };
-export type HostState = "connecting" | "ok" | "lost" | "outdated";
+/// `label` = the name shown (the ssh name stays the address), `off` = kept but not connected; its panes go on over there.
+export type Host = { name: string; bin?: string; slot: number; label?: string; off?: boolean };
+export type HostState = "connecting" | "ok" | "lost" | "outdated" | "off";
+export const hostLabel = (h: Host) => h.label || h.name;
+export const cleanLabel = (s: unknown) => (typeof s === "string" ? s.replace(/\p{Cc}/gu, " ").trim().slice(0, 40) : "");
 
 export const slotOf = (pane: number) => (pane >= SLOT ? Math.floor(pane / SLOT) : 0);
 export const nextSlot = (hosts: Host[]) => Math.max(0, ...hosts.map((h) => h.slot)) + 1;
@@ -20,7 +23,8 @@ export function cleanHosts(v: unknown): Host[] {
   for (const h of Array.isArray(v) ? v : []) {
     if (!h || typeof h.name !== "string" || !hostNameOk(h.name) || !Number.isInteger(h.slot) || h.slot < 1 || h.slot >= SLOT) continue;
     if (out.some((x) => x.name === h.name || x.slot === h.slot)) continue;
-    out.push(binOk(h.bin) ? { name: h.name, bin: h.bin, slot: h.slot } : { name: h.name, slot: h.slot });
+    const label = cleanLabel(h.label);
+    out.push({ name: h.name, slot: h.slot, ...(binOk(h.bin) ? { bin: h.bin } : {}), ...(label && label !== h.name ? { label } : {}), ...(h.off === true ? { off: true } : {}) });
   }
   return out;
 }

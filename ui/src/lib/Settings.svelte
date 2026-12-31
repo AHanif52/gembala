@@ -9,7 +9,7 @@
   import { pretty, type Account, type Agent, type Config, type Profile, type Ui } from "./config";
   import { newer, type Upd } from "./update";
   import { lineDiff } from "./diff";
-  import { ramLine, shortFp, type Consoles, type HostItem, type HostStats, type PairList } from "./hosts";
+  import { DISK_LOW, gb, ramLine, shortFp, type Consoles, type HostItem, type HostStats, type PairList } from "./hosts";
   import RecipeSummary from "./RecipeSummary.svelte";
   import type { AiAsk, AiDraft } from "./harness";
   import { errText, loc, t, tn, tOr } from "./i18n/state.svelte";
@@ -41,6 +41,10 @@
     onRemoveHost = () => {},
     onReconnect = () => {},
     consoles = {},
+    hostsStart = true,
+    onHostsStart = () => {},
+    onHostOff = () => {},
+    onHostRename = () => {},
     appVer = "",
     hostUpd = {},
     onHostUpdate = () => {},
@@ -71,6 +75,10 @@
     onRemoveHost?: (name: string) => void;
     onReconnect?: (name: string) => void;
     consoles?: Record<string, Consoles>;
+    hostsStart?: boolean;
+    onHostsStart?: (on: boolean) => void;
+    onHostOff?: (name: string, off: boolean) => void;
+    onHostRename?: (name: string, label: string) => void;
     appVer?: string;
     hostUpd?: Record<string, { state: "wait" | "busy" | "error"; err?: string }>; // FR-114: updating a host's gembala
     onHostUpdate?: (name: string, wait: boolean) => void;
@@ -264,6 +272,11 @@
   let hostAuto = $state<Record<string, { systemd: boolean; unit: boolean }>>({});
   let hostErr = $state("");
   let hostDelAsk = $state("");
+  let hostName = $state<{ host: string; to: string } | null>(null); // FR-114 (9): the shown name being typed
+  function saveHostName() {
+    if (hostName) onHostRename(hostName.host, hostName.to);
+    hostName = null;
+  }
   let devDelAsk = $state("");
   const hostStateCls = (s: HostItem["state"]) => (s === "ok" ? "approved" : s === "outdated" ? "broken" : "changed");
   const pairDate = (since: number) => (since ? new Date(since * 1000).toLocaleDateString(loc(), { day: "numeric", month: "short", year: "numeric" }) : "");
@@ -1532,10 +1545,14 @@
         {#if hostErr}<div class="errs" role="alert"><span>{hostErr}</span></div>{/if}
         <section>
           {#each hosts as h (h.name)}
-            {@const sub = [hostVer[h.name] ? `gembala ${hostVer[h.name]}` : "", h.bin && h.bin !== "gembala" ? h.bin : ""].filter(Boolean).join(" · ")}
+            {@const sub = [h.label ? h.name : "", hostVer[h.name] ? `gembala ${hostVer[h.name]}` : "", h.bin && h.bin !== "gembala" ? h.bin : ""].filter(Boolean).join(" · ")}
             <div class="row">
               <span>
-                <span class="name">{h.name} <span class="st {hostStateCls(h.state)}">{t(`set.host.st.${h.state}`)}</span></span>
+                <span class="name">{#if hostName?.host === h.name}
+                  <!-- svelte-ignore a11y_autofocus -->
+                  <input class="hostname" autofocus maxlength="40" bind:value={hostName.to} aria-label={t("set.host.rename")} placeholder={h.name}
+                    onkeydown={(e) => { if (e.key === "Enter") saveHostName(); else if (e.key === "Escape") (e.stopPropagation(), (hostName = null)); }} onblur={saveHostName} />
+                {:else}{h.label || h.name}{/if} <span class="st {hostStateCls(h.state)}">{t(`set.host.st.${h.state}`)}</span></span>
                 {#if sub}<small>{sub}</small>{/if}
               </span>
               {#if hostDelAsk === h.name}
@@ -1549,6 +1566,8 @@
                   {#if h.state === "lost" || h.state === "outdated"}
                     <button class="mini" onclick={() => onReconnect(h.name)}>{t("set.host.reconnect")}</button>
                   {/if}
+                  <button class="mini" onclick={() => (hostName = { host: h.name, to: h.label || h.name })}>{t("set.host.rename")}</button>
+                  <button class="mini" onclick={() => onHostOff(h.name, h.state !== "off")}>{t(h.state === "off" ? "set.host.turnOn" : "set.host.turnOff")}</button>
                   <button class="mini danger" onclick={() => (hostDelAsk = h.name)}>{t("set.host.remove")}</button>
                 </span>
               {/if}
@@ -1556,6 +1575,12 @@
           {:else}
             <div class="row"><span>{t("set.host.empty")}</span></div>
           {/each}
+          {#if hosts.length}
+            <div class="row">
+              <span class="grow">{t("set.host.start")}<small>{t("set.host.startSub")}</small></span>
+              <input type="checkbox" role="switch" checked={hostsStart} onchange={(e) => onHostsStart(e.currentTarget.checked)} aria-label={t("set.host.start")} />
+            </div>
+          {/if}
         </section>
         {#each hosts.filter((h) => h.state === "ok") as h (h.name)}
           {@const pl = hostPairs[h.name]}
@@ -1565,7 +1590,7 @@
           {@const hu = hostUpd[h.name]}
           {#if old || hu}
             <!-- FR-114 (TECH 62.7): the daemon there is older than this app -->
-            <h4>{t("set.host.upd", { host: h.name })}</h4>
+            <h4>{t("set.host.upd", { host: h.label || h.name })}</h4>
             <section>
               <div class="row">
                 <span class="grow">
@@ -1583,13 +1608,19 @@
           {/if}
           {#if hs || au}
             <!-- FR-125: what the machine can carry, and whether its daemon comes back after a restart -->
-            <h4>{t("set.host.machine", { host: h.name })}</h4>
+            <h4>{t("set.host.machine", { host: h.label || h.name })}</h4>
             <section>
               {#if hs}
                 {@const ram = ramLine(hs)}
                 <div class="row">
                   <span class="grow">{t("set.host.ram")}<small>{t("set.host.ramSub", { n: hs.agents.suggested, max: hs.agents.max })}</small></span>
                   <span class="m nowrap">{t("set.host.ramOf", ram)}{hs.asleep ? ` · ${t("set.host.asleepN", { n: hs.asleep })}` : ""}</span>
+                </div>
+              {/if}
+              {#if hs?.disk}
+                <div class="row">
+                  <span class="grow">{t("set.host.disk")}<small>{t(hs.disk.available < DISK_LOW ? "err.disk_low" : "set.host.diskSub")}</small></span>
+                  <span class="m nowrap">{t("set.host.diskLeft", { left: gb(hs.disk.available), total: gb(hs.disk.total) })}</span>
                 </div>
               {/if}
               {#if hs?.idle_sleep !== undefined}
@@ -1639,7 +1670,7 @@
             </section>
           {/if}
           <h4>
-            {t("set.host.devices", { host: h.name })}<span class="hint">{t("set.host.devicesSub")}</span>
+            {t("set.host.devices", { host: h.label || h.name })}<span class="hint">{t("set.host.devicesSub")}</span>
             {#if pl?.fp}<span class="m hfp">{t("set.host.fp", { fp: shortFp(pl.fp) })}</span>{/if}
           </h4>
           <section>
@@ -2162,6 +2193,15 @@
     color: var(--muted);
     font-size: 12px;
     font-weight: 400;
+  }
+  .hostname {
+    width: 180px;
+    padding: 2px 6px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--bg);
+    color: var(--fg);
+    font: inherit;
   }
   .m.sshcode {
     display: block;

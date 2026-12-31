@@ -4181,6 +4181,9 @@ fn save_logs_loop(st: Arc<State>) {
         }
         thread::sleep(Duration::from_secs(15));
         save_logs(&st, &mut saved);
+        if st.headless && n % 40 == 0 {
+            history::cap(200 << 20); // every 10 minutes
+        }
         hostpanes::save(&st);
         hostpanes::idle(&st, &mut low);
     }

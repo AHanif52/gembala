@@ -66,6 +66,11 @@ fn disk(path: &Path) -> Option<(u64, u64)> {
     (unsafe { libc::statvfs(c.as_ptr(), &mut s) } == 0).then(|| (s.f_blocks as u64 * s.f_frsize as u64, s.f_bavail as u64 * s.f_frsize as u64))
 }
 
+/// (total, left) of the home folder's filesystem; a provider that shows the parent machine's disk here makes it too large
+fn home_disk() -> Option<(u64, u64)> {
+    disk(Path::new(&std::env::var_os("HOME")?))
+}
+
 pub fn stats(st: &State) -> Res {
     if !st.headless {
         return Err("not_headless");
@@ -74,13 +79,11 @@ pub fn stats(st: &State) -> Res {
     let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let (saran, mentok) = limits(total);
     let panes: Vec<Value> = st.panes.lock().unwrap().iter().filter_map(|(id, p)| Some(json!({"pane": id, "rss": session_rss(p.terminal().ok()?.sid)}))).collect();
-    // the home folder's filesystem; a provider that shows the parent machine's disk here makes this number too large
-    let disk = std::env::var_os("HOME").and_then(|h| disk(Path::new(&h)));
     let load: Option<f64> = std::fs::read_to_string("/proc/loadavg").ok().and_then(|l| l.split_whitespace().next()?.parse().ok());
     Ok(json!({
         "ram": {"total": total, "available": avail},
         "swap": {"total": field(&meminfo, "SwapTotal").unwrap_or(0) * 1024, "free": field(&meminfo, "SwapFree").unwrap_or(0) * 1024},
-        "disk": disk.map(|(t, a)| json!({"total": t, "available": a})),
+        "disk": home_disk().map(|(t, a)| json!({"total": t, "available": a})),
         "load": load,
         "agents": {"suggested": saran, "max": mentok},
         "panes": panes,
@@ -111,6 +114,10 @@ pub fn admit(running: u64, total: u64, avail: u64, over: bool) -> Result<(), &'s
 pub fn guard(st: &State, over: bool) -> Result<(), &'static str> {
     if !st.headless {
         return Ok(());
+    }
+    // an agent that can't write its session loses it; a shell pane still opens, to clean up with
+    if home_disk().is_some_and(|(_, left)| left < 500 * MB) {
+        return Err("disk_low");
     }
     let Some((total, avail)) = mem() else { return Ok(()) };
     let running = st.panes.lock().unwrap().values().filter(|p| p.agent != "shell" && !p.exited.load(Ordering::Relaxed) && !p.closing.load(Ordering::Relaxed)).count();

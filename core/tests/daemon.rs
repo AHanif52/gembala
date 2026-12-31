@@ -891,7 +891,8 @@ fn baris_terlalu_panjang_ditutup() {
     let mut ui = Cli::ui(&d);
     let big = format!("{{\"id\":1,\"method\":\"layout.save\",\"params\":{{\"layout\":{{\"x\":\"{}\"}}}}}}\n", "x".repeat(17 * 1024 * 1024));
     let _ = ui.w.write_all(big.as_bytes());
-    let v = ui.recv();
+    // an event (`update.changed`) may come first
+    let v = std::iter::repeat_with(|| ui.recv()).find(|v| v.get("event").is_none()).unwrap();
     assert_eq!(v["error"]["code"], "line_too_long", "{v}");
     let mut rest = String::new();
     assert_eq!(ui.r.read_line(&mut rest).unwrap_or(0), 0, "koneksi harus ditutup");
@@ -4025,7 +4026,10 @@ impl Bridge {
     fn call(&mut self, method: &str, params: Value) -> Value {
         self.id += 1;
         let req = json!({"id": self.id, "method": method, "params": params});
-        writeln!(self.child.stdin.as_mut().unwrap(), "{req}").unwrap();
+        // the bridge may be gone already when the daemon ended this session: the same answer as a closed one
+        if writeln!(self.child.stdin.as_mut().unwrap(), "{req}").is_err() {
+            return Value::Null;
+        }
         loop {
             let mut l = String::new();
             if self.r.read_line(&mut l).unwrap_or(0) == 0 {

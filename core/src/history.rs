@@ -294,6 +294,26 @@ pub fn sweep_in(dir: &Path) {
     }
 }
 
+/// FR-125 (TECH 69.6): a host's disk is small. Over `max` bytes in all, the files written longest ago go first.
+pub fn cap(max: u64) {
+    cap_in(&dir(), max);
+}
+
+fn cap_in(dir: &Path, max: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<_> = entries.flatten().filter_map(|e| e.metadata().ok().filter(|m| m.is_file()).and_then(|m| Some((m.modified().ok()?, m.len(), e.path())))).collect();
+    let mut total: u64 = files.iter().map(|f| f.1).sum();
+    files.sort();
+    for (_, len, path) in files {
+        if total <= max {
+            break;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            total -= len;
+        }
+    }
+}
+
 /// FR-61: the account owning a Claude session is guessed from the resume command in history (`claude-kantor --resume <id>` = "kantor",
 /// `claude --resume <id>` = "" Utama), newest block wins. For sessions started before owners were recorded.
 pub fn resume_account(id: &str) -> Option<String> {
@@ -325,6 +345,22 @@ fn resume_account_in(dir: &Path, id: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oldest_history_goes_first_over_the_cap() {
+        let d = std::env::temp_dir().join(format!("gembala-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for (name, age) in [("old", 300), ("mid", 200), ("new", 100)] {
+            let f = std::fs::File::create(d.join(name)).unwrap();
+            f.set_len(100).unwrap();
+            f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(age)).unwrap();
+        }
+        cap_in(&d, 300);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 3);
+        cap_in(&d, 250);
+        assert!(!d.join("old").exists() && d.join("mid").exists() && d.join("new").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn penanda_blok() {

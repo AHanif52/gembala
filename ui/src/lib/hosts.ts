@@ -17,7 +17,8 @@ export const hostQuiet = (infos: ({ status?: string; busy?: string | null } | nu
 export type HostItem = {
   name: string;
   bin: string;
-  state: "ok" | "lost" | "outdated" | "connecting";
+  state: "ok" | "lost" | "outdated" | "connecting" | "off";
+  label?: string;
 };
 
 export type PairEntry = { id: string; name: string; since: number };
@@ -272,7 +273,11 @@ export function evaluateHostFlow(input: HostFlowInput): HostFlowView {
 }
 
 /// FR-125: `host.stats` of a connected host, sizes in bytes. A host older than this method has none.
-export type HostStats = { ram: { total: number; available: number }; agents: { suggested: number; max: number }; asleep: number; idle_sleep?: number; panes: { pane: number; rss: number }[] };
+export type HostStats = { ram: { total: number; available: number }; agents: { suggested: number; max: number }; asleep: number; idle_sleep?: number; disk?: { total: number; available: number } | null; panes: { pane: number; rss: number }[] };
+
+/// Under this much free disk a host starts no agent (hoststats.rs)
+export const DISK_LOW = 500 * 1024 ** 2;
+export const gb = (bytes: number): string => ((n) => (n < 10 ? n.toFixed(1) : String(Math.round(n))))(bytes / 1024 ** 3);
 
 /// "0.6 of 1 GB": one decimal under 10 GB, none above; the total is rounded up to what the plan is sold as (953 MB = 1 GB).
 export function ramLine(s: Pick<HostStats, "ram">): { used: string; total: string } {
