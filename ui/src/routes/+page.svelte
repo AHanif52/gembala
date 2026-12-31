@@ -8,7 +8,6 @@
   import HostDialog from "$lib/HostDialog.svelte";
 import changelog from "../../../CHANGELOG.md?raw";
 import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew";
-  import Rail from "$lib/Rail.svelte";
   import Sidebar from "$lib/Sidebar.svelte";
   import { AGENTS, GLYPH, type Tab, type Ws } from "$lib/sidebar";
   import Changes from "$lib/Changes.svelte";
@@ -218,7 +217,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let cfgSeen = $state(""); // config errors already dismissed (FR-42 card)
   let picker = $state<{ items: (Profile & { missing: boolean; key: string; label: string; account?: string })[]; sel: number } | null>(null);
   let sidebar = $state(true);
-  let sideW = $state(220); // FR-52: sidebar width, saved in the layout
+  const SIDE_MIN = 240;
+  let sideW = $state(280); // FR-52: sidebar width, saved in the layout
   let pal = $state<{ q: string; sel: number; keys: [string, string, string][] } | null>(null); // FR-39 palet
   /// `line` = insertion line (screen coordinates) where it drops
   let dragging = $state<{ kind: "tab" | "ws"; wi: number; ti: number; over: { wi: number; ti: number }; line: { top: number; left: number; width: number } } | null>(null);
@@ -328,12 +328,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     return age ? `${word}${stat(p) === "blocked" ? " · " : " "}${age}` : word;
   };
   const helperBlocked = (t: Tab) => meta[t.focus]?.status === "blocked";
-  /// one rail row (FR-116); Sederhana spells the duration out, a clock time ("done 10:14") stays
-  const relInfo = (t: Tab) => {
-    const { word, age } = statusParts(t.focus);
-    // what it asks for (a tool name) is in the tooltip and the "Needs you" box; here it would push the name out
-    return { dot: helperDot(t), word: stat(t.focus) === "blocked" ? kindText(blockedKindOf(t.focus), "") : word, age: simple && age && meta[t.focus]?.status !== "done" ? tt("rel.ageSimple", { time: age }) : age };
-  };
+  /// a blocked pane in two words; what it asks for (a tool name) is in the tooltip and the "Needs you" box
+  const needWord = (p: number) => kindText(blockedKindOf(p), "");
   const hostName = (p: number) => hostOf(p)?.name ?? tt("host.thisMac");
   /// FR-116 item 5. A helper that moves to another workspace loses its owner (moveTab), so today only the host can differ
   const relLink = (w: Ws, owner: number, child: number) => crossLink({ ws: w.name, host: hostName(owner) }, { ws: w.name, host: hostName(child) });
@@ -2276,7 +2272,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
   /// FR-52: lebar sidebar diseret
   function dragSide(e: PointerEvent) {
-    const move = (m: PointerEvent) => (sideW = Math.min(480, Math.max(160, m.clientX - 44)));
+    const move = (m: PointerEvent) => (sideW = Math.min(480, Math.max(SIDE_MIN, m.clientX)));
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
@@ -2653,6 +2649,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
   /// FR-114: sidebar groups, this Mac first (mockup 42); none while no host is added
   const hostGroups = $derived([{ key: "", name: tt("host.thisMac") }, ...hosts.map((h) => ({ key: h.name, name: h.name }))]);
+  /// the cut-host card on a pane; the sidebar has its own box
   const hostLine = (name: string) => {
     const st = hostState[name];
     if (st === "ok") return tt("host.on");
@@ -2804,7 +2801,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       for (const p of alive) wss[0].tabs.push({ id: uid(), title: "", tree: { pane: p }, focus: p });
       const a = saved.at ?? {};
       at = wss[a.ws]?.tabs[a.tab] ? { ws: a.ws, tab: a.tab } : { ws: 0, tab: 0 };
-      if (typeof saved.side === "number") sideW = Math.min(480, Math.max(160, saved.side));
+      if (typeof saved.side === "number") sideW = Math.min(480, Math.max(SIDE_MIN, saved.side));
       if (typeof saved.panel === "number") panelW = Math.min(1600, Math.max(320, saved.panel));
       for (const h of hosts) void connectHost(h);
       return;
@@ -2976,7 +2973,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   /// dot color of a strip row: the same colors as the bell (FR-87), so one kind looks the same everywhere
   const dotOf = (k: NeedRow["kind"]) => (k === "password" ? "password" : k === "answer" ? "answer" : k === "message" || k === "open" || k === "reply" || k === "stuck" || k === "held" || k === "gate" || k === "ship" ? "approve" : "permission");
-  /// the bold first line: `agent · task` in Sederhana (like the tab), `shell-9 · task` in Lengkap; a gate is the run's name
+  /// who asks, before the sentence ("claude-13 asks to edit"); a message row already names its sender in the title
+  function needWho(r: NeedRow) {
+    if (r.pane == null || r.kind === "message" || r.kind === "open" || r.kind === "reply" || r.kind === "held" || r.kind === "stuck") return "";
+    const who = simple ? agentName(meta[r.pane]?.profile) : (meta[r.pane]?.name ?? "");
+    return who === needTitle(r) ? "" : who;
+  }
+  /// the bold first line: what the tab is called; a gate is the run's name
   function needTitle(r: NeedRow) {
     if (r.kind === "message" || r.kind === "open" || r.kind === "reply" || r.kind === "held") {
       if (simple) return whoOf(r.params.from);
@@ -2987,9 +2990,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const tabT = tabOf(r.pane);
     // the agent's own task label (FR-69), else a tab name a person gave it
     const task = labels[r.pane] || tabT?.title || "";
-    if (!simple) return `${m?.name ?? ""}${task || needAgent(r) ? ` · ${task || agentName(m?.profile)}` : ""}`;
-    const who = m?.agent === "shell" ? tt("need.terminal") : agentName(m?.profile) || needAgent(r);
-    return `${who}${task ? ` · ${task}` : ""}`;
+    if (task) return task;
+    if (!simple) return m?.name ?? "";
+    return m?.agent === "shell" ? tt("need.terminal") : agentName(m?.profile) || needAgent(r);
   }
   /// second line (Lengkap only): which workspace the row lives in, when there's more than one
   function needSub(r: NeedRow) {
@@ -3514,13 +3517,30 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   });
   /// what Sidebar.svelte calls (FR-119, TECH 70.3): the page keeps state and actions, the sidebar draws
   const sideFn = {
-    acctOf, addHostWorkspace, addWorkspace, agentLabel, agentOf, ago, asDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
-    dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostLine, hostName, jumpTo, needCountIn, needIcon,
-    needSub, needTitle, newTab, openPalette, openTab, paneAgent, profileMenu, relInfo, relLink, rowParams, saveEdit, sendNow,
-    showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, stText, tabMenu, tabStatus, title, where, worst, wsMenu, wsPane,
+    acctOf, addHostWorkspace, addWorkspace, agentLabel, ago, asDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
+    dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostName, jumpTo, needCountIn, needIcon,
+    needSub, needTitle, needWho, needWord, newTab, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowParams, saveEdit, sendNow,
+    showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, statusParts, tabMenu, tabStatus, title, wsMenu, wsPane,
     newTask: () => (newTask = true),
-    toggleFlow: () => ((drawer = false), (flow = !flow)),
+    openFlow: (wi: number) => {
+      const same = at.ws === wi;
+      if (!same) at = { ws: wi, tab: 0 };
+      drawer = false;
+      flow = !(same && flow);
+    },
   };
+  const dark = $derived((ui.theme === "system" ? (systemLight ? "light" : "dark") : ui.theme) === "dark");
+  /// FR-102/FR-119: the foot of the sidebar
+  const sideFoot = $derived({
+    rows: usageRows, installed, accounts: cfg?.values.accounts ?? [], active: usageActive, simple, tg, unseen, bell, dark,
+    showHint: !confirm && !picker && !askMode && !linkAsk && !settingsOpen && meta[tab?.focus ?? 0]?.status !== "blocked", resetHints: hintReset,
+    onbell: () => (bell = !bell),
+    ontelegram: () => ((settingsSec = "telegram"), (settingsOpen = true)),
+    ontheme: () => void call("config.set", { section: "ui", key: "theme", value: dark ? "light" : "dark" }).catch(() => {}),
+    onsettings: () => (settingsOpen = true),
+  });
+  /// where the panes start: right of the sidebar
+  const left = $derived(sidebar ? sideW : 0);
 </script>
 
 {#snippet icon(name: string)}
@@ -3566,14 +3586,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   {/if}
 {/snippet}
 
-<Rail rows={usageRows} {installed} accounts={cfg?.values.accounts ?? []} active={usageActive} {simple} full={fullscreen} {tg} {unseen} {bell}
-  showHint={!confirm && !picker && !askMode && !linkAsk && !settingsOpen && meta[tab?.focus ?? 0]?.status !== "blocked"} resetHints={hintReset}
-  onsearch={openPalette} ontask={() => (newTask = true)} onbell={() => (bell = !bell)}
-  ontelegram={() => ((settingsSec = "telegram"), (settingsOpen = true))} onsettings={() => (settingsOpen = true)} />
 {#if sidebar}
   <Sidebar bind:wss bind:editing bind:updOpen {at} {meta} {hosts} {hostGroups} {hostState} {hostTry} {runs} {needList} {order} {rtabs} {showKey}
-    {previews} showPreview={!!ui.sidebar_preview} {dragging} {latestHelper} {helperTip} asking={!!(confirm || picker || askMode || linkAsk)}
-    mdPane={mdPanel && mdDirty ? mdPanel.pane : null} {simple} full={fullscreen} {now} {upd} {updNew} {appVer} width={sideW} {icon} fn={sideFn} />
+    {previews} showPreview={!!ui.sidebar_preview} {labels} {dragging} {latestHelper} {helperTip} asking={!!(confirm || picker || askMode || linkAsk)}
+    mdPane={mdPanel && mdDirty ? mdPanel.pane : null} {simple} full={fullscreen} {now} {upd} {updNew} {appVer} width={sideW} foot={sideFoot} fn={sideFn} />
 {/if}
 {#if bell}
   <!-- FR-76: bell stays available even when the sidebar is hidden. -->
@@ -3617,7 +3633,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 {#if gridOwner && ws}
   {@const go = gridOwner}
   <!-- FR-101 varian B: strip over the grid, one chip per pane (drag = reorder, ✕ = out of the grid) -->
-  <div class="helper-head gstrip" style:left={sidebar ? `${sideW + 44}px` : "44px"} style:top={sidebar ? "0" : "28px"} style:right="{rightPad}px">
+  <div class="helper-head gstrip" style:left="{left}px" style:top={sidebar ? "0" : "28px"} style:right="{rightPad}px">
     {#each gridTabs as t, i (t.id)}
       {@const ag = paneAgent(t.focus)}
       <div class="gchip" class:on={tab?.id === t.id} class:blocked={helperBlocked(t)} class:dropl={chipDrag && chipDrag.over === i && chipDrag.from > i} class:dropr={chipDrag && chipDrag.over === i && chipDrag.from < i}
@@ -3638,7 +3654,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     <button class="mini" onclick={singleScreen}>{simple ? tt("grid.singleSimple") : tt("grid.single")}</button>
   </div>
 {:else if owner && ws}
-  <div class="helper-head" style:left={sidebar ? `${sideW + 44}px` : "44px"} style:top={sidebar ? "0" : "28px"} style:right="{rightPad}px">
+  <div class="helper-head" style:left="{left}px" style:top={sidebar ? "0" : "28px"} style:right="{rightPad}px">
     <button class="mini" onclick={() => openTab(at.ws, owner)}>← {title(owner)}</button>
     <span>› {simple ? tt("helper.simple", { name: title(owner) }) : tab ? title(tab) : ""}</span>
     <button class="mini" onclick={openJejerin}>▦ {tt("helper.jejerin")}</button>
@@ -3650,7 +3666,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     {@const kids = helpersOf(jo)}
     {@const n = jejerin.ids.length + 1}
     <div class="jback" onpointerdown={() => (jejerin = null)} role="presentation"></div>
-    <div class="jejerin" style:left={jejerin.pos ? `${jejerin.pos.left}px` : sidebar ? `${sideW + 56}px` : "56px"} style:top={jejerin.pos ? `${jejerin.pos.top}px` : sidebar ? "36px" : "64px"} role="dialog" aria-label={tt("helper.jejerin")}>
+    <div class="jejerin" style:left={`${jejerin.pos?.left ?? left + 12}px`} style:top={jejerin.pos ? `${jejerin.pos.top}px` : sidebar ? "36px" : "64px"} role="dialog" aria-label={tt("helper.jejerin")}>
       <b>{tt("helper.jejerinTitle")}</b>
       {#each kids as k (k.id)}
         {@const on = jejerin.ids.includes(k.id)}
@@ -3675,7 +3691,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     </div>
   {/if}
 {/if}
-<div class="grid" style:left={sidebar ? `${sideW + 44}px` : "44px"} style:top={sidebar ? (owner || gridOwner ? "32px" : "0") : (owner || gridOwner ? "60px" : "28px")} style:right="{rightPad}px" bind:this={box}>
+<div class="grid" style:left="{left}px" style:top={sidebar ? (owner || gridOwner ? "32px" : "0") : (owner || gridOwner ? "60px" : "28px")} style:right="{rightPad}px" bind:this={box}>
   {#if ws && !tab}
     <div class="empty">
       <span>{tt("main.wsEmpty", { name: ws.name })}</span>
@@ -4582,7 +4598,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
 <!-- 3b: builder tabs stay mounted (their edits survive a switch to a pane tab) and are only shown while current -->
 {#each rtabs as r (r.key)}
-  <div class="rpane" hidden={showKey !== r.key} style:left={sidebar ? `${sideW + 44}px` : "44px"} style:top={sidebar ? "0" : "28px"} style:right="{rightPad}px">
+  <div class="rpane" hidden={showKey !== r.key} style:left="{left}px" style:top={sidebar ? "0" : "28px"} style:right="{rightPad}px">
     <RecipeBuilder id={r.rid} tpl={r.tpl} names={agentNames} {simple} profiles={stepProfiles} active={showKey === r.key} onformulate={(profile, need) => formulateStep(r.key, profile, need)} onopenpane={jumpTo} onduplicate={(rid) => openRecipeTab(rid)} bind:this={rrefs[r.key]}
       onstate={(x) => (rtabs = patchRecipe(rtabs, r.key, x))} onclose={() => dropRecipe(r.key)} />
   </div>
@@ -4680,12 +4696,18 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     --tx-gemini: #4285f4;
     --tx-agy: #a78bfa;
     --dot-amber: #fbbf24; /* dots and fills that mean "needs you": 3:1 is enough there, so light keeps them orange, not brown */
+    --dot-idle: #6e6e6e;
+    /* FR-119: the sidebar's own surfaces: agent boxes and search, the tab on screen, thin lines, the "needs you" box */
+    --field: #1d1d1d;
+    --on: #242424;
+    --rail: #2c2c2c;
+    --need-bg: #2a2313;
+    --need-btn: #fbbf24;
+    --need-fg: #1a1204;
     --accent: #3b82f6; /* borders, switches, selection; text uses --tx-blue */
     --pri-bg: #1e3a8a;
     --pri-line: #1d4ed8;
     --pri-fg: #dbeafe;
-    --ws-mix: #ffffff;
-    --ws-base: var(--bg);
     --diff-add-bg: #165b35;
     --diff-del-bg: #782c36;
   }
@@ -4710,12 +4732,17 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     --tx-gemini: #1d4f9e;
     --tx-agy: #54399b;
     --dot-amber: #a85a08;
+    --dot-idle: #76737a;
+    --field: #e6e4e1;
+    --on: #f4f2f0;
+    --rail: #c0bdb7;
+    --need-bg: #f0e1bf;
+    --need-btn: #e8b23e;
+    --need-fg: #1a1204;
     --accent: #2f6db8;
     --pri-bg: #1d5290;
     --pri-line: #1d5290;
     --pri-fg: #ffffff;
-    --ws-mix: #000000;
-    --ws-base: transparent;
     --diff-add-bg: #cfe0cc;
     --diff-del-bg: #ecd0cc;
   }
@@ -5044,13 +5071,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /* FR-76: bell panel stays beside the rail when the sidebar is hidden. */
   .notes {
     position: fixed;
-    left: 52px;
-    bottom: 40px;
+    left: 8px;
+    bottom: 46px;
     z-index: 7;
     display: flex;
     flex-direction: column;
     width: 380px;
-    max-width: calc(100vw - 60px);
+    max-width: calc(100vw - 16px);
     max-height: min(560px, calc(100vh - 80px));
     border: 1px solid var(--line);
     border-radius: 8px;

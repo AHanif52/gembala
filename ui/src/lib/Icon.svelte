@@ -1,0 +1,47 @@
+<script module lang="ts">
+  // FR-119: the line icons of the rework screens (Lucide, ISC license), drawn as strokes so they take the text color.
+  const box = (x: number, y: number, w: number, h: number, r = 2) =>
+    `M${x + r} ${y}h${w - 2 * r}a${r} ${r} 0 0 1 ${r} ${r}v${h - 2 * r}a${r} ${r} 0 0 1-${r} ${r}h-${w - 2 * r}a${r} ${r} 0 0 1-${r}-${r}v-${h - 2 * r}a${r} ${r} 0 0 1 ${r}-${r}z`;
+  const ring = (x: number, y: number, r: number) => `M${x - r} ${y}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0-${2 * r} 0`;
+  const PATH = {
+    laptop: `${box(3, 4, 18, 12)}M2 20h20`,
+    server: `${box(2, 2, 20, 8)}${box(2, 14, 20, 8)}M6 6h.01M6 18h.01`,
+    plus: "M5 12h14M12 5v14",
+    search: `${ring(11, 11, 8)}M21 21l-4.3-4.3`,
+    hand: "M18 11V6a2 2 0 0 0-4 0M14 10V4a2 2 0 0 0-4 0v2M10 10.5V6a2 2 0 0 0-4 0v8M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15",
+    check: "M20 6 9 17l-5-5",
+    message: "M7.9 20A9 9 0 1 0 4 16.1L2 22Z",
+    timer: `M10 2h4M12 14l3-3${ring(12, 14, 8)}`,
+    terminal: "M4 17l6-6-6-6M12 19h8",
+    columns: `${box(3, 3, 18, 18)}M12 3v18`,
+    grid: `${box(3, 3, 18, 18)}M3 12h18M12 3v18`,
+    workflow: `${box(3, 3, 8, 8)}M7 11v4a2 2 0 0 0 2 2h4${box(13, 13, 8, 8)}`,
+    down: "M6 9l6 6 6-6",
+    right: "M9 18l6-6-6-6",
+    up: "M5 12l7-7 7 7M12 19V5",
+    cut: "M12 20h.01M8.5 16.429a5 5 0 0 1 7 0M5 12.859a10 10 0 0 1 5.17-2.69M19 12.859a10 10 0 0 0-2.007-1.523M2 8.82a15 15 0 0 1 4.177-2.643M22 8.82a15 15 0 0 0-11.288-3.764M2 2l20 20",
+    sun: `${ring(12, 12, 4)}M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41`,
+    moon: "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z",
+    bell: "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0",
+    phone: `${box(5, 2, 14, 20)}M12 18h.01`,
+    gear: `M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z${ring(12, 12, 3)}`,
+    send: "M22 2l-7 20-4-9-9-4ZM22 2 11 13",
+    plan: "M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7ZM14 2v4a2 2 0 0 0 2 2h4M9 15l2 2 4-4",
+    bot: `M12 8V4H8${box(4, 8, 16, 12)}M2 14h2M20 14h2M15 13v2M9 13v2`,
+    x: "M18 6 6 18M6 6l12 12",
+  };
+  export type IconName = keyof typeof PATH;
+</script>
+
+<script lang="ts">
+  let { name, size = 12 }: { name: IconName; size?: number } = $props();
+</script>
+
+<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={PATH[name]} /></svg>
+
+<style>
+  svg {
+    display: block;
+    flex: none;
+  }
+</style>

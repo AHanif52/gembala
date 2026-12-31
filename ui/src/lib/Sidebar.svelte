@@ -1,8 +1,10 @@
 <script lang="ts">
-  // FR-119 (TECH 70.3): the sidebar. State and actions stay with the page; they arrive as props and in `fn`.
+  // FR-119 (TECH 70.3, pen 54 and 48R): the sidebar. State and actions stay with the page; they arrive as props and in `fn`.
   import { invoke } from "@tauri-apps/api/core";
-  import type { Snippet } from "svelte";
+  import AgentBox from "$lib/AgentBox.svelte";
+  import Icon, { type IconName } from "$lib/Icon.svelte";
   import NeedStrip from "$lib/NeedStrip.svelte";
+  import SideFoot, { type FootProps } from "$lib/SideFoot.svelte";
   import type { NeedRow } from "$lib/attention";
   import { live as runLive, type Snap } from "$lib/harness";
   import { loc, t as tt, tn as ttn, tOr } from "$lib/i18n/state.svelte";
@@ -10,14 +12,14 @@
   import { panes } from "$lib/layout";
   import type { RTab } from "$lib/recipe-builder";
   import type { Host, HostState } from "$lib/remote";
-  import { AGENTS, GLYPH, type Tab, type Ws } from "$lib/sidebar";
-  import { crossLink, needsUser, ownerDot, relRows } from "$lib/subtabs";
+  import { AGENTS, paneState, stageBar, statusCounts, type Tab, type Ws } from "$lib/sidebar";
+  import { crossLink, ownerDot, relRows } from "$lib/subtabs";
   import { noteLines, upgradeCmd, type Upd } from "$lib/update";
 
   let {
     wss = $bindable(), editing = $bindable(), updOpen = $bindable(),
-    at, meta, hosts, hostGroups, hostState, hostTry, runs, needList, order, rtabs, showKey, previews, showPreview, dragging,
-    latestHelper, helperTip, asking, mdPane, simple, full, now, upd, updNew, appVer, width, icon, fn,
+    at, meta, hosts, hostGroups, hostState, hostTry, runs, needList, order, rtabs, showKey, previews, showPreview, labels, dragging,
+    latestHelper, helperTip, asking, mdPane, simple, full, now, upd, updNew, appVer, width, foot, fn,
   }: {
     wss: Ws[];
     editing: { kind: "tab" | "ws" | "pane"; id: string; value: string } | null;
@@ -35,6 +37,7 @@
     showKey: string | null;
     previews: Record<number, string>;
     showPreview: boolean;
+    labels: Record<number, string>; // FR-69: what the agent says it is doing
     dragging: { kind: "tab" | "ws"; wi: number; ti: number; over: { wi: number; ti: number }; line: { top: number; left: number; width: number } } | null;
     latestHelper: { id: string; parent: string } | null;
     helperTip: boolean;
@@ -47,216 +50,260 @@
     updNew: boolean;
     appVer: string;
     width: number;
-    icon: Snippet<[string]>;
+    foot: FootProps;
     fn: Record<string, (...a: any[]) => any>; // the page's own functions; they never change
   } = $props();
 
   // svelte-ignore state_referenced_locally
   const {
-    acctOf, addHostWorkspace, addWorkspace, agentLabel, agentOf, ago, asDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
-    dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostLine, hostName, jumpTo, needCountIn, needIcon,
-    needSub, needTitle, newTab, newTask, openPalette, openTab, paneAgent, profileMenu, relInfo, relLink, rowParams, saveEdit, sendNow,
-    showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, stText, tabMenu, tabStatus, title, toggleFlow, where, worst, wsMenu, wsPane,
+    acctOf, addHostWorkspace, addWorkspace, agentLabel, ago, asDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
+    dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostName, jumpTo, needCountIn, needIcon,
+    needSub, needTitle, needWho, needWord, newTab, newTask, openFlow, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowParams, saveEdit, sendNow,
+    showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, statusParts, tabMenu, tabStatus, title, wsMenu, wsPane,
   } = fn;
   const ws = $derived(wss[at.ws]);
+  const stateOf = (p: number) => paneState({ status: stat(p), limit: !!meta[p]?.limit, cut: paneCut(p) });
+  const head = $derived(statusCounts(wss.flatMap((w) => w.tabs.flatMap((t) => panes(t.tree))).filter((p) => meta[p]).map(stateOf)));
+  const clock = (secs: number) => new Date(secs * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+
+  /// the right end of a row: what the pane is doing, as an icon and a time (Sederhana: in words)
+  const ICON: Record<string, IconName> = { blocked: "hand", approve: "message", done: "check", stuck: "timer" };
+  function right(p: number): { st: string; icon?: IconName; text: string } {
+    if (paneCut(p)) return { st: "", text: tt("side.alive") };
+    const st = stat(p);
+    const limit = meta[p]?.limit;
+    if (limit && st !== "blocked" && st !== "approve") return { st: "stuck", icon: "timer", text: limit.reset_at ? tt("side.limitAt", { time: clock(limit.reset_at) }) : tt("side.limit") };
+    const { word, age } = statusParts(p);
+    const seen = !st && meta[p]?.status === "done";
+    if ((!st || st === "idle") && !seen) return { st: "", text: paneAgent(p) ? tt("side.idle") : "" };
+    return { st, icon: ICON[seen ? "done" : st], text: simple ? (st === "blocked" ? needWord(p) : `${word} ${age}`.trim()) : age || word };
+  }
+  const boxDot = (p: number, dot: string) => (meta[p]?.limit && dot !== "blocked" && dot !== "approve" ? "stuck" : dot);
+  const code = (p: number, name: string) => (simple ? "" : [meta[p]?.name && meta[p].name !== name ? meta[p].name : "", meta[p]?.busy && !paneAgent(p) ? meta[p].busy : ""].filter(Boolean).join(" · "));
+  /// everything the row has no room for: folder, branch, account, process, shortcut
+  function tip(p: number, name: string, root: string, key = "") {
+    const m = meta[p];
+    const git = m?.git?.repo ? (simple ? tt("helper.branch", { name: m.git.branch }) : m.git.branch) : "";
+    return [`${name}${helperStatus(p) ? ` · ${helperStatus(p)}` : ""}`, [home(m?.cwd) || root, git, acctOf(p), m?.busy && !AGENTS.includes(m.busy) ? m.busy : ""].filter(Boolean).join(" · "), key].filter(Boolean).join("\n");
+  }
 </script>
 
-{#snippet linkChip(l: { from: string; to: string; host: boolean } | null)}
-  <!-- FR-116 item 5: runs elsewhere. The row it sits on is the button that goes there -->
-  {#if l}
-    {@const kind = (name: string) => (!l.host ? "folder" : name === tt("host.thisMac") ? "laptop" : "server")}
-    {@const label = tt("rel.link", { from: l.from, to: l.to })}
-    <span class="rlink" role="img" title={label} aria-label={label}>{@render icon(kind(l.from))}{@render icon("right")}{@render icon(kind(l.to))}</span>
-  {/if}
+{#snippet status(r: { st: string; icon?: IconName; text: string })}
+  <span class="right st {r.st}">{#if r.icon}<Icon name={r.icon} size={11} />{/if}{r.text}</span>
+{/snippet}
+
+{#snippet nameBox(kind: "tab" | "ws", label: string)}
+  <!-- svelte-ignore a11y_autofocus -->
+  <input class="edit" bind:value={editing!.value} onkeydown={(e) => e.key === "Enter" && saveEdit()} onblur={saveEdit} autofocus aria-label={label} />
+{/snippet}
+
+<!-- one tab: a row, or the card when it is the one on screen. `kids` = helpers it owns (its fold chip) -->
+{#snippet tabRow(w: Ws, wi: number, t: Tab, helper: boolean, o: { dot: string; link: any; kids?: number; open?: boolean; subs?: number; key?: string })}
+  {@const p = t.focus}
+  {@const ps = panes(t.tree)}
+  {@const sp = !helper && !!splitOf(t)}
+  {@const on = at.ws === wi && ws?.tabs[at.tab]?.id === t.id && !showKey}
+  {@const card = on && !sp}
+  {@const name = title(t)}
+  {@const ag = sp ? "" : paneAgent(p)}
+  {@const sub = ps.length > 1 ? ttn("side.panes", ps.length) : code(p, name)}
+  {@const text = labels[p] && labels[p] !== name ? labels[p] : showPreview ? (previews[p] ?? "") : ""}
+  {@const ti = w.tabs.indexOf(t)}
+  <button class="tab {t.color ?? ''}" class:on={card} class:card data-wi={wi} data-ti={ti} data-k={t.id}
+    class:lift={(dragging?.kind === "tab" && dragging.wi === wi && dragging.ti === ti) || (dragging?.kind === "ws" && dragging.wi === wi)}
+    title={tip(p, name, w.root, helper ? tt("helper.shortcut", { next: combo("tab.helper.next"), prev: combo("tab.helper.prev") }) : (o.key ?? ""))}
+    onpointerdown={(e) => (helper ? startHelperDrag(e, w, wi, t) : startDrag(e, "tab", wi, ti))} oncontextmenu={(e) => tabMenu(e, wi, t)} onclick={() => openTab(wi, t)}
+    ondblclick={() => (editing = { kind: "tab", id: t.id, value: t.title || name })}>
+    {#if editing?.kind === "tab" && editing.id === t.id}
+      {@render nameBox("tab", tt("side.tabName"))}
+    {:else}
+      <span class="line">
+        <AgentBox agent={ag} icon={ps.length > 1 ? "columns" : "terminal"} dot={ag || ps.length > 1 || o.dot !== "idle" ? boxDot(p, o.dot) : ""} big={card} off={paneCut(p)} />
+        <span class="names" class:off={paneCut(p)}>
+          <span class="name">{#if hasGridOf(t)}<span class="gico" title={tt("grid.tabTip")}><Icon name="grid" size={10} /></span>{/if}<b>{name}</b>{#if mdPane !== null && ps.includes(mdPane)}<span class="md-dot">● md</span>{/if}</span>
+          {#if card}<span class="code">{[simple ? (ag ? agentLabel(p) : "") : sub, acctOf(p)].filter(Boolean).join(" · ")}</span>{:else if sub}<span class="code">{sub}</span>{/if}
+        </span>
+        {#if o.link}<span class="away" role="img" title={tt("rel.link", { from: o.link.from, to: o.link.to })} aria-label={tt("rel.link", { from: o.link.from, to: o.link.to })}><Icon name={o.link.host && o.link.to === tt("host.thisMac") ? "laptop" : "server"} size={11} /></span>{/if}
+        {#if o.subs}<span class="away" title={ttn("rel.subagents", o.subs)}><Icon name="bot" />{o.subs}</span>{/if}
+        {#if o.kids}
+          {@const toggle = (e: Event) => (e.preventDefault(), e.stopPropagation(), (t.helpersOpen = !o.open))}
+          <span class="fold relchip" role="button" tabindex="0" aria-expanded={!!o.open} aria-label={tt("rel.toggle", { n: o.kids })} title={tt("rel.toggle", { n: o.kids })}
+            onpointerdown={(e) => e.stopPropagation()} ondblclick={(e) => e.stopPropagation()} onclick={toggle} onkeydown={(e) => (e.key === "Enter" || e.key === " ") && toggle(e)}>{o.kids}<Icon name={o.open ? "down" : "right"} size={10} /></span>
+        {/if}
+        <span class="end">
+          {#if !sp}{@render status(right(p))}{/if}
+          {#if card && o.key && !simple}<span class="key">{o.key}</span>{/if}
+        </span>
+        <span class="x" role="button" tabindex="-1" aria-label={tt("side.closeTab", { name })}
+          onclick={(e) => (e.stopPropagation(), closeTabs(wi, [t]))} onkeydown={(e) => e.key === "Enter" && closeTabs(wi, [t])}><Icon name="x" size={12} /></span>
+      </span>
+      {#if card && text}<span class="task">{text}</span>{/if}
+    {/if}
+  </button>
 {/snippet}
 
 <!-- FR-98: the `.full` padding also applies with a native frame (Linux), where there are no macOS window buttons -->
-<aside class="side" aria-label={tt("menu.tab")} style:width="{width}px" style:left="44px" class:dragging={!!dragging} class:full={full || !isMac}>
+<aside class="side" aria-label={tt("menu.tab")} style:width="{width}px" class:dragging={!!dragging} class:full={full || !isMac}>
   <!-- transparent title bar: window button area + window drag -->
   <div class="drag" data-tauri-drag-region></div>
-  <button class="add find" onclick={openPalette}>
-    <span class="fl"><svg class="pfind" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.4" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M10.4 10.4 14 14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>{tt("side.find")}</span>
-    <span class="n">{combo("tab.search")}</span>
-  </button>
-  <!-- FR-99 P1: the main door, framed and named after what happens (not a "New task" label that reads like a to-do) -->
-  <button class="add ask" onclick={newTask}><span>+ {tt("hn.newTask")}</span><span class="n">{combo("task.new")}</span></button>
-  {#if ws && runs[ws.id] && runs[ws.id].state !== "gate"}
-    <button class="add" onclick={toggleFlow}>
-      {runLive(runs[ws.id]) ? "● " : ""}{runs[ws.id].name} · {tOr(`hn.state.${runs[ws.id].state}`, runs[ws.id].state)}
-    </button>
-  {/if}
-  <!-- FR-44/FR-65/FR-99 P2: the wait strip has its own component; the pane and flow actions stay with the page. -->
-  <NeedStrip rows={needList} {simple} nextKey={combo("pane.attention.next")} titleOf={needTitle} iconOf={needIcon} dotOf={dotOf}
-    paramsOf={rowParams} subOf={needSub} ageOf={(at) => ago(now - at)} onneed={goNeed} onsend={sendNow} />
-  {#each hosts.length ? hostGroups : [{ key: "", name: "" }] as g (g.key)}
-  {#if hosts.length}
-    <!-- FR-114: host = top level of the sidebar (mockup 42); click a cut host = try now -->
-    <div class="hostg" class:cut={!!g.key && hostState[g.key] !== "ok"}>
-      <span class="hico" aria-hidden="true">{g.key ? "▤" : "▭"}</span>
-      <span class="hname" title={g.key}>{g.name}</span>
-      {#if g.key}
-        {@const st = hostState[g.key]}
-        <button class="hst {st ?? 'lost'}" title={hostTry[g.key]?.why || g.key}
-          onclick={() => st !== "ok" && st !== "connecting" && connectHost(hosts.find((h) => h.name === g.key)!)}>{hostLine(g.key)}</button>
-        <button class="hadd" title={tt("host.addWs")} aria-label={tt("host.addWs")} disabled={st !== "ok"} onclick={() => addHostWorkspace(g.key)}>+</button>
-      {/if}
+  {#if head.bars.length}
+    <div class="herd">
+      <div class="bars" aria-hidden="true">{#each head.bars as b, i (i)}<i class={b}></i>{/each}</div>
+      <div class="counts">{#each head.counts as c (c.word)}<span class={c.word}>{tt(simple && c.word === "need" ? "side.n.needSimple" : `side.n.${c.word}`, { n: c.n })}</span>{/each}</div>
     </div>
   {/if}
-  {#each wss as w, wi (w.id)}
-  {#if (w.host ?? "") === g.key}
-    <!-- FR-44: click the title = expand/collapse; rename through right click or the palette -->
-    {@const liftWs = dragging?.kind === "ws" && dragging.wi === wi}
-    <!-- FR-44: colored workspace block (mockup-warna-tab variant D) -->
-    <div class="wsg {w.color ?? ''}">
-    <div class="ws" data-wi={wi} data-k="{w.id}:h" class:lift={liftWs} class:target={dragging?.kind === "tab" && dragging.over.wi === wi && dragging.wi !== wi}
-      role="button" tabindex="0" aria-expanded={!w.collapsed} title={w.root}
-      onclick={() => editing?.id !== w.id && (w.collapsed = !w.collapsed)}
-      onkeydown={(e) => e.key === "Enter" && e.target === e.currentTarget && (w.collapsed = !w.collapsed)}
-      onpointerdown={(e) => startDrag(e, "ws", wi)} oncontextmenu={(e) => wsMenu(e, wi)}>
-      {#if editing?.kind === "ws" && editing.id === w.id}
-        <!-- svelte-ignore a11y_autofocus -->
-        <input class="edit" bind:value={editing.value} onkeydown={(e) => e.key === "Enter" && saveEdit()} onblur={saveEdit} autofocus aria-label={tt("side.wsName")} />
-      {:else}
-        <span class="chev" aria-hidden="true">{w.collapsed ? "▸" : "▾"}</span>
-        <span class="wsname" title={w.name}>{w.name}</span>
-        {#if w.collapsed}
-          <!-- FR-44: collapsed still shows the tab count and the most severe status; FR-99 P2: while something waits, the
-               count of what waits takes that place (a collapsed row has no room for both, mockup section 1) -->
-          {@const st = worst(w.tabs.flatMap((t) => panes(t.tree)))}
+  <div class="door">
+    <button class="find" onclick={openPalette} title={tt("side.find")}><Icon name="search" /><span>{tt("side.search")}</span>{#if !simple}<kbd>{combo("tab.search")}</kbd>{/if}</button>
+    <!-- FR-99 P1: the main door, named after what happens (not a "New task" label that reads like a to-do) -->
+    <button class="ask" onclick={newTask} title={`${tt("hn.newTask")} ${combo("task.new")}`} aria-label={tt("hn.newTask")}><Icon name="plus" size={14} />{#if simple}<b>{tt("hn.newTask")}</b>{/if}</button>
+  </div>
+  <div class="list">
+    <NeedStrip rows={needList} {simple} nextKey={combo("pane.attention.next")} titleOf={needTitle} whoOf={needWho} iconOf={needIcon} dotOf={dotOf}
+      paramsOf={rowParams} subOf={needSub} ageOf={(at) => ago(now - at)} onneed={goNeed} onsend={sendNow} />
+    {#each hosts.length || !simple ? hostGroups : [{ key: "", name: "" }] as g (g.key)}
+      {@const st = g.key ? hostState[g.key] : "ok"}
+      {#if g.name}
+        <!-- FR-114: the machine is the top level -->
+        <div class="hostg" class:later={!!g.key}>
+          <Icon name={g.key ? "server" : "laptop"} size={11} /><span class="hname" title={g.key}>{g.name}</span>
+          {#if g.key && st === "ok"}<i class="up" title={tt("host.on")}></i>{:else if g.key}<span class="hst" title={hostTry[g.key]?.why}><Icon name="cut" size={11} />{st === "connecting" ? tt("host.connecting") : st === "outdated" ? tt("host.outdated") : tt("side.cut")}</span>{/if}
+          <button class="hadd" title={g.key ? tt("host.addWs") : tt("side.addWs")} aria-label={g.key ? tt("host.addWs") : tt("side.addWs")} disabled={st !== "ok"} onclick={() => (g.key ? addHostWorkspace(g.key) : addWorkspace())}><Icon name="plus" /></button>
+        </div>
+        {#if g.key && st !== "ok" && st !== "connecting"}
+          <div class="again"><span>{st === "outdated" ? tt("host.outdated") : tt("side.retry", { s: Math.max(0, Math.ceil(((hostTry[g.key]?.at ?? now) - now) / 1000)) })}</span>
+            <button onclick={() => connectHost(hosts.find((h) => h.name === g.key)!)}>{tt("host.connectNow")}</button></div>
+        {/if}
+      {/if}
+      {#each wss as w, wi (w.id)}
+        {#if (w.host ?? "") === g.key}
+          {@const liftWs = dragging?.kind === "ws" && dragging.wi === wi}
           {@const need = needCountIn(wi)}
-          <span class="wsum">{#if need}{"· "}<span class="needsum">{tt("need.inWs", { n: need })}</span>{:else}{#if stText(st)}<span class="dot {st}" aria-hidden="true"></span><span class="st {st}">{stText(st)}</span>{" · "}{/if}{ttn("side.tabs", w.tabs.length)}{/if}</span>
-        {:else}
-          {@const g = meta[wsPane(w) ?? 0]?.git}
-          {#if g?.repo && g.branch}
-            <span class="wsgit" title={tt("ws.git", { branch: g.branch, files: g.files ?? 0, ahead: g.ahead ?? 0, behind: g.behind ?? 0 })}><span class="br">{g.branch}</span>{#if g.files}<span class="ch">{g.files}</span>{/if}{#if g.ahead}<span class="up">↑{g.ahead}</span>{/if}{#if g.behind}<span class="down">↓{g.behind}</span>{/if}</span>
-          {/if}
-        {/if}
-        <!-- FR-52: new tab in THIS workspace; right click/Option = pick a profile -->
-        <button class="wsadd" title={tt("side.newTabTip", { name: w.name })} aria-label={tt("side.newTabAria", { name: w.name })}
-          onpointerdown={(e) => e.stopPropagation()}
-          onclick={(e) => (e.stopPropagation(), e.altKey ? profileMenu(e, wi) : newTab(undefined, wi))}
-          oncontextmenu={(e) => profileMenu(e, wi)}>+</button>
-      {/if}
-    </div>
-    {#if !w.collapsed && !w.tabs.length}
-      <button class="add empty-ws" data-wi={wi} data-k="{w.id}:e" class:lift={liftWs}
-        onclick={() => newTab(undefined, wi)}>+ Tab</button>
-    {/if}
-    {#each w.collapsed ? [] : helperRows(w) as row (`${row.kind}:${row.tab.id}:${row.pane ?? ""}`)}
-      {@const t = row.tab as Tab}
-      {@const ti = w.tabs.indexOf(t)}
-      {#if row.kind === "rel"}
-        <!-- FR-116 (TECH 65): the rail, one line for everything an agent started -->
-        <div class="rel" class:under={row.pane !== undefined}>
-          {#each relRows((row.children ?? []) as Tab[], row.subagents ?? 0, relInfo) as r (r.kind === "rel" ? r.tab.id : r.kind)}
-            {#if r.kind === "relHead"}
-              <div class="relh">{tt("rel.head", { n: r.count })}{#if r.needs}{" "}<span class="needsum">{tt(simple ? "rel.needsSimple" : "rel.needs", { n: r.needs })}</span>{/if}</div>
-            {:else if r.kind === "relOther"}
-              <div class="relh">{tt("rel.other")}</div>
-              <div class="relsub">{@render icon("bot")}{ttn("rel.subagents", r.subagents)}</div>
-            {:else}
-              {@const c = r.tab}
-              {@const p = c.focus}
-              {@const st = stat(p)}
-              {@const ag = paneAgent(p)}
-              {@const name = !simple && meta[p]?.name && meta[p].name !== title(c) ? `${meta[p].name} · ${title(c)}` : title(c)}
-              <button class="tab relrow" class:on={at.ws === wi && ws?.tabs[at.tab]?.id === c.id && !showKey} data-wi={wi} data-ti={w.tabs.indexOf(c)} data-k={c.id}
-                title={`${name} · ${helperStatus(p)}\n${tt("helper.shortcut", { next: combo("tab.helper.next"), prev: combo("tab.helper.prev") })}`}
-                onpointerdown={(e) => startHelperDrag(e, w, wi, c)} oncontextmenu={(e) => tabMenu(e, wi, c)} onclick={() => openTab(wi, c)}
-                ondblclick={() => (editing = { kind: "tab", id: c.id, value: c.title || title(c) })}>
-                {#if editing?.kind === "tab" && editing.id === c.id}
-                  <!-- svelte-ignore a11y_autofocus -->
-                  <input class="edit" bind:value={editing.value} onkeydown={(e) => e.key === "Enter" && saveEdit()} onblur={saveEdit} autofocus aria-label={tt("side.tabName")} />
-                {:else}
-                  <span class="dot {r.dot}" aria-hidden="true"></span>{#if ag}<span class="aico {ag}">{GLYPH[ag]}</span>{/if}<span class="cname">{name}</span>
-                  {#if mdPane !== null && panes(c.tree).includes(mdPane)}<span class="md-dot">● md</span>{/if}
-                  {@render linkChip(relLink(w, row.pane ?? t.focus, p))}
-                  <span class="cst st {st}">{r.word}{#if r.age}<span class="age">{" "}{r.age}</span>{/if}</span>
-                  <span class="x" role="button" tabindex="-1" aria-label={tt("side.closeTab", { name: title(c) })}
-                    onclick={(e) => (e.stopPropagation(), closeTabs(wi, [c]))} onkeydown={(e) => e.key === "Enter" && closeTabs(wi, [c])}>×</span>
+          <div class="wsg" class:target={dragging?.kind === "tab" && dragging.over.wi === wi && dragging.wi !== wi}>
+            <!-- FR-44: click the title = expand/collapse; rename through right click or the palette -->
+            <div class="ws" data-wi={wi} data-k="{w.id}:h" class:lift={liftWs}
+              role="button" tabindex="0" aria-expanded={!w.collapsed} title={w.root}
+              onclick={() => editing?.id !== w.id && (w.collapsed = !w.collapsed)}
+              onkeydown={(e) => e.key === "Enter" && e.target === e.currentTarget && (w.collapsed = !w.collapsed)}
+              onpointerdown={(e) => startDrag(e, "ws", wi)} oncontextmenu={(e) => wsMenu(e, wi)}>
+              {#if editing?.kind === "ws" && editing.id === w.id}
+                {@render nameBox("ws", tt("side.wsName"))}
+              {:else}
+                <i class="sw {w.color ?? ''}" aria-hidden="true"></i>
+                <span class="wsname" title={w.name}>{w.name}</span>
+                {#if !w.collapsed && !simple}
+                  {@const g = meta[wsPane(w) ?? 0]?.git}
+                  {#if g?.repo && g.branch}
+                    <span class="wsgit" title={tt("ws.git", { branch: g.branch, files: g.files ?? 0, ahead: g.ahead ?? 0, behind: g.behind ?? 0 })}><span class="br">{g.branch}</span>{#if g.files}<span>{ttn("side.files", g.files)}</span>{/if}{#if g.ahead}<span>↑{g.ahead}</span>{/if}{#if g.behind}<span>↓{g.behind}</span>{/if}</span>
+                  {/if}
+                {:else if w.collapsed && simple}
+                  <span class="wsgit">{ttn("side.tabs", w.tabs.length)}</span>
                 {/if}
-              </button>
+                <span class="wsend">
+                  {#if need}<span class="need" title={tt("need.inWs", { n: need })}><Icon name="hand" size={11} />{need}</span>{/if}
+                  <!-- FR-44: a folded workspace still shows who is in it and what they are doing -->
+                  {#if w.collapsed && !simple}{#each w.tabs.slice(0, 4) as t (t.id)}{@const st = tabStatus(t)}<span class="mini-a" title={title(t)}><AgentBox agent={paneAgent(t.focus)} dot={paneAgent(t.focus) || st ? boxDot(t.focus, asDot(st)) : ""} off={paneCut(t.focus)} /></span>{/each}{#if w.tabs.length > 4}<span>+{w.tabs.length - 4}</span>{/if}{/if}
+                  <!-- FR-52: new tab in THIS workspace; right click/Option = pick a profile -->
+                  <button class="wsadd" title={tt("side.newTabTip", { name: w.name })} aria-label={tt("side.newTabAria", { name: w.name })}
+                    onpointerdown={(e) => e.stopPropagation()}
+                    onclick={(e) => (e.stopPropagation(), e.altKey ? profileMenu(e, wi) : newTab(undefined, wi))}
+                    oncontextmenu={(e) => profileMenu(e, wi)}><Icon name="plus" /></button>
+                  <span class="chev"><Icon name={w.collapsed ? "right" : "down"} /></span>
+                </span>
+              {/if}
+            </div>
+            {#if !w.collapsed}
+              {#if !w.tabs.length}
+                <button class="quiet" data-wi={wi} data-k="{w.id}:e" class:lift={liftWs} onclick={() => newTab(undefined, wi)}><Icon name="plus" />Tab</button>
+              {/if}
+              {#each helperRows(w) as row (`${row.kind}:${row.tab.id}:${row.pane ?? ""}`)}
+                {@const t = row.tab as Tab}
+                {#if row.kind === "tab"}
+                  {@const kids = w.tabs.filter((x) => x.parent === t.id)}
+                  {@const n = order.findIndex((o) => o.t === t)}
+                  <!-- FR-116 item 4: a helper that needs the user colors its owner's dot, also while the rail is folded -->
+                  {@render tabRow(w, wi, t, false, {
+                    dot: ownerDot(asDot(tabStatus(t)), kids.map(helperDot)), kids: kids.length, open: row.open,
+                    subs: simple || splitOf(t) ? 0 : (meta[t.focus]?.subagents ?? 0), key: n >= 0 && n < 9 ? combo(`tab.goto.${n + 1}`) : "",
+                    link: crossLink({ ws: w.name, host: w.host ?? tt("host.thisMac") }, { ws: w.name, host: hostName(t.focus) }),
+                  })}
+                  {#if latestHelper?.parent === t.id && !asking}
+                    <div class="helper-tip" role="status">
+                      {helperTip ? tt("helper.tip", { name: title(t), key: combo("tab.helper.next") }) : tt("helper.ready")}
+                      <span class="acts"><button class="mini" onclick={() => { const child = w.tabs.find((x) => x.id === latestHelper?.id); if (child) openTab(wi, child); }}>{tt("helper.view")}</button>{#if helperTip}<button class="mini" onclick={dismissHelperTip}>{tt("helper.gotIt")}</button>{/if}</span>
+                    </div>
+                  {/if}
+                {:else if row.kind === "rel"}
+                  {@const kids = (row.children ?? []) as Tab[]}
+                  {#if kids.length}
+                    <!-- FR-116 (TECH 65): the rail, one line down everything an agent started -->
+                    <div class="rel" class:under={row.pane !== undefined}>
+                      {#each relRows(kids, 0, (c: Tab) => ({ dot: helperDot(c) })) as r (r.kind === "rel" ? r.tab.id : r.kind)}
+                        {#if r.kind === "relHead"}
+                          {#if simple}<div class="relh">{tt("rel.head", { n: r.count })}{#if r.needs}{" "}<span class="need">{tt("rel.needsSimple", { n: r.needs })}</span>{/if}</div>{/if}
+                        {:else if r.kind === "rel"}
+                          {@render tabRow(w, wi, r.tab, true, { dot: r.dot, link: relLink(w, row.pane ?? t.focus, r.tab.focus) })}
+                        {/if}
+                      {/each}
+                    </div>
+                  {/if}
+                {:else if row.kind === "pane"}
+                  <!-- FR-101 item 1 (TECH 29): a tab split by hand lists its agents as rows under the title; their helpers hang below them -->
+                  {@const p = row.pane!}
+                  {@const pa = paneAgent(p)}
+                  {@const name = pa ? agentLabel(p) : (meta[p]?.busy ?? tt("tab.term"))}
+                  {@const subs = simple ? 0 : (meta[p]?.subagents ?? 0)}
+                  <div class="rel">
+                    <button class="tab pane" class:on={at.ws === wi && ws?.tabs[at.tab] === t && t.focus === p} title={tip(p, name, w.root)} onclick={() => jumpTo(p)}>
+                      <span class="line">
+                        <AgentBox agent={pa} dot={boxDot(p, ownerDot(asDot(stat(p)), w.tabs.filter((x) => x.parent === t.id && x.opener === p).map(helperDot)))} off={paneCut(p)} />
+                        <span class="names"><span class="name"><b>{name}</b></span>{#if !simple}<span class="code">{meta[p]?.name}</span>{/if}</span>
+                        {#if subs}<span class="away" title={ttn("rel.subagents", subs)}><Icon name="bot" />{subs}</span>{/if}
+                        <span class="end">{@render status(right(p))}</span>
+                      </span>
+                    </button>
+                  </div>
+                {:else}
+                  <div class="rel"><button class="quiet" aria-expanded={!!t.shellsOpen} onclick={() => (t.shellsOpen = !t.shellsOpen)}><Icon name={t.shellsOpen ? "down" : "right"} size={10} />{tt("split.shells", { n: row.count ?? 0 })}</button></div>
+                {/if}
+              {/each}
+              {#if runs[w.id]}
+                {@const run = runs[w.id]}
+                {@const bar = stageBar(run)}
+                {@const dot = run.state === "gate" ? "approve" : run.state === "done" ? "done" : run.state === "halted" ? "stuck" : run.state === "running" ? "working" : "idle"}
+                <button class="tab run {dot}" title={run.name} onclick={() => openFlow(wi)}>
+                  <span class="line">
+                    <AgentBox icon="workflow" {dot} />
+                    <span class="names"><span class="name"><b>{run.name}</b></span>{#if runLive(run)}<span class="code">{tt("side.stage", { i: bar.at, n: bar.marks.length })}</span>{/if}</span>
+                    <span class="end"><span class="right st {dot}">{tOr(`hn.state.${run.state}`, run.state)}</span></span>
+                  </span>
+                  <span class="stages" aria-hidden="true">{#each bar.marks as m, i (i)}<i class={m}></i>{/each}</span>
+                </button>
+              {/if}
+              {#each rtabs.filter((x) => x.ws === w.id) as r (r.key)}
+                <!-- 3b: recipe builder tab; one row per recipe, outside the pane tabs (no drag, no shortcut number) -->
+                <div class="tab rtab" class:on={showKey === r.key} data-k={r.key} role="button" tabindex="0" title={r.name}
+                  onclick={() => showRecipe(r.key, wi)} onkeydown={(e) => e.key === "Enter" && showRecipe(r.key, wi)}>
+                  <span class="line">
+                    <AgentBox icon="workflow" />
+                    <span class="names"><span class="name"><b>{tt("rb.tabName", { name: r.name || tt("rb.newName") })}</b></span></span>
+                    <span class="end"><span class="right">{r.st === "unsaved" ? tt("rb.unsaved") : r.st === "dirty" ? tt("rb.dirtyShort") : tOr(`hn.set.st.${r.st || "approved"}`, r.st)}</span></span>
+                    <span class="x" role="button" tabindex="-1" aria-label={tt("side.closeTab", { name: r.name || tt("rb.newName") })}
+                      onclick={(e) => (e.stopPropagation(), closeRecipe(r.key, wi))} onkeydown={(e) => e.key === "Enter" && (e.stopPropagation(), closeRecipe(r.key, wi))}><Icon name="x" size={12} /></span>
+                  </span>
+                </div>
+              {/each}
             {/if}
-          {/each}
-        </div>
-      {:else if row.kind === "pane"}
-        <!-- FR-101 item 1 (TECH 29): a tab split by hand lists its agents as rows under the title; its helpers hang in a rail under the pane that opened them -->
-        {@const p = row.pane!}
-        {@const ps = stat(p)}
-        {@const pa = paneAgent(p)}
-        {@const pdot = ownerDot(asDot(ps), w.tabs.filter((x) => x.parent === t.id && x.opener === p).map(helperDot))}
-        <button class="tab helper" class:blocked={ps === "blocked"} class:approve={ps === "approve"} class:on={at.ws === wi && at.tab === ti && t.focus === p} onclick={() => jumpTo(p)}>
-          <span class="tt"><span class="dot {pdot}" aria-hidden="true"></span>{#if pa}<span class="aico {pa}" title={pa}>{GLYPH[pa]}</span>{/if}{meta[p]?.name}{pa ? ` · ${agentLabel(p)}` : meta[p]?.busy ? ` · ${meta[p].busy}` : ""}</span>
-          <span class="sub"><span class="st {ps}">{!pa && meta[p]?.busy && ps !== "blocked" ? tt("helper.workingFor", { time: ago(now - (meta[p].since ?? now)) }) : helperStatus(p)}</span>{ps === "blocked" || ps === "approve" ? ` · ${tt("helper.open")}` : ""}{acctOf(p) ? ` · ${acctOf(p)}` : ""}</span>
-          {#if showPreview && previews[p] && ps !== "blocked"}<span class="sub">{previews[p]}</span>{/if}
-        </button>
-      {:else if row.kind === "fold"}
-        <button class="helper-fold" aria-expanded={!!t.shellsOpen} onclick={() => (t.shellsOpen = !t.shellsOpen)}>{t.shellsOpen ? "▾" : "▸"} {tt("split.shells", { n: row.count ?? 0 })}</button>
-      {:else}
-      {@const n = order.findIndex((o) => o.t === t)}
-      {@const agents = panes(t.tree).map((p) => meta[p]?.busy).filter(Boolean)}
-      {@const st = tabStatus(t)}
-      <!-- FR-116 item 4: a helper that needs the user colors its owner's dot, also while the rail is folded -->
-      {@const dot = ownerDot(asDot(st), w.tabs.filter((x) => x.parent === t.id).map(helperDot))}
-      <!-- FR-101 item 1 (TECH 29): a tab split by hand lists its agents as rows below the title, like helpers -->
-      {@const sp = splitOf(t)}
-      <button class="tab {t.color ?? ''}" class:on={at.ws === wi && at.tab === ti && !showKey} class:blocked={st === "blocked"} class:approve={st === "approve"} data-wi={wi} data-ti={ti}
-        class:lift={(dragging?.kind === "tab" && dragging.wi === wi && dragging.ti === ti) || (dragging?.kind === "ws" && dragging.wi === wi)}
-        data-k={t.id} onpointerdown={(e) => startDrag(e, "tab", wi, ti)} oncontextmenu={(e) => tabMenu(e, wi, t)}
-        onclick={() => openTab(wi, t)}
-        ondblclick={() => (editing = { kind: "tab", id: t.id, value: t.title || title(t) })}>
-        {#if editing?.kind === "tab" && editing.id === t.id}
-          <!-- svelte-ignore a11y_autofocus -->
-          <input class="edit" bind:value={editing.value} onkeydown={(e) => e.key === "Enter" && saveEdit()} onblur={saveEdit} autofocus aria-label={tt("side.tabName")} />
-        {:else}
-          {@const ag = panes(t.tree).map(agentOf).find(Boolean) ?? ""}
-          {#if sp}<span class="tt">{#if needsUser(dot)}<span class="dot {dot}" aria-hidden="true"></span>{/if}{title(t)}</span>{:else}
-          <span class="tt">{#if ag || stText(st) || dot !== "idle"}<span class="dot {dot}" aria-hidden="true"></span>{/if}{#if ag}<span class="aico {ag}" title={ag}>{GLYPH[ag]}</span>{/if}{#if hasGridOf(t)}<span class="gico" title={tt("grid.tabTip")}>▦</span>{/if}<span class="cname">{ag && !simple && meta[t.focus]?.name && meta[t.focus].name !== title(t) ? `${meta[t.focus].name} · ` : ""}{title(t)}</span>{#if mdPane !== null && panes(t.tree).includes(mdPane)}<span class="md-dot">● md</span>{/if}</span>{/if}
-          <span class="n" class:haschip={!!row.count}>{@render linkChip(crossLink({ ws: w.name, host: w.host ?? tt("host.thisMac") }, { ws: w.name, host: hostName(t.focus) }))}<span class="k">{n >= 0 && n < 9 ? combo(`tab.goto.${n + 1}`) : ""}</span>{#if row.count}
-            {@const toggle = (e: Event) => (e.preventDefault(), e.stopPropagation(), (t.helpersOpen = !row.open))}
-            <span class="relchip" role="button" tabindex="0" aria-expanded={!!row.open} aria-label={tt("rel.toggle", { n: row.count })} title={tt("rel.toggle", { n: row.count })}
-              onpointerdown={(e) => e.stopPropagation()} ondblclick={(e) => e.stopPropagation()} onclick={toggle} onkeydown={(e) => (e.key === "Enter" || e.key === " ") && toggle(e)}>{row.count}<i aria-hidden="true">{row.open ? "▾" : "▸"}</i></span>{/if}<span class="x" role="button" tabindex="-1" aria-label={tt("side.closeTab", { name: title(t) })}
-              onclick={(e) => (e.stopPropagation(), closeTabs(wi, [t]))} onkeydown={(e) => e.key === "Enter" && closeTabs(wi, [t])}>×</span></span>
-          {@const g = meta[t.focus]?.git}
-          <!-- FR-61: accounts other than Utama show in the tab caption -->
-          <!-- agents already show as an icon; other processes (npm, vim) are still named -->
-          {@const idle = meta[t.focus]?.agent === "shell" && !meta[t.focus]?.busy ? meta[t.focus]?.shell : ""}
-          {@const rest = [g?.repo ? (simple ? tt("helper.branch", { name: g.branch }) : g.branch) : "", where(meta[t.focus]?.cwd, w.root), ...agents.filter((a) => !AGENTS.includes(a!)), acctOf(t.focus), idle].filter((x) => x && x !== title(t)).join(" · ")}
-          {#if !sp && (ag || stText(st) || rest)}
-            <span class="sub" title={home(meta[t.focus]?.cwd)}>{#if panes(t.tree).length > 1}<!-- one dot per pane: a finished pane doesn't hide another that still works -->{#each panes(t.tree) as p (p)}<span class="dot pdot {stat(p) || 'idle'}" title="{meta[p]?.name} {helperStatus(p)}"></span>{/each}{/if}{#if ag || stText(st)}<span class="st {st}">{helperStatus(t.focus)}</span>{/if}{st === "blocked" || st === "approve" ? ` · ${tt("helper.open")}` : ""}{#if rest}{ag || stText(st) || panes(t.tree).length > 1 ? " · " : ""}{rest}{/if}</span>
-          {/if}
-          {#if showPreview && !sp && previews[t.focus] && st !== "blocked"}<span class="sub">{previews[t.focus]}</span>{/if}
+          </div>
         {/if}
-      </button>
-      {#if latestHelper?.parent === t.id && !asking}
-        <div class="helper-tip" role="status">
-          {helperTip ? tt("helper.tip", { name: title(t), key: combo("tab.helper.next") }) : tt("helper.ready")}
-          <span class="helper-tip-actions"><button class="mini" onclick={() => { const child = w.tabs.find((x) => x.id === latestHelper?.id); if (child) openTab(wi, child); }}>{tt("helper.view")}</button>{#if helperTip}<button class="mini" onclick={dismissHelperTip}>{tt("helper.gotIt")}</button>{/if}</span>
-        </div>
-      {/if}
-      {/if}
-    {/each}
-    {#if !w.collapsed}
-      {#each rtabs.filter((x) => x.ws === w.id) as r (r.key)}
-        <!-- 3b: recipe builder tab; one row per recipe, outside the pane tabs (no drag, no shortcut number) -->
-        <div class="tab rtab" class:on={showKey === r.key} data-k={r.key} role="button" tabindex="0" title={r.name}
-          onclick={() => showRecipe(r.key, wi)} onkeydown={(e) => e.key === "Enter" && showRecipe(r.key, wi)}>
-          <span class="tt"><span class="aico" aria-hidden="true">▤</span>{tt("rb.tabName", { name: r.name || tt("rb.newName") })}</span>
-          <span class="n"><span class="x" role="button" tabindex="-1" aria-label={tt("side.closeTab", { name: r.name || tt("rb.newName") })}
-              onclick={(e) => (e.stopPropagation(), closeRecipe(r.key, wi))} onkeydown={(e) => e.key === "Enter" && (e.stopPropagation(), closeRecipe(r.key, wi))}>×</span></span>
-          <span class="sub"><span class="st rst {r.st}">{tt("rb.tabSub", { s: r.st === "unsaved" ? tt("rb.unsaved") : r.st === "dirty" ? tt("rb.dirtyShort") : tOr(`hn.set.st.${r.st || "approved"}`, r.st) })}</span></span>
-        </div>
       {/each}
-    {/if}
-    </div>
-  {/if}
-  {/each}
-  {/each}
-  <!-- FR-99 P1: used rarely, so it sits quietly under the list -->
-  <button class="add wsnew" onclick={addWorkspace}>+ {simple ? tt("side.addProject") : "Workspace"}</button>
+    {/each}
+    <!-- FR-99 P1: used rarely, so it sits quietly under the list; Lengkap has it on the machine's row -->
+    {#if simple}<button class="quiet" onclick={addWorkspace}><Icon name="plus" />{tt("side.newProject")}</button>{/if}
+  </div>
   {#if dragging}<div class="dropline" style:top="{dragging.line.top}px" style:left="{dragging.line.left}px" style:width="{dragging.line.width}px"></div>{/if}
-  <!-- FR-82: update notice stays in the sidebar; daily controls live in the rail. -->
-  {#if updNew}<button class="updbtn" aria-expanded={updOpen} onclick={() => (updOpen = !updOpen)}><i aria-hidden="true"></i>{tt("upd.pill", { v: upd?.latest ?? "" })}</button>{/if}
+  <!-- FR-82 -->
+  {#if updNew}<button class="updbtn" aria-expanded={updOpen} onclick={() => (updOpen = !updOpen)}><Icon name="up" size={13} /><span>{tt("upd.pill", { v: upd?.latest ?? "" })}</span><Icon name="right" /></button>{/if}
+  <SideFoot {...foot} />
 </aside>
 {#if updOpen && updNew && upd}
   {@const lines = noteLines(upd.notes)}
@@ -274,7 +321,7 @@
     </span>
   </div>
 {/if}
-<div class="sidegrip" style:left="{width + 41}px" onpointerdown={dragSide} role="separator" aria-orientation="vertical" aria-label={tt("side.width")}></div>
+<div class="sidegrip" style:left="{width - 3}px" onpointerdown={dragSide} role="separator" aria-orientation="vertical" aria-label={tt("side.width")}></div>
 
 <style>
   .sidegrip {
@@ -288,8 +335,8 @@
   .sidegrip:hover {
     background: linear-gradient(to right, transparent 3px, var(--muted) 3px, var(--muted) 4px, transparent 4px);
   }
-  /* FR-52: vertical tabs per workspace; calm, only what helps the work (memory: clean Warp-style UI) */
   .side {
+    --row: var(--side); /* what a status dot is cut out of (AgentBox) */
     position: fixed;
     inset: 0 auto 0 0;
     box-sizing: border-box;
@@ -298,13 +345,15 @@
     gap: 2px;
     padding: 40px 8px 10px; /* top: macOS window buttons (transparent title bar) */
     border-right: 1px solid var(--line);
-    background: var(--side); /* dark: slightly lighter than the terminal (like Warp); light: darker than the panes */
-    overflow-y: auto;
-    font: 13px system-ui, -apple-system, sans-serif;
+    background: var(--side);
+    font: 12px system-ui, -apple-system, sans-serif;
     color: var(--fg);
     /* app chrome: dragging tabs/workspaces doesn't select text; inputs can still be selected */
     -webkit-user-select: none;
     user-select: none;
+  }
+  .side.full {
+    padding-top: 10px;
   }
   .side input {
     -webkit-user-select: text;
@@ -315,109 +364,512 @@
     inset: 0 0 auto 0;
     height: 36px;
   }
-  .side.full {
-    padding-top: 10px;
-  }
-  /* the line under the window-button strip, continuing the rail's (Rail.svelte) */
-  .side:not(.full) {
-    background: linear-gradient(transparent 34px, var(--line) 34px 35px, transparent 35px) no-repeat, var(--side);
+  .list {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+    min-height: 0;
+    margin: 0 -8px;
+    padding: 0 8px 8px;
+    overflow: hidden auto;
   }
   /* the hand cursor stays visible over any row while dragging */
   .side.dragging,
   .side.dragging * {
     cursor: grabbing !important;
   }
-  .tab,
-  .add,
-  .ws {
-    transition: background-color 120ms, color 120ms;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .tab,
-    .add,
-    .ws {
-      transition: none;
-    }
-  }
-  .edit {
-    width: 100%;
-    box-sizing: border-box;
-    padding: 5px 8px;
-    border: 1px solid var(--line);
-    border-radius: 4px;
-    background: var(--bg);
-    color: var(--fg);
+  button {
+    border: 0;
+    background: none;
+    color: inherit;
     font: inherit;
-    outline: none;
+    text-align: left;
+    cursor: pointer;
+  }
+  button:focus-visible,
+  [role="button"]:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
+
+  /* the whole herd at a glance: one bar per pane, then the numbers */
+  .herd {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 7px;
+    padding: 0 2px 8px;
+  }
+  .bars {
+    display: flex;
+    gap: 3px;
+  }
+  .bars i {
+    flex: 1;
+    min-width: 1px;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--dot-idle);
+  }
+  .bars .need { background: var(--dot-amber); }
+  .bars .approve { background: var(--tx-purple); }
+  .bars .work { background: var(--tx-blue); }
+  .bars .done { background: var(--tx-green); }
+  .bars .stuck { background: var(--tx-red); }
+  .bars .cut {
+    box-sizing: border-box;
+    border: 1px solid var(--dot-idle);
+    background: none;
+  }
+  .counts {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 2px 8px;
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .counts .need {
+    color: var(--tx-amber);
+    font-weight: 600;
+  }
+  .counts .work { color: var(--tx-blue); }
+  .counts .done { color: var(--tx-green); }
+  .counts .stuck { color: var(--tx-red); }
+
+  .door {
+    display: flex;
+    flex: none;
+    gap: 6px;
+  }
+  .find,
+  .ask {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 30px;
+    border-radius: 7px;
+  }
+  .find {
+    flex: 1;
+    min-width: 0;
+    padding: 0 9px;
+    background: var(--field);
+    color: var(--muted);
+  }
+  .find span {
+    flex: 1;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .find:hover {
+    color: var(--fg);
+  }
+  .find kbd {
+    font: 11px system-ui, -apple-system, sans-serif;
+  }
+  .ask {
+    flex: none;
+    gap: 6px;
+    padding: 0 8px;
+    background: var(--fg);
+    color: var(--side);
+  }
+  .ask:hover {
+    background: color-mix(in srgb, var(--fg) 88%, var(--side));
+  }
+
+  .hostg {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 8px;
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .hostg.later {
+    margin-top: 6px;
+    padding-top: 4px;
+    border-top: 1px solid var(--rail);
+  }
+  .hname {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+  }
+  .hst {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--tx-red);
+  }
+  .hostg .up {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--tx-green);
+  }
+  .hadd,
+  .wsadd {
+    display: grid;
+    place-items: center;
+    padding: 3px;
+    margin: -3px;
+    border-radius: 4px;
+    color: var(--muted);
+  }
+  .hadd:hover:not(:disabled),
+  .wsadd:hover {
+    background: var(--line);
+    color: var(--fg);
+  }
+  .hadd:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .again {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 38px;
+    padding: 0 8px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--tx-red) 14%, var(--side));
+  }
+  .again button {
+    padding: 4px 8px;
+    border-radius: 6px;
+    background: var(--fg);
+    color: var(--side);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .wsg {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    border-radius: 8px;
+  }
+  /* pen 54 "Seret tab": the workspace a tab would land in */
+  .wsg.target {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    box-shadow: inset 0 0 0 1px var(--accent);
   }
   .ws {
     display: flex;
-    align-items: baseline;
-    gap: 6px;
-    margin-top: 8px;
-    padding: 2px 8px;
-    border-radius: 4px;
-    color: var(--muted);
-    font-size: 12px;
+    align-items: center;
+    gap: 8px;
+    height: 28px;
+    padding: 0 8px;
+    border-radius: 6px;
     cursor: pointer;
   }
+  .sw {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 2.5px;
+    background: var(--dot-idle);
+  }
+  .sw.red { background: #ef4444; }
+  .sw.orange { background: #f97316; }
+  .sw.yellow { background: #eab308; }
+  .sw.green { background: #22c55e; }
+  .sw.blue { background: #3b82f6; }
+  .sw.purple { background: #a855f7; }
+  .sw.pink { background: #ec4899; }
+  .sw.cyan { background: #06b6d4; }
+  .sw.brown { background: #a16207; }
   .wsname {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    color: var(--fg);
     font-weight: 600;
   }
-  .ws:hover {
-    color: var(--fg);
+  .wsgit {
+    display: flex;
+    flex: 0 1 auto;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .br {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .wsend {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .need {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    color: var(--tx-amber);
   }
   .wsadd {
-    margin-left: auto;
-    padding: 0 6px;
-    border: 0;
-    border-radius: 4px;
-    background: none;
-    color: var(--muted);
-    font: 15px/1.2 system-ui, -apple-system, sans-serif;
-    visibility: hidden;
-    cursor: pointer;
+    display: none;
   }
   .ws:hover .wsadd,
-  .wsadd:focus-visible {
-    visibility: visible;
+  .ws:focus-within .wsadd {
+    display: grid;
   }
-  .wsadd:hover {
+
+  .tab {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 28px;
+    padding: 0 8px;
+    border-radius: 6px;
+    cursor: default;
+  }
+  .line {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+  .names {
+    display: flex;
+    flex: 1;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    white-space: nowrap;
+  }
+  .name {
+    display: flex;
+    flex: 0 1 auto;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+  .name b {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-weight: 500;
+  }
+  .names.off,
+  .names.off b {
+    color: var(--muted);
+  }
+  /* the code gives way first: it is in the tooltip, the name is what people look for */
+  .code {
+    flex: 0 1000 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .gico {
+    color: var(--muted);
+  }
+  .away {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 3px;
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .fold {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 1px;
+    margin: 0 -4px;
+    padding: 2px 4px;
+    border-radius: 4px;
+    color: var(--muted);
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .fold:hover {
     background: var(--line);
     color: var(--fg);
   }
-  .empty-ws {
-    margin-left: 4px;
+  .end {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
   }
-  .chev {
-    width: 12px;
-    margin-left: -6px;
+  .right,
+  .key {
+    display: flex;
+    align-items: center;
+    gap: 4px;
     color: var(--muted);
-    font-size: 10px;
-  }
-  /* pen 02: summary sits right after the name; the + button keeps the right edge */
-  .wsum {
-    flex-shrink: 0; /* long names get cut, the summary stays on one line */
+    font-size: 11px;
     white-space: nowrap;
   }
+  .st.blocked { color: var(--tx-amber); }
+  .st.approve { color: var(--tx-purple); }
+  .st.done { color: var(--tx-green); }
+  .st.working { color: var(--tx-blue); }
+  .st.stuck { color: var(--tx-red); }
+  /* closing takes the place of the status while the cursor is on the row */
   .x {
-    border: 0;
-    background: none;
+    display: none;
+    flex: none;
+    padding: 2px;
+    border-radius: 4px;
     color: var(--muted);
-    visibility: hidden;
     cursor: pointer;
   }
-  /* tab/workspace drag (pen screen 09): source faded in place, copy follows the cursor, blue insertion line; no animation */
+  .x:hover {
+    background: var(--line);
+    color: var(--fg);
+  }
+  .tab:hover .x {
+    display: block;
+  }
+  .tab:hover .x:not(:only-child) {
+    margin-left: -3px;
+  }
+  .tab:not(.card, .pane, .run):hover .end {
+    display: none;
+  }
+  .tab:hover:not(.on) {
+    --row: color-mix(in srgb, var(--on) 60%, var(--side));
+    background: var(--row);
+  }
+  .tab.on {
+    --row: var(--on);
+    background: var(--on);
+  }
+  /* the tab on screen: a card with what it is working on */
+  .tab.card {
+    gap: 9px;
+    margin: 1px 0;
+    padding: 10px;
+    border-radius: 8px;
+  }
+  .card .names {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+  }
+  .card .code {
+    flex: none;
+  }
+  .card .name b {
+    font-weight: 600;
+  }
+  .task {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    line-height: 1.35;
+  }
+  /* FR-52: tab color = thin line on the left */
+  .tab.red { box-shadow: inset 3px 0 0 #ef4444; }
+  .tab.orange { box-shadow: inset 3px 0 0 #f97316; }
+  .tab.yellow { box-shadow: inset 3px 0 0 #eab308; }
+  .tab.green { box-shadow: inset 3px 0 0 #22c55e; }
+  .tab.blue { box-shadow: inset 3px 0 0 #3b82f6; }
+  .tab.purple { box-shadow: inset 3px 0 0 #a855f7; }
+  .tab.pink { box-shadow: inset 3px 0 0 #ec4899; }
+  .tab.cyan { box-shadow: inset 3px 0 0 #06b6d4; }
+  .tab.brown { box-shadow: inset 3px 0 0 #a16207; }
+  .edit {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 4px 7px;
+    border: 1px solid var(--accent);
+    border-radius: 5px;
+    background: var(--bg);
+    color: var(--fg);
+    font: inherit;
+    outline: none;
+  }
+
+  .rel {
+    display: flex;
+    flex-direction: column;
+    margin-left: 17px;
+    padding-left: 8px;
+    border-left: 1px solid var(--rail);
+  }
+  .rel.under {
+    margin-left: 42px;
+  }
+  .relh {
+    padding: 4px 8px 2px;
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .stages {
+    display: flex;
+    gap: 3px;
+    padding: 0 0 6px 27px;
+  }
+  .stages i {
+    flex: 1;
+    height: 3px;
+    border-radius: 1.5px;
+    background: var(--rail);
+  }
+  .stages .done { background: var(--tx-green); }
+  .stages .now { background: var(--tx-blue); }
+  .approve .stages .now { background: var(--tx-purple); }
+  .stuck .stages .now { background: var(--tx-red); }
+  .tab.run .line {
+    min-height: 26px;
+  }
+  .quiet {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    height: 28px;
+    padding: 0 8px;
+    color: var(--muted);
+  }
+  .quiet:hover {
+    color: var(--fg);
+  }
+  .helper-tip {
+    margin: 3px 8px 5px 24px;
+    padding: 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    font-size: 11px;
+  }
+  .helper-tip .acts {
+    justify-content: flex-start;
+    margin-top: 6px;
+  }
+
+  /* tab/workspace drag (pen 54): source faded in place, copy follows the cursor, blue insertion line; no animation */
   .lift {
     opacity: 0.4;
-  }
-  .ws.target {
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
   }
   .dropline {
     position: fixed;
@@ -427,225 +879,33 @@
     background: var(--accent);
     pointer-events: none;
   }
-  .tab .x {
-    display: none;
-  }
-  .tab:hover .x {
-    display: inline;
-    visibility: visible;
-  }
-  .tab:hover .k {
-    display: none;
-  }
-  .tab {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: 0 6px;
-    padding: 6px 8px;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--fg);
-    font: inherit;
-    text-align: left;
-    cursor: default;
-  }
-  .tab:hover:not(.on) {
-    background: color-mix(in srgb, var(--line) 55%, transparent);
-  }
-  .tab.on {
-    background: var(--line);
-  }
-  .tab.rtab {
-    cursor: pointer;
-  }
-  /* the muted caption fails 4.5:1 on the blue selected row in the light theme */
-  .tab.rtab.on .rst {
-    color: var(--fg);
-  }
-  .tab.helper {
-    margin-left: 16px;
-    border-left: 1px solid var(--line);
-  }
-  /* FR-116 (pen 48): the rail, one line down everything an agent started, stepped in from its owner's icon */
-  .rel {
-    container-type: inline-size;
+
+  .updbtn {
     display: flex;
-    flex-direction: column;
-    gap: 2px;
-    margin: 0 4px 4px 11px;
-    padding-left: 4px;
-    border-left: 1px solid color-mix(in srgb, var(--muted) 40%, transparent); /* --line can't be seen on the light workspace tint */
-  }
-  .rel.under {
-    margin-left: 27px;
-  }
-  .relh,
-  .relsub {
-    padding: 1px 4px;
-    color: var(--muted);
-    font-size: 11px;
-  }
-  .relsub {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .rel .needsum {
-    color: var(--tx-amber);
-  }
-  .tab.relrow {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 4px;
-    font-size: 12px;
-    white-space: nowrap;
-  }
-  /* the dot and the status say it; a filled box per row is for tabs */
-  .tab.relrow:not(.on):not(:hover) {
-    background: none;
-  }
-  /* the name gives way first (whole in the tooltip), then the time: the status word is what tells a helper needs you */
-  .relrow .cname {
-    flex: 1 1 0;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  @container (max-width: 170px) {
-    .relrow .age {
-      display: none;
-    }
-  }
-  .rlink {
-    display: inline-flex;
     flex: none;
     align-items: center;
-    gap: 2px;
-    padding: 1px 4px;
-    border-radius: 4px;
-    background: color-mix(in srgb, var(--tx-blue) 15%, transparent);
-    color: var(--tx-blue);
-  }
-  .rlink :global(.ic) {
-    width: 10px;
-    height: 10px;
-  }
-  /* FR-116 item 3: how much the rail holds, and its fold switch */
-  .relchip {
-    display: inline-block;
-    padding: 0 5px;
-    border: 1px solid color-mix(in srgb, var(--muted) 45%, transparent); /* --line disappears on the selected row */
-    border-radius: 8px;
-    cursor: pointer;
-  }
-  .relchip:hover {
-    border-color: var(--muted);
-    color: var(--fg);
-  }
-  .relchip i {
-    margin-left: 3px;
-    font-size: 9px;
-    font-style: normal;
-  }
-  /* the chip sits where the shortcut was; the shortcut comes back on hover, next to it */
-  .tab .n.haschip .k {
-    display: none;
-  }
-  .tab:hover .n.haschip .k {
-    display: inline;
-    margin-right: 4px;
-  }
-  .n.haschip .x {
-    margin-left: 4px;
-  }
-  .wsgit {
-    display: inline-flex;
-    flex: 0 1 auto;
-    gap: 6px;
-    min-width: 0;
-    color: var(--muted);
-    font-size: 11px;
-    white-space: nowrap;
-  }
-  .wsgit .br {
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .wsgit .ch {
-    color: var(--tx-amber);
-  }
-  .wsgit .up {
-    color: var(--tx-green);
-  }
-  .wsgit .down {
-    color: var(--tx-red);
-  }
-  .helper-fold {
-    border: 0;
-    background: transparent;
-    color: var(--muted);
-    font: inherit;
-    text-align: left;
-    padding: 2px 8px 4px 34px;
-    cursor: pointer;
-    font-size: 11px;
-  }
-  .helper-tip {
-    margin: 3px 8px 5px 24px;
-    padding: 8px;
-    border: 1px solid var(--line);
+    gap: 7px;
+    height: 28px;
+    padding: 0 8px;
     border-radius: 6px;
-    font-size: 11px;
-  }
-  .helper-tip-actions {
-    display: flex;
-    gap: 6px;
-    margin-top: 6px;
-  }
-  .gico {
-    margin-right: 4px;
-    color: var(--muted);
-  }
-  .cst {
-    margin-left: 8px;
-    font-size: 11px;
-  }
-  .tab.helper .tt {
-    display: flex;
-    align-items: center;
-    white-space: nowrap;
-  }
-  /* FR-82: update notice remains visible below the sidebar's workspace list. */
-  .updbtn {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    align-self: flex-end;
-    margin-top: 4px;
-    padding: 2px 8px;
-    border: 1px solid color-mix(in srgb, var(--tx-green) 40%, transparent);
-    border-radius: 999px;
-    background: var(--card);
     color: var(--tx-green);
-    font: 11px system-ui, -apple-system, sans-serif;
-    white-space: nowrap;
+    font-size: 11px;
   }
-  .updbtn i {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--tx-green);
+  .updbtn span {
+    flex: 1;
+  }
+  .updbtn:hover {
+    background: color-mix(in srgb, var(--tx-green) 10%, transparent);
   }
   .updcard {
     position: fixed;
-    left: 52px;
-    bottom: 40px;
+    left: 8px;
+    bottom: 76px;
     z-index: 7;
     display: flex;
     flex-direction: column;
     gap: 4px;
+    box-sizing: border-box;
     width: 340px;
     max-width: calc(100vw - 16px);
     padding: 12px 14px;
@@ -673,288 +933,19 @@
     background: var(--bg);
     font: 12px "SF Mono", Menlo, monospace;
   }
-  /* FR-52: needs permission stands out most */
-  .tab.blocked {
-    background: rgba(217, 119, 6, 0.14);
-  }
-  /* FR-65: a card waiting for your OK, violet like its bell dot (FR-87) */
-  .tab.approve {
-    background: rgba(168, 85, 247, 0.12);
-  }
-  /* FR-52: tab color = thin line on the left */
-  .tab.red { box-shadow: inset 3px 0 0 #ef4444; }
-  .tab.orange { box-shadow: inset 3px 0 0 #f97316; }
-  .tab.yellow { box-shadow: inset 3px 0 0 #eab308; }
-  .tab.green { box-shadow: inset 3px 0 0 #22c55e; }
-  .tab.blue { box-shadow: inset 3px 0 0 #3b82f6; }
-  .tab.purple { box-shadow: inset 3px 0 0 #a855f7; }
-  .tab.pink { box-shadow: inset 3px 0 0 #ec4899; }
-  .tab.cyan { box-shadow: inset 3px 0 0 #06b6d4; }
-  .tab.brown { box-shadow: inset 3px 0 0 #a16207; }
-  /* FR-44 (mockup-warna-tab variant D, Gembala.pen 02): thin card tinted with the workspace color, no left line;
-     no color = plain as before */
-  .wsg {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  /* FR-114: host header above its workspaces (mockup 42) */
-  .hostg {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin: 10px 2px 2px;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--fg);
-  }
-  .hostg .hico {
-    padding: 1px 2px;
-    color: var(--muted);
-  }
-  .hostg .hname {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .hostg .hst {
-    margin-left: auto;
-    border: 0;
-    background: none;
-    padding: 0;
-    font: inherit;
-    font-size: 11px;
-    font-weight: 400;
-    color: var(--muted);
-    white-space: nowrap;
-  }
-  .hostg .hst::before {
-    content: "●";
-    margin-right: 4px;
-    color: var(--tx-amber);
-  }
-  .hostg .hst.ok::before {
-    color: var(--tx-green);
-  }
-  .hostg .hst.connecting::before {
-    color: var(--muted);
-  }
-  .hostg.cut .hst {
-    cursor: pointer;
-  }
-  .hostg .hadd {
-    border: 0;
-    background: none;
-    padding: 0 2px;
-    font: inherit;
-    color: var(--muted);
-    cursor: pointer;
-  }
-  .hostg .hadd:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-  .wsg.red { --c: #ef4444; }
-  .wsg.orange { --c: #f97316; }
-  .wsg.yellow { --c: #eab308; }
-  .wsg.green { --c: #22c55e; }
-  .wsg.blue { --c: #3b82f6; }
-  .wsg.purple { --c: #a855f7; }
-  .wsg.pink { --c: #ec4899; }
-  .wsg.cyan { --c: #06b6d4; }
-  .wsg.brown { --c: #a16207; }
-  .wsg:is(.red, .orange, .yellow, .green, .blue, .purple, .pink, .cyan, .brown) {
-    margin-top: 6px;
-    padding: 0 0 4px;
-    border-radius: 6px;
-    /* dark: based on the pane color, not the sidebar, so the block is darker than the sidebar (user feedback 4 Nov);
-       light: tint over the sidebar (--ws-base transparent), because the light sidebar is already darker than the panes */
-    background: color-mix(in srgb, var(--c) 5%, var(--ws-base));
-  }
-  .wsg:is(.red, .orange, .yellow, .green, .blue, .purple, .pink, .cyan, .brown) > .ws {
-    margin-top: 4px;
-    color: color-mix(in srgb, var(--c) 70%, var(--ws-mix));
-  }
-  /* Gembala.pen 02: workspace name bold in the workspace color */
-  .wsg:is(.red, .orange, .yellow, .green, .blue, .purple, .pink, .cyan, .brown) > .ws .wsname {
-    color: inherit;
-  }
-  /* active/hover tab in a colored block: tint of the block color, not a gray box */
-  .wsg:is(.red, .orange, .yellow, .green, .blue, .purple, .pink, .cyan, .brown) .tab:hover:not(.on) {
-    background: color-mix(in srgb, var(--c) 12%, transparent);
-  }
-  .wsg:is(.red, .orange, .yellow, .green, .blue, .purple, .pink, .cyan, .brown) .tab.on {
-    background: color-mix(in srgb, var(--c) 24%, transparent);
-  }
-  .tt {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  /* status marks and small buttons: the same look as in the page's own style */
-  .dot {
-    display: inline-block;
-    width: 7px;
-    height: 7px;
-    margin: 0 7px 1px 0;
-    border-radius: 50%;
-    background: var(--line);
-  }
-  .dot.blocked {
-    background: var(--dot-amber);
-  }
-  .dot.approve {
-    background: var(--tx-purple);
-  }
-  .dot.done {
-    background: var(--tx-green);
-  }
-  .dot.working {
-    background: var(--tx-blue);
-    animation: pulse 1.4s ease-in-out infinite; /* FR-52: working = pulsing */
-  }
-  /* FR-52: tab with several panes = one small dot per pane; idle pane = ring */
-  .dot.pdot {
-    width: 6px;
-    height: 6px;
-    margin-right: 3px;
-  }
-  .dot.pdot:last-of-type {
-    margin-right: 7px;
-  }
-  .dot.idle {
-    background: transparent;
-    box-shadow: inset 0 0 0 1px var(--muted);
-  }
-  .relrow .dot {
-    flex: none;
-    width: 6px;
-    height: 6px;
-    margin: 0;
-  }
-  .tab.helper .tt .dot {
-    flex: none;
-    margin-right: 4px;
-  }
-  @keyframes pulse {
-    50% {
-      opacity: 0.3;
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .dot.working {
-      animation: none;
-    }
-  }
-  .aico {
-    display: inline-block;
-    width: 1.1em;
-    margin-right: 3px;
-    font-weight: 700;
-    text-align: center;
-  }
-  .aico.claude { color: var(--tx-claude); }
-  .aico.omp { color: var(--tx-purple); }
-  .aico.codex { color: var(--tx-codex); }
-  .aico.opencode { color: var(--tx-blue); }
-  .aico.commandcode { color: var(--tx-commandcode); }
-  .aico.gemini { color: var(--tx-gemini); }
-  .aico.agy { color: var(--tx-agy); }
-  .relrow .aico {
-    flex: none;
-    margin: 0;
-    font-size: 11px;
-  }
-  .tab.helper .tt .aico {
-    margin-right: 1px;
-  }
-  .st.blocked {
-    color: var(--tx-amber);
-    font-weight: 600;
-  }
-  .st.approve {
-    color: var(--tx-purple);
-    font-weight: 600;
-  }
-  .st.done {
-    color: var(--tx-green);
-  }
-  .st.working {
-    color: var(--tx-blue);
-  }
-  .n {
-    color: var(--muted);
-    font-size: 11px;
-  }
-  .sub {
-    grid-column: 1 / -1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--muted);
-    font-size: 11px;
-  }
-  .relrow .cst {
-    flex: none;
-    margin-left: 4px;
-  }
-  .relrow .cst:not(.blocked, .approve, .done, .working) {
-    color: var(--muted);
-  }
-  .relrow .cst.blocked,
-  .relrow .cst.approve {
-    font-weight: 400;
-  }
-  .add {
-    display: flex;
-    justify-content: space-between;
-    padding: 5px 8px;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--muted);
-    font: inherit;
-    text-align: left;
-  }
-  .add:hover {
-    color: var(--fg);
-  }
-  /* door to the ⌘P palette, shaped like a search box so it's easy to find; Gembala.pen 02: "+ Workspace" the same box */
-  .add.find,
-  .add.ask {
-    border: 1px solid var(--line);
-  }
-  .add.ask {
-    color: var(--fg);
-  }
-  /* a search icon + border lighting up on hover, so the box reads as a button that opens the palette */
-  .add.find .fl {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .add.find:hover,
-  .add.ask:hover {
-    border-color: var(--muted);
-  }
-  .pfind {
-    flex: none;
-    width: 13px;
-    height: 13px;
-  }
   .mini {
     padding: 4px 10px;
     border: 1px solid var(--line);
     border-radius: 4px;
     background: var(--card);
     color: var(--fg);
-    font: inherit;
   }
   .mini.pri {
     border-color: var(--pri-line);
-    background: rgba(59, 130, 246, 0.15);
+    background: var(--pri-bg);
+    color: var(--pri-fg);
   }
-  .mini:hover {
+  .mini:hover:not(.pri) {
     background: var(--line);
   }
   .acts {

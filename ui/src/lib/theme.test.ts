@@ -37,12 +37,15 @@ for (const [name, t] of Object.entries(themes)) {
     const pairs = Object.keys(t)
       .filter((k) => k.startsWith("--tx-") || k === "--muted" || k === "--fg")
       .flatMap((k) => ["--bg", "--side", "--card"].map((s) => [k, s]));
+    for (const s of ["--on", "--field", "--need-bg"]) pairs.push(["--fg", s], ["--muted", s]);
+    for (const k of ["red", "green", "amber", "blue", "purple"]) pairs.push([`--tx-${k}`, "--on"]);
+    pairs.push(["--tx-amber", "--need-bg"], ["--tx-purple", "--need-bg"], ["--need-fg", "--need-btn"]);
     pairs.push(["--pri-fg", "--pri-bg"], ["--fg", "--diff-add-bg"], ["--fg", "--diff-del-bg"]);
     const low = pairs.map(([a, b]) => ({ a, b, r: contrast(t[a], t[b]) })).filter((p) => p.r < 4.5);
     assert.deepEqual(low, []);
   });
   test(`${name}: accent lines and status dots reach 3:1`, () => {
-    for (const k of ["--accent", "--dot-amber"]) for (const s of ["--bg", "--side", "--card"]) assert.ok(contrast(t[k], t[s]) >= 3, `${k} on ${s}`);
+    for (const k of ["--accent", "--dot-amber", "--dot-idle"]) for (const s of ["--bg", "--side", "--card"]) assert.ok(contrast(t[k], t[s]) >= 3, `${k} on ${s}`);
   });
   test(`${name}: the terminal uses the theme's background and its colors are readable`, () => {
     const tile = readFileSync(new URL("lib/Tile.svelte", src), "utf8");
@@ -57,7 +60,7 @@ test("theme tokens are used without a fallback and exist", () => {
   const files = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".svelte"));
   assert.ok(files.length > 10);
   const bad = files.flatMap((f) =>
-    [...readFileSync(new URL(f, src), "utf8").matchAll(/var\(\s*(--(?:tx|dot|pri|ws|diff)-[\w-]+|--(?:accent|pri|warn|blue))\s*([,)])/g)]
+    [...readFileSync(new URL(f, src), "utf8").matchAll(/var\(\s*(--(?:tx|dot|pri|need|diff)-[\w-]+|--(?:accent|pri|warn|blue|field|on|rail))\s*([,)])/g)]
       .filter((m) => m[2] === "," || !(m[1] in themes.dark))
       .map((m) => `${f}: ${m[0]}`),
   );
