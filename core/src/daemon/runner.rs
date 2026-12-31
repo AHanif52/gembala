@@ -405,8 +405,11 @@ fn fix_message(l: &Live, exec: usize, failed: usize) -> String {
     )
 }
 
+/// one gate note: (plan step, quoted line, text)
+type Note = (Option<u64>, String, String);
+
 /// FR-120 (TECH 68 butir 1): `notes: [{step?, quote?, text}]`, at most 20 and 8 KB; text goes through `msg::sanitize`
-fn gate_notes(p: &Value) -> Result<Vec<(Option<u64>, String, String)>, &'static str> {
+fn gate_notes(p: &Value) -> Result<Vec<Note>, &'static str> {
     let Some(list) = p["notes"].as_array() else { return Ok(Vec::new()) };
     let size: usize = list.iter().map(|n| n["text"].as_str().map_or(0, str::len) + n["quote"].as_str().map_or(0, str::len)).sum();
     if list.len() > 20 || size > 8 * 1024 {
@@ -423,7 +426,7 @@ fn notes_file(stage: &str) -> String {
 }
 
 /// the notes file: the user's words labelled as theirs, quoted lines labelled as data from the agent (SEC-18)
-fn notes_text(stage: &str, notes: &[(Option<u64>, String, String)]) -> String {
+fn notes_text(stage: &str, notes: &[Note]) -> String {
     let mut out = format!("# Catatan pengguna untuk \"{stage}\"\n");
     for (step, quote, text) in notes {
         out += "\n";
