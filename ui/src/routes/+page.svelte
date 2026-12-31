@@ -333,7 +333,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /// `line` = insertion line (screen coordinates) where it drops
   let dragging = $state<{ kind: "tab" | "ws"; wi: number; ti: number; over: { wi: number; ti: number }; line: { top: number; left: number; width: number } } | null>(null);
   /// FR-37: drag a pane head; `zone` = highlight box (screen coordinates) + target label
-  let paneDrag = $state<{ zone: { left: number; top: number; width: number; height: number; label: string; bad?: boolean } | null } | null>(null);
+  // pen 10R: `src` = the dragged pane's box, dimmed with "<name> lagi dipindah" and the hint line under the grid
+  let paneDrag = $state<{ zone: { left: number; top: number; width: number; height: number; label: string; bad?: boolean } | null; src?: { left: number; top: number; width: number; height: number; name: string; hint: { left: number; top: number; width: number } } } | null>(null);
   let chipDrag = $state<{ from: number; over: number } | null>(null); // FR-101 varian B: reorder chips in the grid strip
   let editing = $state<{ kind: "tab" | "ws" | "pane"; id: string; value: string } | null>(null);
   let renameError = $state("");
@@ -2746,6 +2747,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
     e.preventDefault(); // without this the drag also selects head and toolbar text
     const [x0, y0] = [e.clientX, e.clientY];
+    const name = meta[pane]?.name ?? "pane";
+    const sb = (e.currentTarget as HTMLElement).parentElement?.getBoundingClientRect();
+    const gb = box?.getBoundingClientRect();
+    const src = sb && gb ? { left: sb.left, top: sb.top, width: sb.width, height: sb.height, name, hint: { left: gb.left, top: gb.bottom - 76, width: gb.width } } : undefined;
     let ghost: HTMLElement | null = null;
     let esc = false;
     let drop: (() => void) | null = null;
@@ -2754,7 +2759,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (!ghost) {
         ghost = document.createElement("div");
         ghost.className = "dragghost panedrag";
-        ghost.textContent = meta[pane]?.name ?? "pane";
+        ghost.textContent = labels[pane] ? `${name} · ${labels[pane]}` : name;
         document.body.append(ghost);
       }
       Object.assign(ghost.style, { left: `${m.clientX + 12}px`, top: `${m.clientY + 12}px` });
@@ -2796,7 +2801,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
             const s = side[0];
             const half = s === "left" || s === "right" ? { width: W / 2, height: H } : { width: W, height: H / 2 };
             zone = { left: s === "right" ? L + W / 2 : L, top: s === "down" ? T + H / 2 : T, ...half,
-              label: tt(`drag.${s}`) };
+              label: tt("drag.into", { name }) };
             drop = () => (from.tree = place(from.tree, pane, target, s));
           } else {
             zone = { left: L, top: T, width: W, height: H, label: tt("drag.swap") };
@@ -2804,7 +2809,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
           }
         }
       }
-      paneDrag = { zone };
+      paneDrag = { zone, src };
     };
     const key = (k: KeyboardEvent) => {
       if (k.key !== "Escape" || !paneDrag) return;
@@ -4069,6 +4074,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
 {#if !sidebar}<div class="drag top" style:left="48px" data-tauri-drag-region></div>{/if}
 
+{#if paneDrag?.src}
+  {@const s = paneDrag.src}
+  <div class="dragsrc" style:left="{s.left}px" style:top="{s.top}px" style:width="{s.width}px" style:height="{s.height}px"><span>{tt("drag.moving", { name: s.name })}</span></div>
+  <div class="draghint" style:left="{s.hint.left}px" style:top="{s.hint.top}px" style:width="{s.hint.width}px"><span>{tt("drag.hint")}</span></div>
+{/if}
 {#if paneDrag?.zone}
   {@const z = paneDrag.zone}
   <div class="dropzone" class:bad={z.bad} style:left="{z.left}px" style:top="{z.top}px" style:width="{z.width}px" style:height="{z.height}px"><span>{z.label}</span></div>
@@ -5667,6 +5677,30 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     display: flex;
     justify-content: flex-end;
     gap: 6px;
+  }
+  .dragsrc {
+    position: fixed;
+    z-index: 39;
+    display: grid;
+    place-items: center;
+    background: color-mix(in srgb, var(--bg) 55%, transparent);
+    pointer-events: none;
+  }
+  .dragsrc span,
+  .draghint span {
+    padding: 4px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--card);
+    color: var(--muted);
+    font: 12px system-ui, -apple-system, sans-serif;
+  }
+  .draghint {
+    position: fixed;
+    z-index: 41;
+    display: flex;
+    justify-content: center;
+    pointer-events: none;
   }
   .dropzone.bad {
     border-color: var(--tx-red);
