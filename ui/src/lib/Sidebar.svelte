@@ -1068,8 +1068,8 @@
   }
   .mini.pri {
     border-color: var(--pri-line);
-    background: var(--pri-bg);
-    color: var(--pri-fg);
+    background: var(--pri-line);
+    color: #fff;
   }
   .mini:hover:not(.pri) {
     background: var(--line);

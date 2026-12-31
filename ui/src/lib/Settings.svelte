@@ -376,7 +376,7 @@
     void profs;
     untrack(() => profAgent && follow());
   });
-  const subTitle = $derived(sub === "more" ? t(sec === "keamanan" ? "set.sec.inOut" : sec === "umum" ? "set.nav.kabar" : "set.more") : sub ? (profAgent ? (profMore && form ? `${nameOf(profAgent)}, ${form.name}` : nameOf(profAgent)) : t(`set.nav.${sub}` as "set.nav.akun")) : "");
+  const subTitle = $derived(sub === "more" ? t(sec === "keamanan" ? "set.sec.inOut" : sec === "umum" ? "set.nav.kabar" : "set.more") : sub ? (profAgent ? (profMore && form && form.name !== nameOf(profAgent) ? `${nameOf(profAgent)}, ${form.name}` : nameOf(profAgent)) : t(`set.nav.${sub}` as "set.nav.akun")) : "");
   const subDesc = $derived(profAgent ? t(profMore ? "set.desc.profMore" : "set.desc.prof") : tOr(`set.desc.${sec}.${sub}`, t("set.desc.more")));
   let failed = $state("");
   let keys = $state<[string, string, string][]>([]);
@@ -1268,7 +1268,7 @@
           </div>
           {/if}
           {@render editor()}
-          {#if ui.mode !== "simple"}<p class="note">
+          {#if ui.mode !== "simple" && !profMore}<p class="note">
             {t("set.prof.note1")} <code>[[profile]]</code>{t("set.prof.note2")} <code>op://…</code> {t("common.or")}
             <code>keychain:service/{t("set.prof.secretAcct")}</code> {t("set.prof.note3")} <code>secret_env</code>.
           </p>{/if}
@@ -1847,7 +1847,7 @@
         <!-- FR-119 pen 121: one health card from what the app knows (versions, protocol, config); nothing is guessed -->
         {@const same = !!daemon?.daemon && daemon.daemon === version}
         {@const okAll = same && daemon?.proto != null && !cfg.errors.length}
-        <section class="health" class:bad={!okAll}>
+        <section class="health" class:warn={!okAll}>
           <span class="hsum"><Icon name={okAll ? "check" : "pulse"} size={16} /><b>{okAll ? t("set.diag.allOk") : t("set.diag.notOk")}</b></span>
           <ul>
             <li class:no={!same}><span>{same ? t("set.diag.vSame") : t("set.diag.vDiff")}</span><span class="m">{daemon?.daemon ?? t("set.diag.unknown")}</span></li>
@@ -2733,7 +2733,7 @@
     gap: 8px;
     color: var(--tx-green);
   }
-  .health.bad .hsum {
+  .health.warn .hsum {
     color: var(--tx-amber);
   }
   .health .hsum b {
@@ -2892,10 +2892,12 @@
   .addrow {
     align-self: flex-start;
   }
+  /* FR-119 Saran: solid blue main button, radius 8 (same as +page.svelte and the recipe builder) */
   .mini.pri {
     border-color: var(--pri-line);
-    background: var(--pri-bg);
-    color: var(--pri-fg);
+    border-radius: 8px;
+    background: var(--pri-line);
+    color: #fff;
     font-weight: 600;
   }
   .errs {

@@ -1074,8 +1074,8 @@
   }
   .term :global(.tl-acts button.pri) {
     border-color: var(--pri-line);
-    background: var(--pri-bg);
-    color: var(--pri-fg);
+    background: var(--pri-line);
+    color: #fff;
   }
   .term :global(.tl-acts button.ghost) {
     border-color: transparent;
@@ -1200,8 +1200,8 @@
   }
   .bacts-in button.pri {
     border-color: var(--pri-line);
-    background: var(--pri-bg);
-    color: var(--pri-fg);
+    background: var(--pri-line);
+    color: #fff;
   }
   .bacts-in button:hover:not(:disabled) {
     color: var(--fg);
