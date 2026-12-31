@@ -1660,7 +1660,7 @@
               {/if}
               {#if au}
                 <div class="row">
-                  <span class="grow">{t("set.host.autostart")}<small>{t(au.systemd ? "set.host.autostartSub" : "set.host.noSystemd", { host: h.name })}</small></span>
+                  <span class="grow">{t("set.host.autostart")}<small>{t(au.systemd ? "set.host.autostartSub" : "set.host.noSystemd", { host: h.label || h.name })}</small></span>
                   <input type="checkbox" role="switch" checked={au.unit} disabled={!au.systemd} onchange={(e) => setAutostart(h.name, e.currentTarget.checked)} aria-label={t("set.host.autostart")} />
                 </div>
               {/if}

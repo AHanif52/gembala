@@ -2896,7 +2896,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       at = wss[a.ws]?.tabs[a.tab] ? { ws: a.ws, tab: a.tab } : { ws: 0, tab: 0 };
       if (typeof saved.side === "number") sideW = Math.min(480, Math.max(160, saved.side));
       if (typeof saved.panel === "number") panelW = Math.min(1600, Math.max(320, saved.panel));
-      for (const h of hosts) h.off || !hostsStart ? (hostState[h.name] = "off") : void connectHost(h);
+      connectHosts();
       return;
     }
     wss = [{ id: uid(), name: "default", root: "~", tabs: [], color: FIRST }];
@@ -2905,7 +2905,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     else await newTab(undefined, 0);
     at = { ws: 0, tab: 0 };
     freshInstall = true; // FR-103: this is the "new install" the welcome card below belongs to
+    connectHosts(); // a layout without a workspace can still name hosts
     welcome = await call("agents.detect", {}).catch(() => []);
+  }
+  function connectHosts() {
+    for (const h of hosts) h.off || !hostsStart ? (hostState[h.name] = "off") : void connectHost(h);
   }
 
   /// FR-114: connect (or reconnect) a host. Its panes in the layout that the host no longer has close like exited
@@ -2936,9 +2940,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       for (const p of placed.gone) delete asleep[p], onexit(p);
       const extra = ids.filter((p) => !mine.includes(p));
       if (!extra.length && !placed.keep.length && !placed.extra.length) return;
+      // opened elsewhere (another device, the phone): without its record a pane shows no status and its tab closes on sleep
+      const infos = await Promise.all(extra.map((pane) => call("pane.info", { pane }).catch(() => null)));
       let w = wss.find((x) => x.host === h.name);
       if (!w) wss.push((w = { id: uid(), name: h.name, root: "~", tabs: [], color: nextColor(wss), host: h.name }));
-      for (const p of extra) w.tabs.push({ id: uid(), title: "", tree: { pane: p }, focus: p });
+      extra.forEach((p, i) => {
+        const r = infos[i];
+        meta[p] = { profile: r?.profile || r?.agent || "shell", cwd: r?.cwd ?? null, agent: r?.agent ?? "", name: r?.pane_name ?? "", session: r?.session ?? undefined, hist: r?.hist };
+        w.tabs.push({ id: uid(), title: "", tree: { pane: p }, focus: p });
+      });
       for (const { pane, rec } of [...placed.keep, ...placed.extra]) {
         meta[pane] = { ...(meta[pane] ?? {}), profile: rec.profile, agent: rec.agent, name: rec.name, cwd: rec.cwd, session: rec.session, hist: rec.key, status: undefined };
         asleep[pane] = rec;

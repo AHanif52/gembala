@@ -1984,6 +1984,7 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
                 "password": busy.is_some() && pty::wants_password(&pane.terminal()?.master),
                 "pane_name": *pane.name.lock().unwrap(), "agent": pane.agent, "status": *pane.status.lock().unwrap(),
                 "cut": pane.cut.load(Ordering::Relaxed), // FR-125: the agent went away mid-turn
+                "hist": pane.key, "profile": pane.born["profile"], // FR-125: a window that didn't open this pane needs both
                 "status_at": history::now().saturating_sub(pane.status_at.lock().unwrap().elapsed().as_secs()),
                 "last": *pane.last_preview.lock().unwrap(),
                 "subagents": pane.subagents.load(Ordering::Relaxed),
