@@ -995,6 +995,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     draft[pane] = name === ".." ? "cd .." : `cd ${quote(`${dir}/${name}`)}`;
     runDraft(pane);
   }
+  /// pen 80: "Choose from Finder" = the native folder dialog, then the same `cd` as a picked row
+  async function cdFinder() {
+    if (!dirs) return;
+    const { pane } = dirs;
+    dirs = null;
+    const path = await invoke<string | null>("pick_folder").catch(() => null);
+    if (!path) return;
+    draft[pane] = `cd ${quote(path)}`;
+    runDraft(pane);
+  }
   function dirsKey(e: KeyboardEvent) {
     if (!dirs) return;
     const n = dirItems.length;
@@ -1153,6 +1163,23 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         )
       : [],
   );
+  /// FR-119 pen 75: "open a new pane" rows at an agent prompt = names `gembala send` opens through a card (daemon `can_open`:
+  /// profiles, plus `<agent>-utama` / `<agent>-<id>` per account); only installed agents; the agent writes the name, the daemon asks
+  const openItems = $derived.by(() => {
+    if (!mention?.inline) return [];
+    const q = mention.q.toLowerCase();
+    const accts = cfg?.values.accounts ?? [];
+    const rows: { name: string; agent: string; label: string; sub: string }[] = [];
+    for (const p of cfg?.values.profiles ?? []) {
+      if (p.agent === "shell" || (installed.length && !installed.includes(p.agent))) continue;
+      const mine = accts.filter((a) => a.agent === p.agent);
+      if (!mine.length) rows.push({ name: p.id, agent: p.agent, label: p.name, sub: "" });
+      else
+        for (const a of [{ id: "utama", name: tt("acc.main") }, ...mine])
+          if (!rows.some((r) => r.name === `${p.agent}-${a.id}`)) rows.push({ name: `${p.agent}-${a.id}`, agent: p.agent, label: p.name, sub: tt("men.acct", { name: a.name }) });
+    }
+    return rows.filter((r) => !mention!.picked?.includes(r.name) && r.name.toLowerCase().startsWith(q));
+  });
   /// In the terminal the trigger is `@@` (a single `@` belongs to the agent: file picker in Claude/OMP). `@@` at line start = send bar;
   /// mid-sentence (e.g. "check for @@om") = replaced by `@<pane name>` for that agent
   function onLine(pane: number, line: string) {
@@ -1161,8 +1188,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     mention = m ? { pane, q: m[1], sel: 0, inline: true } : null;
   }
   function onMentionKey(pane: number, key: string): boolean {
-    if (!mention || mention.pane !== pane || !mentionItems.length) return false;
-    const n = mentionItems.length;
+    const n = mentionItems.length + openItems.length;
+    if (!mention || mention.pane !== pane || !n) return false;
     if (key === "ArrowDown") mention.sel = (mention.sel + 1) % n;
     else if (key === "ArrowUp") mention.sel = (mention.sel + n - 1) % n;
     else if (key === "Tab" || key === "Enter") chooseMention(mention.sel);
@@ -1180,11 +1207,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   function chooseMention(i: number) {
     const r = mentionItems[i];
-    if (!mention || !r) return;
+    const name = r?.name ?? openItems[i - mentionItems.length]?.name;
+    if (!mention || !name) return;
     const { pane, q } = mention;
     if (mention.editor) {
       // in the editor: name completed, message written in the same box, Enter sends
-      draft[pane] = `@${r.name} `;
+      draft[pane] = `@${name} `;
       mention = null;
       return;
     }
@@ -1196,15 +1224,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       // go and the bare name is written (the hint tells agents `shell-N` names are Gembala panes)
       const at = (meta[pane]?.busy ?? meta[pane]?.agent) === "opencode" ? "" : "@";
       const cut = q.length + (at ? 1 : 2);
-      const text = picked.length ? `${at}${r.name} ` : "\x7f".repeat(cut) + r.name + " ";
+      const text = picked.length ? `${at}${name} ` : "\x7f".repeat(cut) + name + " ";
       call("pane.write", { pane, data: b64(new TextEncoder().encode(text)) });
       // the tracked line changes too, so the next @@ list reads the right text
-      tiles[pane]?.setLine((l) => (picked.length ? l + text : l.slice(0, -cut) + `${r.name} `));
+      tiles[pane]?.setLine((l) => (picked.length ? l + text : l.slice(0, -cut) + `${name} `));
       // the list stays open without the ones already picked: Tab/Enter adds an agent, Esc or keep typing = close
-      const next = [...picked, r.name];
+      const next = [...picked, name];
       mention = targets.some((t) => !next.includes(t.name)) ? { pane, q: "", sel: 0, inline: true, picked: next } : null;
       return;
     }
+    if (!r) return;
     // `@@…` already sent to the TUI is deleted again with backspace
     call("pane.write", { pane, data: b64(new TextEncoder().encode("\x7f".repeat(q.length + 2))) });
     tiles[pane]?.resetLine();
@@ -4134,6 +4163,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                       </button>
                     {/each}
                     {#if !dirItems.length}<span class="keys">{tt("ed.noFolder")}</span>{/if}
+                    <button class="opt finder" onpointerdown={(e) => e.preventDefault()} onclick={cdFinder}>
+                      <span class="ico" aria-hidden="true">{@render icon("folder")}</span><span>{tt("ed.finder")}</span><span></span>
+                    </button>
                   </div>
                 {/if}
                 {#if comp?.pane === pane}
@@ -4181,7 +4213,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
             {#if mention?.pane === pane}
               <!-- FR-57: @ list; Tab picks, ↑↓ moves, Esc closes, keep typing = the @ belongs to the agent -->
               <div class="mention" class:withbar={bar} class:withedit={mention.editor} role="listbox" aria-label={tt("men.aria")}>
-                {#if !mentionItems.length}
+                {#if !mentionItems.length && !openItems.length}
                   <!-- shown even when empty: without this @@ looks broken -->
                   <span class="keys">{targets.length ? tt("men.noMatch", { q: mention.q }) : tt("men.none")}</span>
                 {/if}
@@ -4196,7 +4228,17 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                     <span class="keys">{i === mention.sel ? "↵" : ""}</span>
                   </button>
                 {/each}
-                {#if mentionItems.length}<span class="keys"
+                {#if openItems.length}<span class="mhead">{tt("men.newHead")}</span>{/if}
+                {#each openItems as o, j (o.name)}
+                  {@const i = mentionItems.length + j}
+                  <button class="opt" class:on={i === mention.sel} role="option" aria-selected={i === mention.sel}
+                    onpointerdown={(e) => e.preventDefault()} onclick={() => chooseMention(i)}>
+                    <span class="ico {o.agent}" aria-hidden="true">{GLYPH[o.agent] ?? "›"}</span>
+                    <span class="mname"><b>{o.label}</b> <small>{o.sub}</small></span>
+                    <span class="keys">{i === mention.sel ? "↵" : ""}</span>
+                  </button>
+                {/each}
+                {#if mentionItems.length || openItems.length}<span class="keys"
                     >{mention.picked ? tt("men.hintMore") : mention.inline ? tt("men.hintInline") : tt("men.hint")}</span
                   >{/if}
               </div>
@@ -5557,8 +5599,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     transform: translateY(-50%);
     pointer-events: none;
   }
-  .dirs .opt.up {
+  .dirs .opt.up,
+  .dirs .opt.finder {
     border-top: 1px solid var(--line);
+  }
+  .dirs .opt.finder {
+    color: var(--muted);
   }
   .dirs .dq {
     margin: 2px 2px 4px;
