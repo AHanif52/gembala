@@ -420,9 +420,9 @@
   }
   .mini {
     padding: 4px 10px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--btn-line);
     border-radius: 5px;
-    background: var(--bg);
+    background: var(--btn);
     color: var(--fg);
     font: 12px system-ui, -apple-system, sans-serif;
   }

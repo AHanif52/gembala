@@ -519,9 +519,9 @@
   }
   .btn {
     padding: 4px 10px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--btn-line);
     border-radius: 6px;
-    background: var(--card);
+    background: var(--btn);
     color: var(--fg);
     font: inherit;
     cursor: pointer;

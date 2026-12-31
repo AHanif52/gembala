@@ -5305,6 +5305,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     --pri-fg: #dbeafe;
     --diff-add-bg: #165b35;
     --diff-del-bg: #782c36;
+    /* FR-119 Saran: a secondary button is one step up from the card it sits on (pen 71: #242424 on #111, edge #2c2c2c);
+       inside a pane (timeline chips, cards) it is a borderless --field fill */
+    --btn: color-mix(in srgb, var(--fg) 9%, var(--card));
+    --btn-line: color-mix(in srgb, var(--fg) 13%, var(--card));
   }
   /* FR-119 item 6: warm gray light theme (pen T48R, T54, T56), dimmed on purpose so it doesn't glare; sidebar darker than
      the panes. One block only: "system" is resolved to data-theme in the script, so there is no media-query copy to drift */
@@ -5340,6 +5344,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     --pri-fg: #ffffff;
     --diff-add-bg: #cfe0cc;
     --diff-del-bg: #ecd0cc;
+    --btn: color-mix(in srgb, var(--fg) 9%, var(--card));
+    --btn-line: color-mix(in srgb, var(--fg) 13%, var(--card));
   }
   :global(html, body) {
     margin: 0;
@@ -6718,9 +6724,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   .mini {
     padding: 4px 10px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--btn-line);
     border-radius: 4px;
-    background: var(--card);
+    background: var(--btn);
     color: var(--fg);
     font: inherit;
   }
@@ -6808,6 +6814,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     border-radius: 8px;
     background: var(--bg);
     font: 13px/1.5 "SF Mono", Menlo, monospace;
+  }
+  .cards .mini:not(.pri):not(.danger) {
+    border-color: transparent;
+    background: var(--field);
   }
   .card.need .mini.pri {
     border-color: var(--need-btn);
