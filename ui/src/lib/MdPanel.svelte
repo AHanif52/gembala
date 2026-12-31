@@ -15,7 +15,7 @@
   let conflict = $state<any>(null);
   let question = $state<"close" | "read" | null>(null);
   let menu = $state(false);
-  let compare = $state(false);
+  let compare = $state(true); // FR-119 pen 100: both sides are shown at once
   let lineScroll = $state(0);
   let error = $state("");
   let selection = $state({ line: 1, col: 1 });
@@ -60,7 +60,7 @@
     if (conflict) return false;
     const r = await call("md.write", { pane, path: file.path, hash: file.hash, text }).catch((e) => ({ error: String(e) }));
     if (r.error) { error = r.error; return false; }
-    if (r.conflict) { conflict = r; compare = false; return false; }
+    if (r.conflict) { conflict = r; compare = true; return false; }
     file = { ...file, hash: r.hash, text, modified: Math.floor(Date.now() / 1000) }; original = text;
     return true;
   }
@@ -68,7 +68,7 @@
     if (!conflict) return;
     const r = await call("md.write", { pane, path: file.path, hash: conflict.hash, text }).catch((e) => ({ error: String(e) }));
     if (r.error) { error = r.error; return; }
-    if (r.conflict) { conflict = r; compare = false; return; }
+    if (r.conflict) { conflict = r; compare = true; return; }
     file = { ...file, hash: r.hash, modified: Math.floor(Date.now() / 1000) }; original = text; conflict = null;
   }
   function keepAgent() {
@@ -139,8 +139,7 @@
     </div>
     <div class="controls">
       {#if !isCode}
-        <button class:active={mode === "read"} onclick={toRead}>{t("md.read")}</button>
-        <button class:active={mode === "edit"} onclick={() => (mode = "edit", onmode(true))}>{t("md.edit")}</button>
+        <span class="seg"><button class:active={mode === "read"} onclick={toRead}>{t("md.read")}</button><button class:active={mode === "edit"} onclick={() => (mode = "edit", onmode(true))}>{t("md.edit")}</button></span>
         {#if mode === "edit"}<button onclick={discard}>{t("md.cancelEdits")}</button><button class="save" onclick={save}>{t("md.save")} {keyText("Cmd+S")}</button>{/if}
       {:else if canHighlight}
         <button class="hl-chip" aria-pressed={syntaxColor} onclick={toggleSyntax}>{t(syntaxColor ? "md.syntaxOn" : "md.syntaxOff")}</button>
@@ -166,12 +165,12 @@
     {/if}
   {:else if conflict}
     <section class="conflict" role="alert">
-      <b>{t("md.conflict", { time: hm(conflict.modified) })}</b>
+      <div class="chead"><span><b>{t("md.conflictHead", { time: hm(conflict.modified) })}</b><small>{t("md.conflictSub")}</small></span>
+        <div class="actions"><button onclick={keepAgent}>{t("md.useAgent")}</button><button onclick={overwrite}>{t("md.overwrite")}</button></div></div>
       {#if compare}<div class="compare"><b>{t("md.yours")}</b><b>{t("md.agentSide")}</b>
         <pre>{#each [...localDiff.changed] as i}<span class="userchange">{i + 1}: {localDiff.lines[i] || " "}</span>{:else}<span>{t("md.noChanges")}</span>{/each}</pre>
         <pre>{#each [...agentDiff.changed] as i}<span class="agentchange">{i + 1}: {agentDiff.lines[i] || " "}</span>{:else}<span>{t("md.noChanges")}</span>{/each}</pre>
       </div>{/if}
-      <div class="actions"><button onclick={() => (compare = !compare)}>{t("md.compare")}</button><button onclick={keepAgent}>{t("md.useAgent")}</button><button class="save" onclick={overwrite}>{t("md.overwrite")}</button></div>
     </section>
   {:else if mode === "read"}
     {#if raw}<pre class="raw">{text}</pre>{:else}
@@ -186,7 +185,7 @@
       <article class="md-body preview" onclick={handleMarkdownClick}>{@html renderMarkdown(text)}</article>
     </div>
   {/if}
-  <footer>{#if isCode}{#if extLabel}{extLabel} · {/if}UTF-8 · {t("md.codeFooter")}{:else if mode === "edit"}{t("md.position", selection)} · {words} {t("md.words")} · UTF-8 · LF{:else}UTF-8{/if}</footer>
+  <footer>{#if isCode}{#if extLabel}{extLabel} · {/if}UTF-8 · {t("md.codeFooter")}{:else if mode === "edit"}{t("md.position", selection)} · {words} {t("md.words")} · UTF-8 · LF{:else}<span>{words} {t("md.words")}</span><span class="fhint">{t("md.cmdClick")}</span>{/if}</footer>
   {#if !isCode && question}<div class="ask" role="alertdialog"><b>{t("md.leaveAsk")}</b><div class="actions"><button onclick={() => (question = null)}>{t("common.cancel")}</button><button onclick={() => confirmLeave(false)}>{t("md.discard")}</button><button class="save" onclick={() => confirmLeave(true)}>{t("md.save")}</button></div></div>{/if}
   {#if !isCode && switchAsk}<div class="ask switch-ask" role="alertdialog"><b>{t("md.leaveAsk")}</b><div class="actions"><button onclick={() => onswitch("cancel", save, discard)}>{t("common.cancel")}</button><button onclick={() => onswitch("discard", save, discard)}>{t("md.discard")}</button><button class="save" onclick={() => onswitch("save", save, discard)}>{t("md.save")}</button></div></div>{/if}
 </aside>
@@ -206,5 +205,10 @@
   .hl-kw{color:var(--tx-purple)}.hl-ty{color:var(--tx-blue)}.hl-str{color:var(--tx-green)}.hl-num{color:var(--tx-amber)}.hl-cmt{color:var(--muted)}.hl-key{color:var(--tx-blue)}.hl-lit{color:var(--tx-claude)}
   footer{margin-top:auto}
   .raw{flex:1;overflow:auto;white-space:pre-wrap;padding:20px;font:13px/1.6 ui-monospace,monospace}
+  /* FR-119 pen 99/100: segmented Read/Edit, conflict banner with its choices on the right, read footer with word count */
+  .seg{display:flex;padding:2px;border:1px solid var(--line);border-radius:7px;background:var(--card)}.seg button{border:0;background:transparent;color:var(--muted)}.seg button.active{background:var(--fg);color:var(--bg)}
+  .chead{display:flex;align-items:center;gap:12px;justify-content:space-between}.chead>span{display:grid;gap:2px}.chead small{color:var(--muted)}
+  .compare{gap:0;border:1px solid var(--line);border-radius:6px;background:var(--bg)}.compare>b{padding:8px 12px;border-bottom:1px solid var(--line)}.compare pre{padding:8px 12px}
+  footer:has(.fhint){display:flex;justify-content:space-between}
   .nums{height:100%}:global(.md-dot){color:var(--tx-amber);font-size:10px}
 </style>
