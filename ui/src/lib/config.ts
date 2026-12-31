@@ -98,7 +98,7 @@ export const UI_DEFAULT: Ui = {
   cursor: "bar",
   cursor_blink: true,
   option_as_meta: "left",
-  scrollback_lines: 2000,
+  scrollback_lines: 1000,
   screen_reader: false,
   sidebar_preview: true,
   input_editor: true,

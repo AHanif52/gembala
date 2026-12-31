@@ -462,7 +462,7 @@ fn saver_on_only_when_the_switch_is_on() {
 fn klien_lambat_diputus() {
     let d = start("lambat");
     let mut ui = Cli::ui(&d);
-    let pane = ui.call("pane.create", json!({"cmd": "yes aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | head -c 8000000; echo SELESAI-LAMBAT; sleep 30", "rows": 24, "cols": 80}))["result"]["pane"].as_u64().unwrap();
+    let pane = ui.call("pane.create", json!({"cmd": "yes aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | head -c 24000000; echo SELESAI-LAMBAT; sleep 30", "rows": 24, "cols": 80}))["result"]["pane"].as_u64().unwrap();
     let mut lambat = Cli::ui(&d);
     lambat.call("pane.attach", json!({"pane": pane}));
     // the pane reaches the end of the burst; a client that doesn't read doesn't hold it (a slow reply on a loaded runner
@@ -494,6 +494,31 @@ fn klien_lambat_diputus() {
     let a = lambat.call("pane.attach", json!({"pane": pane}));
     assert_eq!(a["result"]["sync"], json!(true), "{a}");
     assert!(!written(&a["result"]).is_empty(), "snapshot kosong setelah sambung ulang");
+}
+
+/// jalur1 item 3: output already waiting on the PTY goes out as one `pane.output` per burst, in order and complete
+#[test]
+fn output_digabung_per_burst() {
+    let d = start("gabung");
+    let mut ui = Cli::ui(&d);
+    let pane = ui.call("pane.create", json!({"cmd": "sleep 1; i=0; while [ $i -lt 4000 ]; do echo baris-$i; i=$((i+1)); done; echo SELESAI-GABUNG; sleep 30", "rows": 24, "cols": 80}))["result"]["pane"].as_u64().unwrap();
+    ui.call("pane.attach", json!({"pane": pane}));
+    let (mut out, mut events) = (Vec::new(), 0);
+    let t0 = Instant::now();
+    while !String::from_utf8_lossy(&out).contains("SELESAI-GABUNG") {
+        assert!(t0.elapsed() < Duration::from_secs(30), "burst tak selesai: {} byte", out.len());
+        let e = ui.recv();
+        if e["event"] == "pane.output" {
+            events += 1;
+            out.extend(B64.decode(e["params"]["data"].as_str().unwrap_or("")).unwrap());
+        }
+    }
+    let text = String::from_utf8_lossy(&out);
+    let lines: Vec<u32> = text.lines().filter_map(|l| l.trim().strip_prefix("baris-")?.parse().ok()).collect();
+    assert!(lines.windows(2).all(|w| w[1] == w[0] + 1) && lines.len() >= 3900, "urutan/isi rusak: {} baris", lines.len());
+    eprintln!("output_digabung_per_burst: {events} events untuk {} baris", lines.len());
+    // measured: 6 events merged, ~50 with COALESCE_WINDOW = 0
+    assert!(events < 30, "{events} events untuk {} baris: tidak digabung", lines.len());
 }
 
 /// Criterion 17: a UI that reconnects to the same daemon (same boot id) finds its panes still there and re-attaches them

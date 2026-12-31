@@ -39,7 +39,7 @@ const UI: &[(&str, Kind)] = &[
     ("option_as_meta", Enum(&["none", "left", "right", "both"], "left")),
     // measured 11 Nov 2026 (TECH 24): a full scrollback costs WebKit ~8 KB per line per live pane; 5,000 lines × 4 busy panes
     // ≈ +125 MB over 1,000. 2,000 keeps a long agent answer on screen; older output is in the daemon log (FR-62)
-    ("scrollback_lines", Int(0, 100_000, 2_000)),
+    ("scrollback_lines", Int(0, 100_000, 1_000)),
     ("screen_reader", Bool(false)),
     // last answer of the agent shown under its tab in the sidebar; off = status line only
     ("sidebar_preview", Bool(true)),

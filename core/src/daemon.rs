@@ -47,7 +47,7 @@ const SCROLLBACK: usize = 0;
 /// between the old 1 MiB and 8 MiB. Dozens of panes live at once, so this stays a budget and never follows the setting
 /// upwards without a ceiling.
 fn ring_cap(st: &State) -> usize {
-    let lines = st.config.lock().unwrap()["values"]["ui"]["scrollback_lines"].as_u64().unwrap_or(2_000) as usize;
+    let lines = st.config.lock().unwrap()["values"]["ui"]["scrollback_lines"].as_u64().unwrap_or(1_000) as usize;
     (lines * 200).clamp(RING_MAX, 8 << 20)
 }
 /// FR-62 / SEC-13: main screen log on disk = last 1,000 rows (user decision 3 Nov 2026)
@@ -1884,6 +1884,11 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
             let sent = telegram::send_answer(st, id, &pane, key, seq);
             Ok(json!({"sent": sent, "reason": if sent { Value::Null } else { json!("gone") }}))
         }
+        // jalur1 item 2: every pane's `pane.info` in one round trip (the UI poll asked N times per lap); a gone pane = null
+        "pane.infos" => Ok(Value::Object(
+            p["panes"].as_array().ok_or("bad_params")?.iter().filter_map(Value::as_u64)
+                .map(|id| (id.to_string(), ui_method(st, peer, "pane.info", &json!({"pane": id})).unwrap_or(Value::Null))).collect(),
+        )),
         "pane.info" => {
             let pane = st.pane(p)?;
             if pane.terminal().is_err() { return structured::info(&pane); }
@@ -4355,6 +4360,17 @@ fn claude_saved(home: &std::path::Path, id: &str) -> bool {
         .any(|p| p.path().join(format!("{id}.jsonl")).is_file())
 }
 
+const COALESCE_WINDOW: Duration = Duration::from_millis(16);
+// 32 KiB keeps the per-client queue bound (QUEUE events) at 8 MiB per pane, 2x what one 16 KiB read per event gave
+const COALESCE_MAX: usize = 32 << 10;
+
+/// `poll(2)` with no wait: is there already output on the PTY master (or has the slave closed)?
+fn readable_now(f: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut p = libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    unsafe { libc::poll(&mut p, 1, 0) > 0 }
+}
+
 /// PTY output → grid + every subscriber. Ends when the pane shell exits.
 fn pump(st: Arc<State>, id: u64, pane: Arc<Pane>, mut pty: Pty, mut marks: mark::MarkFilter) {
     let Ok(terminal) = pane.terminal() else { return };
@@ -4367,8 +4383,27 @@ fn pump(st: Arc<State>, id: u64, pane: Arc<Pane>, mut pty: Pty, mut marks: mark:
             Err(_) => break, // EIO: slave tertutup
         };
         // SEC-40: markers without this pane's nonce are neutralized here, the rest of the daemon only sees real ones
-        let data = marks.feed(&buf[..n]);
+        let mut data = marks.feed(&buf[..n]);
         let mut v = terminal.view.lock().unwrap();
+        // jalur1 item 3: output that is already waiting joins this read (<=16 ms, <=32 KiB, same lock hold so an attach
+        // never sees half a batch): the grid and the subscribers get one `pane.output` per burst instead of one per read.
+        // A quiet pane never waits: `poll` with 0 ms says nothing is pending and the batch goes out at once.
+        let t0 = std::time::Instant::now();
+        let mut eof = false;
+        while data.len() < COALESCE_MAX && t0.elapsed() < COALESCE_WINDOW && readable_now(&pty.master) {
+            match (&pty.master).read(&mut buf) {
+                Ok(0) => {
+                    eof = true;
+                    break;
+                }
+                Ok(n) => data.extend_from_slice(&marks.feed(&buf[..n])),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    eof = true;
+                    break;
+                }
+            }
+        }
         // FR-56: manual agent has exited = summary block first, then the shell output (prompt) shows below it
         // ponytail: the agent's last output read together with the prompt in one read doesn't reach the session log
         if pane.manual.lock().unwrap().is_some() && pty::busy(&terminal.master, terminal.sid).is_none() {
@@ -4383,6 +4418,9 @@ fn pump(st: Arc<State>, id: u64, pane: Arc<Pane>, mut pty: Pty, mut marks: mark:
             rest = &rest[pos + len..];
         }
         emit(&mut v, &pane, id, rest);
+        if eof {
+            break;
+        }
     }
     let code = pty.child.wait().ok().and_then(|s| s.code());
     st.panes.lock().unwrap().remove(&id);

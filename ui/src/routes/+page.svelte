@@ -1054,6 +1054,37 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (f !== undefined && editorShown(f)) setTimeout(() => document.querySelector<HTMLTextAreaElement>(`[data-editor="${f}"]`)?.focus(), 0);
   });
 
+  // jalur1 item 1: a focused textarea (editor or xterm's helper) costs ~2.6 CPU points while idle, so after 20 s without
+  // input the editor or terminal loses focus; the next key gives it back to the same element (RE-G: 3.4% -> 0.8% CPU,
+  // 26 panes). Other fields (dialogs, settings) keep their focus.
+  $effect(() => {
+    let t: ReturnType<typeof setTimeout>;
+    let dropped: HTMLTextAreaElement | null = null;
+    const arm = () => {
+      clearTimeout(t);
+      t = setTimeout(() => {
+        const e = document.activeElement;
+        if (e instanceof HTMLTextAreaElement && (e.dataset.editor || e.classList.contains("xterm-helper-textarea"))) {
+          dropped = e;
+          e.blur();
+        }
+      }, 20_000);
+    };
+    const key = () => {
+      if (dropped?.isConnected && document.activeElement === document.body) dropped.focus();
+      dropped = null;
+      arm();
+    };
+    window.addEventListener("keydown", key, true);
+    window.addEventListener("pointerdown", arm, true);
+    arm();
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener("keydown", key, true);
+      window.removeEventListener("pointerdown", arm, true);
+    };
+  });
+
   // FR-57: `@` at the start of a pane prompt = list of other agents; picking one = send bar in that pane
   // editor = the list is triggered from the input editor (FR-59), not from typing in the terminal
   // picked = names already completed from this `@@` list (pick several agents at once)
@@ -3211,22 +3242,42 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
 
   // save the layout half a second after the last change (SEC-13: no screen content)
+  // jalur1 item 5: only a change in the layout itself (tabs, panes, names, folders, sizes) schedules a save; what moves with the
+  // agent's work (status, busy, git, limit...) rides along in the next save but doesn't trigger one
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  let savedKey = "";
   $effect(() => {
-    const body = JSON.stringify({ version: 1, boot, at, side: sideW, panel: panelW, hosts, workspaces: wss, panes: Object.fromEntries(Object.entries(meta).map(([id, { waitingShell, reason, ...pane }]) => [id, pane])) });
+    const panes = Object.entries(meta).map(([id, { waitingShell, reason, ...pane }]) => [id, pane] as const);
+    const layout = { version: 1, boot, at, side: sideW, panel: panelW, hosts, workspaces: wss, panes: Object.fromEntries(panes) };
     if (!wss.length || !boot) return;
+    const key = JSON.stringify({ ...layout, panes: panes.map(([id, { busy, shell, status, since, git, limit, limitAt, loginStep, subagents, ended, ...p }]) => [id, p]) });
+    if (key === savedKey) return;
+    savedKey = key;
+    const body = JSON.stringify(layout);
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => call("layout.save", { layout: JSON.parse(body) }).catch(() => {}), 500);
   });
 
   // folder and process of each pane for the tab title, subtitle, and agent icon (FR-52)
+  let batchOk = true; // false once the daemon says it has no `pane.infos`
+  let hiddenPoll = 0;
   async function poll() {
     now = Date.now();
     // FR-114: a lost host tries again on its own schedule; an outdated one waits for an update
     for (const h of hosts) if (hostState[h.name] === "lost" && now >= (hostTry[h.name]?.at ?? 0)) void connectHost(h);
     const ids = Object.keys(meta).map(Number).filter((p) => !dead[p] && !paneCut(p));
-    // sent all at once (the daemon client multiplexes by id), not waiting one by one (TECH 19 Responsive)
-    const infos = await Promise.all(ids.map((p) => call("pane.info", { pane: p }).catch(() => null)));
+    // jalur1 item 2: a hidden window polls every 10 s, not never: FR-40 "long command done" and "asks for a password" are only
+    // seen here. One batched `pane.infos` for this Mac's panes; host panes (their id picks the host) and an older daemon keep
+    // `pane.info` per pane
+    if (document.hidden) {
+      if (now - hiddenPoll < 10_000) return;
+      hiddenPoll = now;
+    }
+    const one = (p: number) => call("pane.info", { pane: p }).catch(() => null);
+    const local = ids.filter((p) => !hostOf(p));
+    let batch: Record<string, any> | null = null;
+    if (local.length && batchOk) batch = await call("pane.infos", { panes: local }).catch((e) => ((batchOk = !/unknown_method|method_not_allowed/.test(errText(e))), null));
+    const infos = await Promise.all(ids.map((p) => (batch && !hostOf(p) ? (batch[p] ?? null) : one(p))));
     for (const [k, p] of ids.entries()) {
       const i = infos[k];
       if (!i || !meta[p]) continue;
@@ -3357,6 +3408,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     call("update.status").then((r) => (upd = r)).catch(() => {});
     getVersion().then((v) => (appVer = v)).catch(() => {});
     const timer = setInterval(poll, 2000);
+    const onVisible = () => document.hidden || poll();
+    document.addEventListener("visibilitychange", onVisible);
     // FR-15: dragging a file onto the window = quoted path pasted into the focused pane (bracketed paste, no Enter)
     const unlistenDrop = getCurrentWebview().onDragDropEvent(({ payload }) => {
       if (payload.type !== "drop" || !tab || dead[tab.focus] || !payload.paths.length) return;
@@ -3396,6 +3449,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     })();
     return () => {
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onBlur);
       window.removeEventListener("keydown", onKey, true);
