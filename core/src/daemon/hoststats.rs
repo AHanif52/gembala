@@ -1,0 +1,169 @@
+//! FR-125 (TECH 68.4, 68.5): what a host has left. Read only when a client asks (`host.stats`): nothing is computed
+//! while no one looks.
+//!
+//! Memory is the smaller of what the kernel and the cgroup say. A container-based VPS can report its parent machine in
+//! `/proc/meminfo`, and its real ceiling is the cgroup's `memory.max`. The cgroup's "left" is not `max - current`:
+//! `current` counts the page cache, which the kernel gives back under pressure. On the 1 GB VPS this was measured on
+//! (31 Dec 2026) `max - current` said 95 MB while 834 MB was available, 757 MB of it file cache.
+
+use super::*;
+use crate::procs;
+
+const MB: u64 = 1024 * 1024;
+
+/// value of `key` in a `key value` or `Key:   value kB` text, as written
+fn field(text: &str, key: &str) -> Option<u64> {
+    text.lines().find_map(|l| l.strip_prefix(key)?.trim_start_matches(':').split_whitespace().next()?.parse().ok())
+}
+
+/// (total, available) in bytes from `/proc/meminfo` and the cgroup v2 files (`None` = no such file, "max" = no limit)
+fn mem_from(meminfo: &str, cg_max: Option<&str>, cg_current: Option<&str>, cg_stat: Option<&str>) -> Option<(u64, u64)> {
+    let (mut total, mut avail) = (field(meminfo, "MemTotal")? * 1024, field(meminfo, "MemAvailable")? * 1024);
+    if let (Some(max), Some(cur)) = (cg_max.and_then(|m| m.trim().parse::<u64>().ok()), cg_current.and_then(|c| c.trim().parse::<u64>().ok())) {
+        let stat = cg_stat.unwrap_or_default();
+        let cache: u64 = ["inactive_file ", "active_file ", "slab_reclaimable "].iter().filter_map(|k| field(stat, k)).sum();
+        total = total.min(max);
+        avail = avail.min(max.saturating_sub(cur.saturating_sub(cache)));
+    }
+    Some((total, avail))
+}
+
+pub fn mem() -> Option<(u64, u64)> {
+    let read = |p: &str| std::fs::read_to_string(p).ok();
+    let cg = |f: &str| read(&format!("/sys/fs/cgroup/{f}"));
+    mem_from(&read("/proc/meminfo")?, cg("memory.max").as_deref(), cg("memory.current").as_deref(), cg("memory.stat").as_deref())
+}
+
+/// Agents that may run at once on `total` bytes of RAM: (suggested, hard stop). 400 MB = system, daemon and the 150 MB
+/// kept free; 600 MB = one working agent with its small commands. 1 GB 1/2, 2 GB 2/4, 4 GB 6/12, 8 GB 12/24, 16 GB 26/32.
+pub fn limits(total: u64) -> (u64, u64) {
+    let saran = (total.saturating_sub(400 * MB) / (600 * MB)).max(1);
+    (saran, (2 * saran).min(32))
+}
+
+fn disk(path: &Path) -> Option<(u64, u64)> {
+    let c = std::ffi::CString::new(path.to_string_lossy().as_bytes()).ok()?;
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statvfs(c.as_ptr(), &mut s) } == 0).then(|| (s.f_blocks as u64 * s.f_frsize as u64, s.f_bavail as u64 * s.f_frsize as u64))
+}
+
+/// a clock that never jumps, for the time between two answers
+fn started() -> std::time::Instant {
+    static AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *AT.get_or_init(std::time::Instant::now)
+}
+
+pub fn stats(st: &State) -> Res {
+    // `mem()` stays Linux only: the guard below must not start refusing agents on a Mac
+    #[cfg(target_os = "macos")]
+    let ram = procs::mac_mem();
+    #[cfg(not(target_os = "macos"))]
+    let ram = mem();
+    let (total, avail) = ram.ok_or("unsupported")?;
+    let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let (saran, mentok) = limits(total);
+    // the lock is let go before the process table is read
+    let roots: Vec<(u64, i32)> = st.panes.lock().unwrap().iter().filter(|(_, p)| !p.exited.load(Ordering::Relaxed)).map(|(id, p)| (*id, match &p.kind {
+        PaneKind::Terminal(t) => t.sid,
+        PaneKind::Structured(cc) => cc.pid.load(Ordering::Acquire),
+    })).filter(|(_, root)| *root > 0).collect();
+    let all = procs::all();
+    let sums = procs::by_root(&all, &roots.iter().map(|r| r.1).collect::<Vec<_>>());
+    let panes: Vec<Value> = roots.iter().map(|(id, root)| json!({"pane": id, "rss": sums[root].0, "cpu_ms": sums[root].1})).collect();
+    let (own_rss, own_cpu) = procs::one(&all, std::process::id() as i32);
+    // the home folder's filesystem; a provider that shows the parent machine's disk here makes this number too large
+    let disk = std::env::var_os("HOME").and_then(|h| disk(Path::new(&h)));
+    let load: Option<f64> = std::fs::read_to_string("/proc/loadavg").ok().and_then(|l| l.split_whitespace().next()?.parse().ok());
+    Ok(json!({
+        "ram": {"total": total, "available": avail},
+        "swap": {"total": field(&meminfo, "SwapTotal").unwrap_or(0) * 1024, "free": field(&meminfo, "SwapFree").unwrap_or(0) * 1024},
+        "disk": disk.map(|(t, a)| json!({"total": t, "available": a})),
+        "load": load,
+        // counters: a client that asks twice gets the share in between (`at` and `cpu_ms` are in ms)
+        "cpu": procs::machine_cpu().map(|(busy, total)| json!({"busy": busy, "total": total})),
+        "cores": thread::available_parallelism().map_or(1, |n| n.get()),
+        "at": started().elapsed().as_millis() as u64,
+        "daemon": {"rss": own_rss, "cpu_ms": own_cpu},
+        "agents": {"suggested": saran, "max": mentok},
+        "panes": panes,
+        "asleep": st.asleep.lock().unwrap().len(),
+    }))
+}
+
+const SPARE: u64 = 150 << 20;
+/// What one more agent is taken to need. // ponytail: fixed; TECH 69.4 wants the median of this machine's last peaks
+const GUESS: u64 = 350 << 20;
+
+/// FR-125 (TECH 69.4): may one more agent start? `running` = agents alive now, `over` = a person was warned and
+/// clicked through. At the hard limit nothing passes; from the comfortable limit on, or with too little memory left,
+/// only a warned person does.
+pub fn admit(running: u64, total: u64, avail: u64, over: bool) -> Result<(), &'static str> {
+    let (saran, mentok) = limits(total);
+    if running >= mentok {
+        return Err("ram_full");
+    }
+    if !over && (running >= saran || avail < SPARE + GUESS) {
+        return Err("ram_tight");
+    }
+    Ok(())
+}
+
+/// The guard for a pane about to start an agent on a host. A machine whose memory can't be read (not Linux) has none.
+pub fn guard(st: &State, over: bool) -> Result<(), &'static str> {
+    if !st.headless {
+        return Ok(());
+    }
+    let Some((total, avail)) = mem() else { return Ok(()) };
+    let running = st.panes.lock().unwrap().values().filter(|p| p.agent != "shell" && !p.exited.load(Ordering::Relaxed) && !p.closing.load(Ordering::Relaxed)).count();
+    admit(running as u64, total, avail, over)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_more_agent() {
+        let (gb1, plenty) = (953 * MB, 800 * MB);
+        // 1 GB: one agent freely, the second only for a warned person, never a third
+        assert_eq!(admit(0, gb1, plenty, false), Ok(()));
+        assert_eq!(admit(1, gb1, plenty, false), Err("ram_tight"));
+        assert_eq!(admit(1, gb1, plenty, true), Ok(()));
+        assert_eq!(admit(2, gb1, plenty, true), Err("ram_full"));
+        // under the comfortable count but with too little left (150 MB spare + 350 MB for the agent)
+        assert_eq!(admit(0, gb1, 499 * MB, false), Err("ram_tight"));
+        assert_eq!(admit(0, gb1, 499 * MB, true), Ok(()));
+        assert_eq!(admit(0, gb1, 500 * MB, false), Ok(()));
+    }
+
+    #[test]
+    fn ram_per_host() {
+        let gb = |g: u64| g * 1024 * MB;
+        // TECH 68.4; a "1 GB" VPS reports 953-990 MB and still gets one agent
+        assert_eq!(limits(953 * MB), (1, 2));
+        assert_eq!(limits(300 * MB), (1, 2));
+        assert_eq!(limits(gb(2)), (2, 4));
+        assert_eq!(limits(gb(4)), (6, 12));
+        assert_eq!(limits(gb(8)), (12, 24));
+        assert_eq!(limits(gb(16)), (26, 32));
+        assert_eq!(limits(gb(64)), (108, 32));
+    }
+
+    #[test]
+    fn cgroup_cache_is_not_used_memory() {
+        // the numbers of the 1 GB VPS, 31 Dec 2026
+        let meminfo = "MemTotal:         976560 kB\nMemFree:           96636 kB\nMemAvailable:     854067 kB\nSwapTotal:             0 kB\n";
+        let stat = "anon 115212288\nfile 757411840\nshmem 274432\ninactive_file 527802368\nactive_file 229335040\nslab_reclaimable 18472264\n";
+        let (total, avail) = mem_from(meminfo, Some("999997440\n"), Some("900829184\n"), Some(stat)).unwrap();
+        assert_eq!(total, 999997440);
+        assert_eq!(avail, 854067 * 1024, "the kernel's own number is the smaller one here");
+        // a 1 GB cgroup inside a 32 GB machine: the cgroup wins on both
+        let big = "MemTotal:       32000000 kB\nMemAvailable:   30000000 kB\n";
+        let (total, avail) = mem_from(big, Some("999997440"), Some("900829184"), Some(stat)).unwrap();
+        assert_eq!((total, avail), (999997440, 999997440 - (900829184 - 527802368 - 229335040 - 18472264)));
+        // no cgroup limit, or no cgroup v2 at all
+        assert_eq!(mem_from(big, Some("max"), Some("1"), None).unwrap().0, 32000000 * 1024);
+        assert_eq!(mem_from(big, None, None, None).unwrap().1, 30000000 * 1024);
+        assert!(mem_from("garbage", None, None, None).is_none());
+    }
+}

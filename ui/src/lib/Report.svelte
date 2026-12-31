@@ -99,7 +99,8 @@
   <div class="head"><b>{t("rep.title")}</b><span class="m">{draft.from ? t("rep.fromAgent", { name: draft.from }) : t("rep.sub")}</span></div>
   <label class="col">{t("rep.titleLabel")}<input bind:value={title} maxlength="120" /></label>
   <label class="col">{t("rep.what")}<textarea rows="5" bind:value={text} placeholder={t("rep.whatPh")}></textarea></label>
-  <label class="chk"><input type="checkbox" bind:checked={withLog} onchange={loadEnv} /> {t("rep.log")}</label>
+  <!-- FR-119 pen 106: the log option is a switch row with what gets hidden underneath -->
+  <label class="chk"><span class="two"><b>{t("rep.log")}</b><small>{t("rep.logSub")}</small></span><input type="checkbox" role="switch" bind:checked={withLog} onchange={loadEnv} /></label>
   <div class="safe">{t("rep.safe")}</div>
   <pre aria-label={t("rep.preview")}>{body}</pre>
   <div class="acts">
@@ -158,7 +159,48 @@
   .chk {
     display: flex;
     align-items: center;
-    gap: 6px;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    cursor: pointer;
+  }
+  .chk .two {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .chk .two small {
+    color: var(--muted);
+  }
+  .chk input {
+    appearance: none;
+    position: relative;
+    flex: none;
+    width: 32px;
+    height: 18px;
+    margin: 0;
+    border-radius: 999px;
+    background: var(--line);
+    cursor: pointer;
+  }
+  .chk input::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--fg);
+    transition: left 0.15s;
+  }
+  .chk input:checked {
+    background: var(--accent);
+  }
+  .chk input:checked::after {
+    left: 16px;
   }
   textarea,
   input:not([type="checkbox"]) {
@@ -212,7 +254,7 @@
   }
   .mini.pri,
   .mini.go {
-    border-color: var(--blue, #3b82f6);
+    border-color: var(--accent);
   }
   .mini:disabled {
     opacity: 0.5;

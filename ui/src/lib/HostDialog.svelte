@@ -306,17 +306,17 @@
     flex: none;
   }
   .steps li.ok .ico {
-    color: var(--tx-green, #16a34a);
+    color: var(--tx-green);
   }
   .steps li.fail .ico,
   .steps li.fail .lbl {
-    color: var(--tx-red, #dc2626);
+    color: var(--tx-red);
   }
   .steps li.warn .ico {
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
   }
   .steps li.busy .ico {
-    color: var(--accent, #3b82f6);
+    color: var(--tx-blue);
   }
   .steps .lbl {
     flex: 1;
@@ -347,10 +347,10 @@
     color: var(--muted);
   }
   .box.bad {
-    border-color: var(--tx-red, #dc2626);
+    border-color: var(--tx-red);
   }
   .box.warn {
-    border-color: var(--tx-amber, #d97706);
+    border-color: var(--tx-amber);
   }
   .box.info {
     color: var(--muted);
@@ -406,7 +406,7 @@
     cursor: default;
   }
   .mini.go {
-    border-color: var(--accent, #3b82f6);
+    border-color: var(--accent);
   }
   .k {
     margin-left: 4px;

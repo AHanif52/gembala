@@ -252,7 +252,7 @@
 </aside>
 
 <style>
-  .md-open{background:transparent;border:0;color:var(--tx-blue,#3b82f6);padding:0;text-align:left}.panel {
+  .md-open{background:transparent;border:0;color:var(--tx-blue);padding:0;text-align:left}.panel {
     position: fixed;
     inset: 0 0 0 auto;
     z-index: 4;
@@ -320,10 +320,10 @@
     font-size: 12px;
   }
   .add {
-    color: var(--tx-green, #16a34a);
+    color: var(--tx-green);
   }
   .del {
-    color: var(--tx-red, #dc2626);
+    color: var(--tx-red);
   }
   /* diff lines with a full background, like Warp */
   pre span.add,
@@ -373,7 +373,7 @@
     background: #4a4a4a;
   }
   .trow.on .tdot {
-    background: #3b82f6;
+    background: var(--accent);
   }
   .ttl {
     overflow: hidden;
@@ -385,7 +385,7 @@
     margin-top: 6px;
     border-color: rgba(217, 119, 6, 0.5);
     background: none;
-    color: var(--tx-amber, #fbbf24);
+    color: var(--tx-amber);
   }
   .said {
     margin: 8px 12px 0;
@@ -409,14 +409,14 @@
     flex: 1;
   }
   .mini.go {
-    border-color: var(--accent, #3b82f6);
+    border-color: var(--accent);
   }
   .mini.rm {
-    border-color: var(--tx-red, #dc2626);
-    color: var(--tx-red, #dc2626);
+    border-color: var(--tx-red);
+    color: var(--tx-red);
   }
   .ask.danger {
-    border-color: var(--tx-red, #dc2626);
+    border-color: var(--tx-red);
   }
   .view {
     margin-left: auto;
@@ -450,7 +450,7 @@
     background: var(--hover, rgba(127, 127, 127, 0.2));
   }
   .fmenu .dn {
-    color: var(--tx-red, #dc2626);
+    color: var(--tx-red);
   }
   .ask {
     display: flex;
@@ -471,16 +471,16 @@
     font: 12px "SF Mono", Menlo, monospace;
   }
   .flist .ubah {
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
   }
   .flist .hapus {
-    color: var(--tx-red, #f87171);
+    color: var(--tx-red);
   }
   .warn {
     padding: 6px 8px;
     border-radius: 4px;
     background: rgba(217, 119, 6, 0.1);
-    color: var(--tx-amber, #fbbf24);
+    color: var(--tx-amber);
     font-size: 12px;
   }
   .warn.err {
@@ -488,10 +488,10 @@
     font-family: "SF Mono", Menlo, monospace;
   }
   .flist .new {
-    color: var(--tx-green, #16a34a);
+    color: var(--tx-green);
   }
   .flist .mod {
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
   }
   .ask textarea {
     resize: vertical;

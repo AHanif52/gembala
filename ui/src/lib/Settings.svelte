@@ -1,7 +1,7 @@
 <script lang="ts">
   // Settings (FR-42): the screen and config.toml are equal. Every change is written to the file by the daemon (one writer),
   // then comes back as `config.changed`, so the screen always mirrors the file.
-  import { onMount } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { getVersion } from "@tauri-apps/api/app";
   import { call } from "./daemon";
@@ -9,8 +9,11 @@
   import { pretty, type Account, type Agent, type Config, type Profile, type Ui } from "./config";
   import { newer, type Upd } from "./update";
   import { lineDiff } from "./diff";
-  import { shortFp, type HostItem, type PairList } from "./hosts";
+  import { ramLine, shortFp, type HostItem, type HostStats, type PairList } from "./hosts";
   import RecipeSummary from "./RecipeSummary.svelte";
+  import AgentBox from "./AgentBox.svelte";
+  import Icon from "./Icon.svelte";
+  import { FULL_ONLY, GROUPS as NAV, SECTIONS, find, type Section } from "./settings";
   import type { AiAsk, AiDraft } from "./harness";
   import { errText, loc, t, tn, tOr } from "./i18n/state.svelte";
   import { combo, isMac, keyText, modLabel, quitKey } from "./keys.svelte";
@@ -155,6 +158,7 @@
     isNew: boolean;
   };
   let form = $state<Form | null>(null);
+  let base = ""; // the form as it was opened or last saved: an untouched form follows config.toml
   const BUILTIN = ["shell", "claude", "codex", "opencode", "omp", "commandcode", "gemini", "agy"];
 
   function edit(p: Profile, copy = false) {
@@ -178,18 +182,21 @@
       policy: p.policy ?? "auto",
       isNew: copy,
     };
+    base = JSON.stringify(form);
   }
 
-  /// Gembala.pen 30: "+ Profile" adds an empty profile; its id is made unique since ids are used in config.toml
+  /// Gembala.pen 30: "+ Profile" adds an empty profile; its id is made unique since ids are used in config.toml.
+  /// The daemon tells the agent from the command, so the page's own agent is filled in there.
   function blank() {
+    const like = profs[0];
     let id = "profile";
     for (let n = 2; cfg.values.profiles.some((x) => x.id === id); n++) id = `profile-${n}`;
     form = {
       id,
       name: t("set.prof.newName"),
-      agent: "shell",
+      agent: like?.agent ?? "shell",
       account: "",
-      command: "",
+      command: like?.command ?? "",
       args: "",
       cwd: "",
       env: [],
@@ -228,14 +235,25 @@
       account: form.account,
     };
     const r = await call("profile.save", { profile }).catch((e) => ({ error: String(e) }));
-    if (r.error) failed = errText(r.error, r.args);
-    else form = null;
+    if (r.error) return void (failed = errText(r.error, r.args));
+    if (form) form = { ...form, isNew: false };
+    base = JSON.stringify(form);
+    follow();
   }
 
   async function resetProfile(id: string) {
     failed = "";
     const r = await call("profile.reset", { id }).catch((e) => ({ error: String(e) }));
-    if (r.error) failed = errText(r.error, r.args);
+    if (r.error) return void (failed = errText(r.error, r.args));
+    base = JSON.stringify(form);
+    follow();
+  }
+  /// show the profile as config.toml has it now; one that is gone gives way to the first of the page
+  function follow() {
+    if (form?.isNew || (form && JSON.stringify(form) !== base)) return;
+    const p = profs.find((x) => x.id === form?.id) ?? profs[0];
+    if (p) edit(p);
+    else form = null;
   }
   let resetAsk = $state(false);
 
@@ -246,10 +264,11 @@
     await invoke("quit");
   }
 
-  const SECTIONS = ["umum", "tampilan", "agent", "pintasan", "toolbar", "harness", "telegram", "host", "keamanan", "proses", "versi", "diagnostik"] as const;
   // FR-114: paired devices and remote daemon version per connected SSH host
   let hostPairs = $state<Record<string, PairList>>({});
   let hostVer = $state<Record<string, string>>({});
+  let hostStats = $state<Record<string, HostStats>>({});
+  let hostAuto = $state<Record<string, { systemd: boolean; unit: boolean }>>({});
   let hostErr = $state("");
   let hostDelAsk = $state("");
   let devDelAsk = $state("");
@@ -262,6 +281,17 @@
     ]);
     if (pl && Array.isArray(pl.active)) hostPairs = { ...hostPairs, [name]: pl };
     if (info?.daemon) hostVer = { ...hostVer, [name]: String(info.daemon) };
+    // FR-125: a host older than these methods just shows no machine rows
+    const [stats, auto] = await Promise.all([call("host.stats", {}, name).catch(() => null), call("host.autostart", {}, name).catch(() => null)]);
+    if (stats?.ram && stats?.agents) hostStats = { ...hostStats, [name]: stats };
+    if (auto) hostAuto = { ...hostAuto, [name]: auto };
+  }
+  /// FR-125: write (or remove) the host's systemd user unit, so its daemon comes back after a restart
+  async function setAutostart(host: string, on: boolean) {
+    hostErr = "";
+    const r = await call("host.autostart", { on }, host).catch((e) => ({ error: String(e) }));
+    if (r?.error) hostErr = String(r.error).includes("no_systemd") ? t("set.host.noSystemd", { host }) : errText(r.error, r.args);
+    else hostAuto = { ...hostAuto, [host]: r };
   }
   async function pairAct(host: string, method: "pair.approve" | "pair.reject" | "pair.remove", id: string) {
     hostErr = "";
@@ -282,7 +312,7 @@
   let panePid = $state<Record<number, string>>({});
   let stopAsk = $state(false);
   async function loadProcs() {
-    procs = await invoke<Proc[]>("proc_list").catch(() => []);
+    procs = (await invoke<Proc[] | null>("proc_list").catch(() => null)) ?? [];
     const ids: number[] = await call("pane.list").catch(() => []);
     const infos = await Promise.all(ids.map((pane) => call("pane.info", { pane }).catch(() => null)));
     panePid = Object.fromEntries(infos.filter((i) => i?.pid).map((i) => [i.pid, i.pane_name]));
@@ -315,7 +345,39 @@
     }).sort((a, b) => +a.idle - +b.idle || b.rss - a.rss);
   });
   let openGroups = $state<string[]>([]);
-  let sec = $state<(typeof SECTIONS)[number]>(SECTIONS.find((s) => s === start) ?? "umum");
+  const total = $derived({ rss: procs.reduce((s, p) => s + p.rss_kb, 0), cpu: procs.reduce((s, p) => s + p.cpu, 0) });
+  // svelte-ignore state_referenced_locally
+  let sec = $state<Section>(SECTIONS.find((s) => s === start) ?? "umum");
+  /// page inside a section: "more" = Lanjutan; agent also has "akun", "addon" and "prof:<agent>"
+  let sub = $state("");
+  /// pen 178: an existing profile's Advanced page (same form, same Save)
+  let profMore = $state(false);
+  let q = $state("");
+  let body = $state<HTMLElement>();
+  function go(s: Section, page = "") {
+    [sec, sub, form, mcpEdit, ai, review] = [s, page, null, null, null, null];
+    profMore = false;
+    if (page.startsWith("prof:")) follow();
+    if (body) body.scrollTop = 0;
+  }
+  const hits = $derived(find(q, tOr, cfg.values.ui.mode === "simple"));
+  /// a search result opens its page with the setting in view and focused
+  async function jump(h: (typeof hits)[number]) {
+    go(h.sec, h.sub);
+    await tick();
+    const el = [...(body?.querySelectorAll<HTMLElement>("[aria-label]") ?? [])].find((x) => x.getAttribute("aria-label") === h.label);
+    el?.scrollIntoView({ block: "center" });
+    el?.focus();
+  }
+  const profAgent = $derived(sub.startsWith("prof:") ? sub.slice(5) : "");
+  const profs = $derived(cfg.values.profiles.filter((p) => p.agent === profAgent));
+  const nameOf = (agent: string) => agents.find((a) => a.agent === agent)?.name ?? cfg.values.profiles.find((p) => p.agent === agent)?.name ?? agent;
+  $effect(() => {
+    void profs;
+    untrack(() => profAgent && follow());
+  });
+  const subTitle = $derived(sub === "more" ? t(sec === "keamanan" ? "set.sec.inOut" : sec === "umum" ? "set.nav.kabar" : "set.more") : sub ? (profAgent ? (profMore && form && form.name !== nameOf(profAgent) ? `${nameOf(profAgent)}, ${form.name}` : nameOf(profAgent)) : t(`set.nav.${sub}` as "set.nav.akun")) : "");
+  const subDesc = $derived(profAgent ? t(profMore ? "set.desc.profMore" : "set.desc.prof") : tOr(`set.desc.${sec}.${sub}`, t("set.desc.more")));
   let failed = $state("");
   let keys = $state<[string, string, string][]>([]);
   let keyErrors = $state<string[]>([]);
@@ -367,8 +429,6 @@
   let version = $state("");
   let agents = $state<Agent[]>([]);
   let detecting = $state(false);
-  // Gembala.pen 31: account page, opened from the Claude Code row; the Agents nav goes back to the parent page
-  let agentPage = $state<"main" | "akun" | "addon">("main");
   // FR-78 (Gembala.pen 32): add-ons per launch; the daemon writes config.toml and the MCP file, the page follows cfg
   const addons = $derived(cfg.values.addons ?? { plugins: [], mcp: [] });
   /// the workspaces whose default Claude account this is (the main account also covers the ones that never picked)
@@ -380,7 +440,7 @@
   let mcpEdit = $state<{ ws: string; text: string; strict: boolean; had: boolean; error: string } | null>(null);
   let rtk = $state<string | null | undefined>(undefined);
   $effect(() => {
-    if (agentPage === "addon" && rtk === undefined) call("addon.status", {}).then((r) => (rtk = r?.rtk ?? null), () => (rtk = null));
+    if (sub === "addon" && rtk === undefined) call("addon.status", {}).then((r) => (rtk = r?.rtk ?? null), () => (rtk = null));
   });
   async function plugin(params: Record<string, unknown>) {
     const r = await call("addon.plugin", params).catch((e) => ({ error: String(e) }));
@@ -482,9 +542,18 @@
     const lib = await call("recipe.library").catch(() => null);
     tpls = lib?.templates ?? [];
   }
-  let ai = $state<{ target: AiAsk["target"]; id: string; fresh: string; ask: string; profile: string; section: string; file: string } | null>(null);
-  let review = $state<{ id: string; who?: string; ask?: string; draft?: AiDraft; text: string; current: string; hash: string; errors: any[]; warnings: any[]; full?: any } | null>(null);
+  let ai = $state<{ target: AiAsk["target"]; id: string; fresh: string; ask: string; profile: string; model: string; section: string; file: string } | null>(null);
   const agentProfiles = $derived(cfg.values.profiles.filter((p) => p.agent !== "shell"));
+  /// pen 180 "Dirumusin pakai": the models the picked agent offers (models.list); empty = its own default only
+  const aiAgent = $derived(agentProfiles.find((p) => p.id === ai?.profile)?.agent ?? "");
+  let aiModels = $state<{ id: string; label: string }[]>([]);
+  $effect(() => {
+    const a = aiAgent;
+    aiModels = [];
+    if (a) call("models.list", { agent: a }).then((r) => a === aiAgent && (aiModels = Array.isArray(r?.models) ? r.models : []), () => {});
+  });
+  let reviewToml = $state(false); // FR-119 pen 79: summary or the TOML diff, one at a time
+  let review = $state<{ id: string; who?: string; ask?: string; draft?: AiDraft; text: string; current: string; hash: string; errors: any[]; warnings: any[]; full?: any } | null>(null);
   const chain = (r: Rec) => (r.recipe?.steps ?? []).map((s) => s.name || s.id).join(" → ");
   async function loadRecipes() {
     recipes = (await call("recipe.list").catch(() => [])) as Rec[];
@@ -505,15 +574,14 @@
     if (to) await recipeAct("recipe.duplicate", { id, to });
   }
   function openAi(id = "", target: AiAsk["target"] = "recipe", section = "") {
-    sec = "harness";
-    review = null;
-    ai = { target, id, fresh: "", ask: "", profile: agentProfiles.find((p) => p.agent === "claude")?.id ?? agentProfiles[0]?.id ?? "", section, file: "AGENTS.md" };
+    go("harness");
+    ai = { target, id, fresh: "", ask: "", profile: agentProfiles.find((p) => p.agent === "claude")?.id ?? agentProfiles[0]?.id ?? "", model: "", section, file: "AGENTS.md" };
   }
   const aiReady = $derived(!!ai && !!ai.ask.trim() && !!ai.profile && (ai.target !== "recipe" || !!(ai.id || slug(ai.fresh))));
   function startAi() {
     if (!ai || !aiReady) return;
     const id = ai.target === "recipe" ? ai.id || slug(ai.fresh) : ai.target === "config" ? "config.toml" : ai.file;
-    onai({ target: ai.target, id, ask: ai.ask.trim(), profile: ai.profile, section: ai.section, file: ai.file });
+    onai({ target: ai.target, id, ask: ai.ask.trim(), profile: ai.profile, model: ai.model, section: ai.section, file: ai.file });
     ai = null;
   }
   // FR-77: opened from the palette or a section header
@@ -580,8 +648,13 @@
 {#snippet editor()}
   {#if form}
     {@const claude = runsClaude(form)}
-    <!-- FR-29 + SEC-5: open profile card, Gembala.pen 30 row style -->
-    <div class="pcard">
+    <!-- a new profile shows every field on one page; an existing one keeps the rare ones on its Advanced page (pen 115, 178) -->
+    {@const all = form.isNew}
+    {#if all || !profMore}
+      <!-- FR-29 + SEC-5: open profile card -->
+      <h4>{t("set.prof.how")}</h4>
+      <section>
+        {#if all}
       <div class="row">
         <span class="grow">{t("set.prof.name")}</span>
         <input class="tin" bind:value={form.name} aria-label={t("set.prof.nameAria")} />
@@ -592,17 +665,14 @@
           <input class="tin mono" bind:value={form.id} spellcheck="false" aria-label={t("set.prof.idAria")} />
         </div>
       {/if}
-      <div class="row">
-        <span class="grow">{t("set.prof.command")}</span>
-        <input class="tin mono" bind:value={form.command} placeholder={t("set.prof.commandPh")} spellcheck="false" aria-label={t("set.prof.command")} />
-      </div>
       <div class="row col">
         <span>{t("set.prof.args")}<small>{t("set.prof.argsSub")}</small></span>
         <textarea class="tin mono" bind:value={form.args} rows="2" spellcheck="false" aria-label={t("set.prof.args")}></textarea>
       </div>
+        {/if}
       <div class="row">
-        <span class="grow">{t("set.prof.folder")}<small>{t("set.prof.folderSub")}</small></span>
-        <input class="tin mono" bind:value={form.cwd} placeholder={t("set.prof.folderSub")} spellcheck="false" aria-label={t("set.prof.folder")} />
+        <span class="grow">{t("set.prof.command")}</span>
+        <input class="tin mono" bind:value={form.command} placeholder={t("set.prof.commandPh")} spellcheck="false" aria-label={t("set.prof.command")} />
       </div>
       {#if claude && cfg.values.accounts?.length}
         <div class="row">
@@ -613,42 +683,8 @@
         </div>
       {/if}
       <div class="row">
-        <span class="grow">{t("set.prof.policy")}<small>{t("set.prof.policySub")}</small></span>
-        <span class="seg" role="group" aria-label={t("set.prof.policy")}>
-          {#each ["auto", "confirm", "deny"] as const as v}
-            <button class:on={form.policy === v} onclick={() => form && (form.policy = v)}>{t(`policy.${v}`)}</button>
-          {/each}
-        </span>
-      </div>
-      <div class="row">
-        <span class="grow">{t("set.prof.perm")}<small>{t("set.prof.permSub")}</small></span>
-        <span class="seg" role="group" aria-label={t("set.prof.permAria")}>
-          {#each ["default", "auto"] as const as v}
-            <button class:on={form.permission === v} onclick={() => form && (form.permission = v)}>{t(`set.prof.perm.${v}`)}</button>
-          {/each}
-        </span>
-      </div>
-      <div class="row">
-        <span class="grow">{t("set.prof.summarize")}</span>
-        <input type="checkbox" role="switch" bind:checked={form.summarize} aria-label={t("set.prof.summarize")} />
-      </div>
-      {#if form.agent !== "shell"}
-        <div class="row">
-          <span class="grow">{t("set.prof.saver")}<small>{t("set.prof.saverSub")}</small></span>
-          <span class="seg" role="group" aria-label={t("set.prof.saver")}>
-            {#each ["", "on", "off"] as const as v}
-              <button class:on={form.saver === v} onclick={() => form && (form.saver = v)}>{t(`set.prof.saver.${v || "follow"}`)}</button>
-            {/each}
-          </span>
-        </div>
-      {/if}
-      <div class="row">
-        <span class="grow">{t("set.prof.notify")}</span>
-        <input type="checkbox" role="switch" bind:checked={form.notify} aria-label={t("set.prof.notify")} />
-      </div>
-      <div class="row">
-        <span class="grow">{t("set.prof.checkpoints")}<small>{t("set.prof.checkpointsSub")}</small></span>
-        <input type="checkbox" role="switch" bind:checked={form.checkpoints} aria-label={t("set.prof.checkpoints")} />
+        <span class="grow">{t("set.prof.folder")}<small>{t("set.prof.folderSub")}</small></span>
+        <input class="tin mono" bind:value={form.cwd} placeholder={t("set.prof.folderSub")} spellcheck="false" aria-label={t("set.prof.folder")} />
       </div>
       <div class="row col">
         <span>Env<small>{t("set.prof.envSub")}</small></span>
@@ -665,37 +701,153 @@
         <span>{t("set.prof.secret")}<small><code>{t("set.prof.envNamePh")}=op://vault/item/field</code> {t("common.or")} <code>{t("set.prof.envNamePh")}=keychain:service/{t("set.prof.secretAcct")}</code></small></span>
         <textarea class="tin mono" bind:value={form.secret} rows="2" spellcheck="false" aria-label={t("set.prof.secret")}></textarea>
       </div>
-      <div class="row foot">
-        {#if !form.isNew}
-          <button class="link" onclick={() => form && resetProfile(form.id)}>{BUILTIN.includes(form.id) ? t("set.prof.reset") : t("set.prof.delete")}</button>
-        {/if}
-        <span class="acts">
-          <button class="mini" onclick={() => (form = null)}>{t("common.cancel")}</button>
-          <button class="mini pri" onclick={saveForm}>{t("common.save")}</button>
+      </section>
+      <h4>{t("set.prof.running")}{#if !all}<button class="lnk" onclick={() => (profMore = true)}>{t("set.more")}<Icon name="right" size={12} /></button>{/if}</h4>
+      <section>
+      <div class="row">
+        <span class="grow">{t("set.prof.perm")}<small>{t("set.prof.permSub")}</small></span>
+        <span class="seg" role="group" aria-label={t("set.prof.permAria")}>
+          {#each ["default", "auto"] as const as v}
+            <button class:on={form.permission === v} onclick={() => form && (form.permission = v)}>{t(`set.prof.perm.${v}`)}</button>
+          {/each}
         </span>
       </div>
+      <div class="row">
+        <span class="grow">{t("set.prof.policy")}<small>{t("set.prof.policySub")}</small></span>
+        <span class="seg" role="group" aria-label={t("set.prof.policy")}>
+          {#each ["auto", "confirm", "deny"] as const as v}
+            <button class:on={form.policy === v} onclick={() => form && (form.policy = v)}>{t(`policy.${v}`)}</button>
+          {/each}
+        </span>
+      </div>
+      {#if form.agent !== "shell"}
+        <div class="row">
+          <span class="grow">{t("set.prof.saver")}<small>{t("set.prof.saverSub")}</small></span>
+          <span class="seg" role="group" aria-label={t("set.prof.saver")}>
+            {#each ["", "on", "off"] as const as v}
+              <button class:on={form.saver === v} onclick={() => form && (form.saver = v)}>{t(`set.prof.saver.${v || "follow"}`)}</button>
+            {/each}
+          </span>
+        </div>
+      {/if}
+      <div class="row">
+        <span class="grow">{t("set.prof.checkpoints")}<small>{t("set.prof.checkpointsSub")}</small></span>
+        <input type="checkbox" role="switch" bind:checked={form.checkpoints} aria-label={t("set.prof.checkpoints")} />
+      </div>
+        {#if all}
+      <div class="row">
+        <span class="grow">{t("set.prof.summarize")}</span>
+        <input type="checkbox" role="switch" bind:checked={form.summarize} aria-label={t("set.prof.summarize")} />
+      </div>
+      <div class="row">
+        <span class="grow">{t("set.prof.notify")}</span>
+        <input type="checkbox" role="switch" bind:checked={form.notify} aria-label={t("set.prof.notify")} />
+      </div>
+        {/if}
+      </section>
+    {:else}
+      <h4>{t("set.prof.profileH")}</h4>
+      <section>
+      <div class="row">
+        <span class="grow">{t("set.prof.name")}</span>
+        <input class="tin" bind:value={form.name} aria-label={t("set.prof.nameAria")} />
+      </div>
+        <div class="row"><span class="grow">Id<small>{t("set.prof.idSub")}</small></span><span class="m mono">{form.id}</span></div>
+      <div class="row col">
+        <span>{t("set.prof.args")}<small>{t("set.prof.argsSub")}</small></span>
+        <textarea class="tin mono" bind:value={form.args} rows="2" spellcheck="false" aria-label={t("set.prof.args")}></textarea>
+      </div>
+      </section>
+      <h4>{t("set.prof.running")}</h4>
+      <section>
+      <div class="row">
+        <span class="grow">{t("set.prof.checkpoints")}<small>{t("set.prof.checkpointsSub")}</small></span>
+        <input type="checkbox" role="switch" bind:checked={form.checkpoints} aria-label={t("set.prof.checkpoints")} />
+      </div>
+      {#if form.agent !== "shell"}
+        <div class="row">
+          <span class="grow">{t("set.prof.saver")}<small>{t("set.prof.saverSub")}</small></span>
+          <span class="seg" role="group" aria-label={t("set.prof.saver")}>
+            {#each ["", "on", "off"] as const as v}
+              <button class:on={form.saver === v} onclick={() => form && (form.saver = v)}>{t(`set.prof.saver.${v || "follow"}`)}</button>
+            {/each}
+          </span>
+        </div>
+      {/if}
+      <div class="row">
+        <span class="grow">{t("set.prof.summarize")}</span>
+        <input type="checkbox" role="switch" bind:checked={form.summarize} aria-label={t("set.prof.summarize")} />
+      </div>
+      <div class="row">
+        <span class="grow">{t("set.prof.notify")}</span>
+        <input type="checkbox" role="switch" bind:checked={form.notify} aria-label={t("set.prof.notify")} />
+      </div>
+      </section>
+      <h4>{t("set.prof.dangerH")}</h4>
+      <section>
+        <div class="row">
+          <span class="grow">{BUILTIN.includes(form.id) ? t("set.prof.reset") : t("set.prof.delete")}<small>{BUILTIN.includes(form.id) ? t("set.prof.resetSub") : t("set.prof.deleteSub")}</small></span>
+          <button class="mini" class:danger={!BUILTIN.includes(form.id)} onclick={() => form && resetProfile(form.id)}>{BUILTIN.includes(form.id) ? t("set.prof.resetBtn") : t("set.prof.deleteBtn")}</button>
+        </div>
+      </section>
+    {/if}
+    <div class="foot">
+      <span class="acts">
+        <button class="mini" onclick={() => ((form = null), follow())}>{t("common.cancel")}</button>
+        <button class="mini pri" onclick={saveForm}>{t("common.save")}</button>
+      </span>
     </div>
   {/if}
 {/snippet}
 
+{#snippet caps(text: string)}
+  {#each text.match(/[⌘⇧⌥⌃]|[^⌘⇧⌥⌃+]+|\+$/g) ?? [] as k}<kbd>{k}</kbd>{/each}
+{/snippet}
+{#snippet link(name: string, note: string, open: () => void, n = "")}
+  <button class="row to" onclick={open}><span class="grow">{name}<small>{note}</small></span>{#if n}<span class="m">{n}</span>{/if}<Icon name="right" size={14} /></button>
+{/snippet}
+<!-- FR-119 item 5: settings that rarely change move one page down; none are removed -->
+{#snippet more(note: "set.moreIs.tampilan" | "set.moreIs.harness" | "set.moreIs.keamanan")}
+  <section class="more">{@render link(t(sec === "keamanan" ? "set.sec.inOut" : "set.more"), t(note), () => go(sec, "more"))}</section>
+{/snippet}
+
 <!-- Esc with the "add account" form open closes the form, not Settings; the page key handler leaves Settings alone while a field has focus -->
-<svelte:window onkeydown={(e) => e.key === "Escape" && accOpen && (e.preventDefault(), (accOpen = false))} />
+<svelte:window onkeydown={(e) => e.key === "Escape" && (ai ? (e.preventDefault(), e.stopPropagation(), (ai = null)) : accOpen && (e.preventDefault(), (accOpen = false)))} />
 
 <div class="veil" role="presentation" onpointerdown={(e) => e.target === e.currentTarget && onclose()}>
   <div class="modal" role="dialog" aria-label={t("set.title")}>
-    <nav>
-      <!-- FR-97: Simple mode keeps the machine-room pages out of the menu (still reachable by switching to Full) -->
-      {#each SECTIONS.filter((k) => ui.mode !== "simple" || !["proses", "diagnostik"].includes(k)) as k}
-        <button class:on={k === sec && (k !== "agent" || agentPage === "main")} onclick={() => ((sec = k), (agentPage = "main"))}>{t(`set.nav.${k}`)}</button>
-        <!-- FR-99 P4: the account and add-on pages were only a button on the Claude Code row; now also in the menu -->
-        {#if k === "agent"}
-          {#each ["akun", "addon"] as const as pg (pg)}
-            <button class:on={sec === "agent" && agentPage === pg} onclick={() => ((sec = "agent"), (agentPage = pg))}>{t(`set.nav.${pg}`)}</button>
+    <nav aria-label={t("set.title")}>
+      <label class="find"><Icon name="search" size={13} /><input bind:value={q} placeholder={t("set.find")} aria-label={t("set.find")} spellcheck="false"
+        onkeydown={(e) => (e.key === "Enter" && hits[0] ? jump(hits[0]) : e.key === "Escape" && q && (e.stopPropagation(), (q = "")))} /></label>
+      {#if q.trim()}
+        {#each hits as h (h.sec + h.sub + h.label)}
+          <button class="hit" onclick={() => jump(h)}><span>{h.label}</span><small>{h.page}</small></button>
+        {:else}
+          <small class="none">{t("set.findNone")}</small>
+        {/each}
+      {:else}
+        <!-- FR-97: Simple mode keeps the machine-room pages out of the menu (still reachable by switching to Full) -->
+        {#each NAV as g (g.id)}
+          <span class="gname">{t(`set.group.${g.id}` as "set.group.app")}</span>
+          {#each g.items.filter(([k]) => ui.mode !== "simple" || !FULL_ONLY.includes(k)) as [k, icon] (k)}
+            <button class:on={k === sec} aria-current={k === sec ? "page" : undefined} onclick={() => go(k)}><Icon name={icon} size={15} />{t(`set.nav.${k}`)}</button>
           {/each}
-        {/if}
-      {/each}
+        {/each}
+      {/if}
     </nav>
-    <div class="body">
+    <div class="body" bind:this={body}>
+      <header>
+        {#if sub}<button class="sq" aria-label={t("set.back")} onclick={() => (profMore ? (profMore = false) : go(sec))}><Icon name="left" size={14} /></button>{/if}
+        <span class="ttl">
+          <h3>{#if sub}<button class="crumb" onclick={() => go(sec)}>{t(`set.nav.${sec}`)}</button><Icon name="right" size={15} />{/if}{sub ? subTitle : t(`set.nav.${sec}`)}</h3>
+          <p>{sub ? subDesc : t(`set.desc.${sec}`)}</p>
+        </span>
+        <!-- FR-77: "Atur pakai AI" in the head of each settings part, on its config.toml section -->
+        {#if ["umum", "tampilan", "agent", "pintasan", "toolbar", "telegram"].includes(sec)}
+          <button class="mini" title={tOr(`set.aiEx.${sec}`, t("set.aiEx.default"))} onclick={() => openAi("", "config", sec)}>{t("hn.set.aiTitle")}</button>
+        {/if}
+        <button class="sq" aria-label={t("common.close")} onclick={onclose}><Icon name="x" size={15} /></button>
+      </header>
       {#if cfg.errors.length}
         <div class="errs" role="alert">
           <b>{t("set.cfgErrors")}</b>
@@ -703,12 +855,8 @@
         </div>
       {/if}
       {#if failed}<div class="errs" role="alert"><span>{failed}</span></div>{/if}
-      <!-- FR-77: "Atur pakai AI" in the head of each settings part, on its config.toml section -->
-      {#if ["umum", "tampilan", "agent", "pintasan", "toolbar", "telegram"].includes(sec)}
-        <div class="aihead"><button class="mini" title={tOr(`set.aiEx.${sec}`, t("set.aiEx.default"))} onclick={() => openAi("", "config", sec)}>{t("hn.set.aiTitle")}</button></div>
-      {/if}
 
-      {#if sec === "umum"}
+      {#if sec === "umum" && !sub}
         <section>
           <!-- FR-97: who the screens are written for; only the wording and folding change, never a safeguard -->
           <div class="row">
@@ -726,51 +874,12 @@
               <option value="en">English</option>
             </select>
           </div>
-          <div class="row"><span>{t("set.general.hints")}<small>{t("set.general.hintsSub")}</small></span><button class="mini" onclick={onresetHints}>{t("set.general.hintsReset")}</button></div>
-          <!-- FR-100: in both modes (Diagnostics is hidden in Simple) -->
-          <div class="row">
-            <span>{t("rep.setting")}<small>{t("rep.settingSub")}</small></span>
-            <button class="mini" onclick={onreport}>{t("rep.title")}…</button>
-          </div>
-          {#if ui.mode !== "simple"}<div class="row"><span>{t("set.general.daemon")}<small>{t("set.general.daemonSub")}</small></span><span class="m">{t("set.general.daemonState")}</span></div>{/if}
-          <!-- FR-86: helpers an agent opened (FR-75) close after sitting quiet this long past their first reply -->
-          <div class="row">
-            <span>{t("set.general.helperIdle")}<small>{t("set.general.helperIdleSub")}</small></span>
-            <select aria-label={t("set.general.helperIdle")} value={ui.helper_idle_close} onchange={(e) => set("helper_idle_close", +e.currentTarget.value)}>
-              {#each [5, 15, 30, 60] as n}<option value={n}>{t("set.general.mins", { n })}</option>{/each}
-              <option value={0}>{t("set.general.never")}</option>
-            </select>
-          </div>
         </section>
-        <h4>{t("set.general.notify")}</h4>
+        <h4>{t("set.general.notify")}<button class="lnk" onclick={() => go("umum", "more")}>{t("set.kabar.all")}<Icon name="right" size={12} /></button></h4>
         <section>
           <div class="row">
             <span>{t("set.general.blocked")}<small>{t("set.general.blockedSub")}</small></span>
             <input type="checkbox" role="switch" aria-label={t("set.general.blocked")} checked={cfg.values.notify.on_blocked !== false} onchange={(e) => setNotify("on_blocked", e.currentTarget.checked)} />
-          </div>
-          <div class="row sub" class:off={cfg.values.notify.on_blocked === false}>
-            <span>{t("set.general.nPermission")}</span>
-            <input type="checkbox" role="switch" aria-label={t("set.general.nPermission")} checked={cfg.values.notify.on_permission !== false} onchange={(e) => setNotify("on_permission", e.currentTarget.checked)} />
-          </div>
-          <div class="row sub" class:off={cfg.values.notify.on_blocked === false}>
-            <span>{t("set.general.nAnswer")}</span>
-            <input type="checkbox" role="switch" aria-label={t("set.general.nAnswer")} checked={cfg.values.notify.on_answer !== false} onchange={(e) => setNotify("on_answer", e.currentTarget.checked)} />
-          </div>
-          <div class="row sub" class:off={cfg.values.notify.on_blocked === false}>
-            <span>{t("set.general.nPassword")}</span>
-            <input type="checkbox" role="switch" aria-label={t("set.general.nPassword")} checked={cfg.values.notify.on_password !== false} onchange={(e) => setNotify("on_password", e.currentTarget.checked)} />
-          </div>
-          <div class="row">
-            <span>{t("set.general.nApprove")}<small>{t("set.general.nApproveSub")}</small></span>
-            <input type="checkbox" role="switch" aria-label={t("set.general.nApprove")} checked={cfg.values.notify.on_approve !== false} onchange={(e) => setNotify("on_approve", e.currentTarget.checked)} />
-          </div>
-          <div class="row">
-            <span>{t("set.general.nFailed")}<small>{t("set.general.nFailedSub")}</small></span>
-            <input type="checkbox" role="switch" aria-label={t("set.general.nFailed")} checked={cfg.values.notify.on_failed !== false} onchange={(e) => setNotify("on_failed", e.currentTarget.checked)} />
-          </div>
-          <div class="row">
-            <span>{t("set.general.nLimit")}<small>{t("set.general.nLimitSub")}</small></span>
-            <input type="checkbox" role="switch" aria-label={t("set.general.nLimit")} checked={cfg.values.notify.on_limit !== false} onchange={(e) => setNotify("on_limit", e.currentTarget.checked)} />
           </div>
           <div class="row">
             <span>{t("set.general.done")}<small>{t("set.general.doneSub")}</small></span>
@@ -779,14 +888,6 @@
           <div class="row">
             <span>{t("set.general.sound")}<small>{t("set.general.soundSub")}</small></span>
             <input type="checkbox" role="switch" aria-label={t("set.general.soundAria")} checked={cfg.values.notify.sound !== false} onchange={(e) => setNotify("sound", e.currentTarget.checked)} />
-          </div>
-          <div class="row">
-            <span>{t("set.general.soundDone")}<small>{t("set.general.soundDoneSub")}</small></span>
-            <input type="checkbox" role="switch" aria-label={t("set.general.soundDoneAria")} checked={cfg.values.notify.sound_done === true} onchange={(e) => setNotify("sound_done", e.currentTarget.checked)} />
-          </div>
-          <div class="row">
-            <span>{t("set.general.permissionBar")}<small>{t("set.general.permissionBarSub")}</small></span>
-            <input type="checkbox" role="switch" aria-label={t("set.general.permissionBar")} checked={cfg.values.notify.permission_bar !== false} onchange={(e) => setNotify("permission_bar", e.currentTarget.checked)} />
           </div>
           <div class="row">
             <span>{t("set.general.long")}<small>{t("set.general.longSub")}</small></span>
@@ -806,19 +907,103 @@
           </div>
           <div class="row">
             <span>{t("set.general.quitAll")}<small>{t("set.general.quitAllSub")}</small></span>
-            <button class="mini" onclick={onquitall}>{t("set.general.quitAllBtn")}</button>
+            <button class="mini danger" aria-label={t("set.general.quitAll")} onclick={onquitall}>{t("set.general.quitAllBtn")}</button>
           </div>
         </section>
-      {:else if sec === "tampilan"}
+      {:else if sec === "umum"}
+        <!-- FR-119 pen 177: Umum › Kabar, every notification switch in one place; the per-kind "needs you" switches stay below -->
+        <h4>{t("set.general.notify")}</h4>
         <section>
           <div class="row">
-            <span>{t("set.look.theme")}</span>
-            <span class="seg">
-              {#each ["system", "dark", "light"] as const as v}
-                <button class:on={ui.theme === v} onclick={() => set("theme", v)}>{t(`set.look.theme.${v}`)}</button>
-              {/each}
-            </span>
+            <span>{t("set.general.blocked")}<small>{t("set.kabar.blockedSub")}</small></span>
+            <input type="checkbox" role="switch" aria-label={t("set.general.blocked")} checked={cfg.values.notify.on_blocked !== false} onchange={(e) => setNotify("on_blocked", e.currentTarget.checked)} />
           </div>
+          <div class="row">
+            <span>{t("set.general.nApprove")}<small>{t("set.general.nApproveSub")}</small></span>
+            <input type="checkbox" role="switch" aria-label={t("set.general.nApprove")} checked={cfg.values.notify.on_approve !== false} onchange={(e) => setNotify("on_approve", e.currentTarget.checked)} />
+          </div>
+          <div class="row">
+            <span>{t("set.general.nFailed")}<small>{t("set.general.nFailedSub")}</small></span>
+            <input type="checkbox" role="switch" aria-label={t("set.general.nFailed")} checked={cfg.values.notify.on_failed !== false} onchange={(e) => setNotify("on_failed", e.currentTarget.checked)} />
+          </div>
+          <div class="row">
+            <span>{t("set.general.nLimit")}</span>
+            <input type="checkbox" role="switch" aria-label={t("set.general.nLimit")} checked={cfg.values.notify.on_limit !== false} onchange={(e) => setNotify("on_limit", e.currentTarget.checked)} />
+          </div>
+          <div class="row">
+            <span>{t("set.general.done")}<small>{t("set.kabar.doneSub")}</small></span>
+            <input type="checkbox" role="switch" aria-label={t("set.general.doneAria")} checked={cfg.values.notify.on_done !== false} onchange={(e) => setNotify("on_done", e.currentTarget.checked)} />
+          </div>
+          <div class="row">
+            <span>{t("set.kabar.long")}<small>{t("set.kabar.longSub")}</small></span>
+            <select aria-label={t("set.kabar.long")} value={cfg.values.notify.long_command_secs} onchange={(e) => setNotify("long_command_secs", +e.currentTarget.value)}>
+              {#each [10, 30, 60, 120, 300] as n}<option value={n}>{t("set.general.secs", { n })}</option>{/each}
+            </select>
+          </div>
+        </section>
+        <h4>{t("set.kabar.sounds")}</h4>
+        <section>
+          <div class="row">
+            <span>{t("set.general.sound")}<small>{t("set.kabar.soundSub")}</small></span>
+            <input type="checkbox" role="switch" aria-label={t("set.general.soundAria")} checked={cfg.values.notify.sound !== false} onchange={(e) => setNotify("sound", e.currentTarget.checked)} />
+          </div>
+          <div class="row">
+            <span>{t("set.general.soundDone")}</span>
+            <input type="checkbox" role="switch" aria-label={t("set.general.soundDoneAria")} checked={cfg.values.notify.sound_done === true} onchange={(e) => setNotify("sound_done", e.currentTarget.checked)} />
+          </div>
+        </section>
+        <h4>{t("set.kabar.helpers")}</h4>
+        <section>
+          <!-- FR-86: helpers an agent opened (FR-75) close after sitting quiet this long past their first reply -->
+          <div class="row">
+            <span>{t("set.general.helperIdle")}<small>{t("set.general.helperIdleSub")}</small></span>
+            <select aria-label={t("set.general.helperIdle")} value={ui.helper_idle_close} onchange={(e) => set("helper_idle_close", +e.currentTarget.value)}>
+              {#each [5, 15, 30, 60] as n}<option value={n}>{t("set.general.mins", { n })}</option>{/each}
+              <option value={0}>{t("set.general.never")}</option>
+            </select>
+          </div>
+        </section>
+        <h4>{t("set.kabar.kinds")}</h4>
+        <section>
+          <div class="row" class:off={cfg.values.notify.on_blocked === false}>
+            <span>{t("set.general.nPermission")}</span>
+            <input type="checkbox" role="switch" aria-label={t("set.general.nPermission")} checked={cfg.values.notify.on_permission !== false} onchange={(e) => setNotify("on_permission", e.currentTarget.checked)} />
+          </div>
+          <div class="row" class:off={cfg.values.notify.on_blocked === false}>
+            <span>{t("set.general.nAnswer")}</span>
+            <input type="checkbox" role="switch" aria-label={t("set.general.nAnswer")} checked={cfg.values.notify.on_answer !== false} onchange={(e) => setNotify("on_answer", e.currentTarget.checked)} />
+          </div>
+          <div class="row" class:off={cfg.values.notify.on_blocked === false}>
+            <span>{t("set.general.nPassword")}</span>
+            <input type="checkbox" role="switch" aria-label={t("set.general.nPassword")} checked={cfg.values.notify.on_password !== false} onchange={(e) => setNotify("on_password", e.currentTarget.checked)} />
+          </div>
+          <div class="row">
+            <span>{t("set.general.permissionBar")}<small>{t("set.general.permissionBarSub")}</small></span>
+            <input type="checkbox" role="switch" aria-label={t("set.general.permissionBar")} checked={cfg.values.notify.permission_bar !== false} onchange={(e) => setNotify("permission_bar", e.currentTarget.checked)} />
+          </div>
+          {#if ui.mode !== "simple"}<div class="row"><span>{t("set.general.daemon")}<small>{t("set.general.daemonSub")}</small></span><span class="m">{t("set.general.daemonState")}</span></div>{/if}
+        </section>
+        <h4>{t("set.diag.help")}</h4>
+        <section>
+          <div class="row"><span>{t("set.general.hints")}<small>{t("set.general.hintsSub")}</small></span><button class="mini" aria-label={t("set.general.hints")} onclick={onresetHints}>{t("set.general.hintsReset")}</button></div>
+          <!-- FR-100: in both modes (Diagnostics is hidden in Simple) -->
+          <div class="row">
+            <span>{t("rep.setting")}<small>{t("rep.settingSub")}</small></span>
+            <button class="mini" aria-label={t("rep.setting")} onclick={onreport}>{t("rep.title")}…</button>
+          </div>
+        </section>
+      {:else if sec === "tampilan" && !sub}
+        <h4>{t("set.look.theme")}</h4>
+        <div class="themes" role="group" aria-label={t("set.look.theme")}>
+          {#each ["system", "dark", "light"] as const as v}
+            <button class:on={ui.theme === v} aria-pressed={ui.theme === v} onclick={() => set("theme", v)}>
+              <span class="shot">{#each v === "system" ? ["dark", "light"] : [v] as s}<span class={s}><i></i><i></i><i></i></span>{/each}</span>
+              {t(`set.look.theme.${v}`)}
+            </button>
+          {/each}
+        </div>
+        <h4>{t("set.look.type")}</h4>
+        <section>
           <div class="row">
             <span>{t("set.look.font")}</span>
             <select aria-label={t("set.look.fontAria")} value={ui.font_family} onchange={(e) => set("font_family", e.currentTarget.value)}>
@@ -849,10 +1034,30 @@
             <span>{t("set.look.blink")}</span>
             <input type="checkbox" role="switch" aria-label={t("set.look.blink")} checked={ui.cursor_blink} onchange={(e) => set("cursor_blink", e.currentTarget.checked)} />
           </div>
+        </section>
+        <h4>{t("set.look.panes")}</h4>
+        <section>
+          {#if ui.mode !== "simple"}
+            <div class="row">
+              <span>{t("set.look.editor")}<small>{t("set.look.editorSub")}</small></span>
+              <input type="checkbox" role="switch" aria-label={t("set.look.editor")} checked={ui.input_editor} onchange={(e) => set("input_editor", e.currentTarget.checked)} />
+            </div>
+            <!-- FR-58 (decision 4 Nov, mockup-blok-perintah option C): one global switch for the command block timeline;
+                 "ringkas output agent" tetap per profil (FR-56), bukan di grup ini -->
+            <div class="row">
+              <span>{t("set.look.timeline")}<small>{t("set.look.timelineSub")}</small></span>
+              <input type="checkbox" role="switch" aria-label={t("set.look.timeline")} checked={ui.command_timeline} onchange={(e) => set("command_timeline", e.currentTarget.checked)} />
+            </div>
+          {/if}
           <div class="row">
             <span>{t("set.look.preview")}<small>{t("set.look.previewSub")}</small></span>
             <input type="checkbox" role="switch" aria-label={t("set.look.preview")} checked={ui.sidebar_preview} onchange={(e) => set("sidebar_preview", e.currentTarget.checked)} />
           </div>
+        </section>
+        {@render more("set.moreIs.tampilan")}
+      {:else if sec === "tampilan"}
+        <h4>Terminal</h4>
+        <section>
           {#if ui.mode !== "simple"}
           <div class="row">
             <span>{t("set.look.meta")}<small>{t("set.look.metaSub")}</small></span>
@@ -864,8 +1069,8 @@
             </select>
           </div>
           <div class="row">
-            <span>Scrollback<small>{t("set.look.scrollSub")}</small></span>
-            <select aria-label="Scrollback" value={ui.scrollback_lines} onchange={(e) => set("scrollback_lines", +e.currentTarget.value)}>
+            <span>{t("set.look.scrollback")}<small>{t("set.look.scrollSub")}</small></span>
+            <select aria-label={t("set.look.scrollback")} value={ui.scrollback_lines} onchange={(e) => set("scrollback_lines", +e.currentTarget.value)}>
               {#each [1000, 2000, 5000, 10000, 50000] as n}<option value={n}>{t("set.look.lines", { n: n.toLocaleString(loc()) })}</option>{/each}
             </select>
           </div>
@@ -874,20 +1079,10 @@
             <span>{t("set.look.reader")}<small>{t("set.look.readerSub")}</small></span>
             <input type="checkbox" role="switch" aria-label={t("set.look.reader")} checked={ui.screen_reader} onchange={(e) => set("screen_reader", e.currentTarget.checked)} />
           </div>
-          {#if ui.mode !== "simple"}          <div class="row">
-            <span>Input editor<small>{t("set.look.editorSub")}</small></span>
-            <input type="checkbox" role="switch" aria-label="Input editor" checked={ui.input_editor} onchange={(e) => set("input_editor", e.currentTarget.checked)} />
-          </div>{/if}
         </section>
-        <!-- FR-58 (decision 4 Nov, mockup-blok-perintah option C): one global switch for the command block timeline;
-             "ringkas output agent" tetap per profil (FR-56), bukan di grup ini -->
         {#if ui.mode !== "simple"}
-        <h4>{t("set.look.blocks")}</h4>
+        <h4>{t("set.look.agentPanes")}</h4>
         <section>
-          <div class="row">
-            <span>{t("set.look.timeline")}<small>{t("set.look.timelineSub")}</small></span>
-            <input type="checkbox" role="switch" aria-label={t("set.look.timeline")} checked={ui.command_timeline} onchange={(e) => set("command_timeline", e.currentTarget.checked)} />
-          </div>
           <div class="row">
             <span>{t("set.look.codex")}<small>{t("set.look.codexSub")}</small></span>
             <input type="checkbox" role="switch" aria-label={t("set.look.codex")} checked={ui.codex_status} onchange={(e) => set("codex_status", e.currentTarget.checked)} />
@@ -907,10 +1102,8 @@
         </section>
         {/if}
       {:else if sec === "agent"}
-        {#if agentPage === "akun"}
-          <!-- Gembala.pen 31: the account page opens from the agent row; the Agents nav goes back to the parent page -->
-          <button class="back" onclick={() => (agentPage = "main")}>‹ {t("set.nav.agent")}</button>
-          <h4>{t("set.acc.title")}<span class="hint">{t("set.acc.hint")}</span>{#if !accOpen}<button class="mini" onclick={() => (accOpen = true)}>{t("set.acc.add")}</button>{/if}</h4>
+        {#if sub === "akun"}
+          <h4>{t("set.acc.title")}{#if !accOpen}<button class="mini" onclick={() => (accOpen = true)}>{t("set.acc.add")}</button>{/if}</h4>
           {#if accRows.filter((r) => !r.account.main).length === 0 && !accOpen}
             <div class="empty"><b>{t("set.acc.emptyT")}</b><span>{t("set.acc.emptyD")}</span></div>
           {/if}
@@ -992,9 +1185,8 @@
           </div>
           {/if}
         </section>
-        {:else if agentPage === "addon"}
+        {:else if sub === "addon"}
           <!-- Gembala.pen 32 (FR-78): add-ons per launch; agent config isn't touched (SEC-15) -->
-          <button class="back" onclick={() => ((agentPage = "main"), (mcpEdit = null))}>‹ {t("set.nav.agent")}</button>
           <h4>{ui.mode === "simple" ? t("set.addon.titleS") : t("set.addon.plugins")}<span class="hint">{ui.mode === "simple" ? t("set.addon.pluginsHintS") : t("set.addon.pluginsHint")}</span><button class="mini" onclick={addPlugin}>{t("set.addon.addPlugin")}</button></h4>
           <section>
             {#each addons.plugins as p (p.id)}
@@ -1060,16 +1252,35 @@
             <div class="row"><span>Oh My Pi · OpenCode<small>{t("set.addon.noFlag")}</small></span><span class="state">{t("set.addon.unsupported")}</span></div>
           </section>
           <p class="warnbox">⚠ {t("set.addon.warn")}</p>
+        {:else if profAgent}
+          <!-- pen 115: one agent's profiles, one open at a time -->
+          {#if !profMore}
+          <div class="profs">
+            {#if profs.length > 1}
+              <span class="seg" role="group" aria-label={t("set.prof.title")}>
+                {#each profs as p (p.id)}<button class:on={form?.id === p.id && !form.isNew} aria-pressed={form?.id === p.id && !form.isNew} onclick={() => edit(p)}>{p.name}</button>{/each}
+              </span>
+            {/if}
+            <span class="acts">
+              {#if form && !form.isNew}<button class="mini" onclick={() => { const p = profs.find((x) => x.id === form?.id); if (p) edit(p, true); }}>{t("set.prof.duplicate")}</button>{/if}
+              <button class="mini" onclick={blank}>{t("set.prof.add")}</button>
+            </span>
+          </div>
+          {/if}
+          {@render editor()}
+          {#if ui.mode !== "simple" && !profMore}<p class="note">
+            {t("set.prof.note1")} <code>[[profile]]</code>{t("set.prof.note2")} <code>op://…</code> {t("common.or")}
+            <code>keychain:service/{t("set.prof.secretAcct")}</code> {t("set.prof.note3")} <code>secret_env</code>.
+          </p>{/if}
         {:else}
-          <p class="note">{t("set.agent.intro")}</p>
           <h4>{t("set.agent.installedH")}<span class="hint">{t("set.agent.installedHint")}</span>
-            <button class="mini" disabled={detecting} onclick={() => detect(true)}>{detecting ? t("set.agent.checkingBtn") : t("set.agent.recheck")}</button>
-            <!-- Cross-agent add-ons (Claude plugins + MCP, Codex MCP), so in the group head, not on the Claude row -->
-            <button class="mini" onclick={() => (agentPage = "addon")}>{ui.mode === "simple" ? t("set.addon.titleS") : "Add-on"} ({addons.plugins.length + addons.mcp.length})…</button></h4>
+            <button class="mini" disabled={detecting} onclick={() => detect(true)}>{detecting ? t("set.agent.checkingBtn") : t("set.agent.recheck")}</button></h4>
           <section>
             {#each agents as a (a.agent)}
-              <div class="row">
-                <span
+              {@const n = cfg.values.profiles.filter((p) => p.agent === a.agent).length}
+              <div class="row lead">
+                <AgentBox agent={a.agent} big off={!a.installed} />
+                <span class="grow"
                   >{a.name}<small
                     >{a.installed
                       ? ui.mode === "simple" ? (a.tested ? "" : t("set.agent.untestedS")) : `${a.version ?? t("set.agent.noVersion")} · ${a.tested ? t("set.agent.tested") : t("set.agent.untested")}${HOOK[a.agent] ? ` · ${tOr(HOOK[a.agent], HOOK[a.agent])}` : ""}`
@@ -1077,7 +1288,6 @@
                   ></span
                 >
                 <span class="acts">
-                  {#if a.agent === "claude" && a.installed}<button class="mini" onclick={() => (agentPage = "akun")}>{t("set.agent.accounts", { n: accRows.length })}</button>{/if}
                   {#if !a.installed && a.install}
                     <!-- FR-99 P1: a way forward instead of a bare command line -->
                     <button class="mini" onclick={() => oninstall(a)}>{t("wel.install")}</button>
@@ -1086,41 +1296,29 @@
                     {#if guide}<button class="mini" onclick={guide}>{t("wel.guide")} ↗</button>{/if}
                   {/if}
                   <span class="state" class:warn={a.installed && !a.tested}>{a.installed ? (a.tested ? `✓ ${t("set.agent.installed")}` : `! ${t("set.agent.notTried")}`) : `✗ ${t("set.agent.missing")}`}</span>
+                  {#if n}<button class="mini" aria-label={`${t("set.prof.title")} ${a.name}`} onclick={() => go("agent", `prof:${a.agent}`)}>{tn("set.prof.n", n)}<Icon name="right" size={13} /></button>{/if}
                 </span>
               </div>
             {:else}
               <div class="row"><span>{t("set.agent.checkingBtn")}</span></div>
             {/each}
           </section>
-          <h4>{t("set.prof.title")}<button class="mini" onclick={blank}>{t("set.prof.add")}</button></h4>
+          {#if agents.length}
+            <!-- profiles that run no agent we look for: the plain shell and the user's own commands -->
+            <h4>{t("set.prof.others")}</h4>
+            <section>
+              {#each [...new Set(cfg.values.profiles.map((p) => p.agent))].filter((x) => !agents.some((a) => a.agent === x)) as x (x)}
+                {@const list = cfg.values.profiles.filter((p) => p.agent === x)}
+                {@render link(list.map((p) => p.name).join(", "), list[0].command || "$SHELL -l", () => go("agent", `prof:${x}`))}
+              {/each}
+            </section>
+          {/if}
+          <h4>{t("set.agent.extras")}</h4>
           <section>
-            {#each cfg.values.profiles as p (p.id)}
-              {@const open = !!form && form.id === p.id && !form.isNew}
-              <div class="row">
-                <span class="grow"
-                  >{p.name}<small
-                    >{[p.command ? [p.command, ...p.args].join(" ") : "$SHELL -l", t("set.prof.folderIs", { dir: p.cwd || t("set.prof.followFocus") }), p.agent === "shell" ? "" : tOr(`policy.${p.policy}`, p.policy ?? "")]
-                      .filter(Boolean)
-                      .join(" · ")}</small
-                  ></span
-                >
-                <span class="acts">
-                  {#if open}
-                    <button class="mini pri" onclick={() => (form = null)}>{t("common.close")}</button>
-                  {:else}
-                    <button class="mini" onclick={() => edit(p)}>{t("common.edit")}</button>
-                    <button class="mini" onclick={() => edit(p, true)}>{t("set.prof.duplicate")}</button>
-                  {/if}
-                </span>
-              </div>
-              {#if open}{@render editor()}{/if}
-            {/each}
-            {#if form?.isNew}{@render editor()}{/if}
+            {@render link(t("set.acc.title"), t("set.acc.hint"), () => go("agent", "akun"), String(accRows.length || ""))}
+            {@render link(t("set.nav.addon"), t("set.desc.agent.addon"), () => go("agent", "addon"), String(addons.plugins.length + addons.mcp.length || ""))}
           </section>
-          {#if ui.mode !== "simple"}<p class="note">
-            {t("set.prof.note1")} <code>[[profile]]</code>{t("set.prof.note2")} <code>op://…</code> {t("common.or")}
-            <code>keychain:service/{t("set.prof.secretAcct")}</code> {t("set.prof.note3")} <code>secret_env</code>.
-          </p>{/if}
+          <p class="note">{t("set.agent.intro")}</p>
         {/if}
       {:else if sec === "pintasan"}
         {#if keyErrors.length}
@@ -1130,8 +1328,10 @@
           </div>
         {/if}
         <!-- FR-39: grouped like the menu; Tab 1–9 on one row; action id in the tooltip -->
+        <div class="kcols">
         {#each GROUPS as [prefix, title]}
-          <h4 class="khead">{t(title)}</h4>
+          <div>
+          <h4>{t(title)}</h4>
           <section>
             {#each keys.filter(([id]) => id.startsWith(prefix) && !/^tab\.goto\.[2-9]$/.test(id)) as [id, label, key] (id)}
               {@const goto = id === "tab.goto.1"}
@@ -1146,32 +1346,39 @@
                       if (e.key === "Escape") (e.stopPropagation(), (keyEdit = null));
                     }} />
                 {:else}
-                  <span class="kacts">
-                    {#if custom}<button class="link" title={t("set.keys.defaultTip")} onclick={() => saveKey(id, "")}>{t("set.acc.default.opt")}</button>{/if}
-                    {#if !goto}<button class="link" onclick={() => (keyEdit = { id, combo: key.toLowerCase() })}>{t("common.edit")}</button>{/if}
-                  </span>
-                  <kbd class:custom>{goto ? `${combo("tab.goto.1")} … ${combo("tab.goto.9")}` : key ? pretty(key) : "—"}</kbd>
+                  {#if custom}<button class="link" title={t("set.keys.defaultTip")} onclick={() => saveKey(id, "")}>{t("set.acc.default.opt")}</button>{/if}
+                  {#if goto}<span class="caps">{@render caps(combo("tab.goto.1"))}<span class="m">–</span><kbd>9</kbd></span>
+                  {:else}<button class="caps" class:custom aria-label={t("set.keys.change", { label })} onclick={() => (keyEdit = { id, combo: key.toLowerCase() })}>{#if key}{@render caps(pretty(key))}{:else}<kbd>—</kbd>{/if}</button>{/if}
                 {/if}
               </div>
             {/each}
           </section>
+          </div>
         {/each}
-        <h4 class="khead">{t("set.keys.other")}</h4>
+        <div>
+        <h4>{t("set.keys.other")}</h4>
         <section>
-          <div class="krow"><span class="klabel">{t("set.keys.copyPaste")}</span><kbd>{keyText("Cmd+C")} {keyText("Cmd+V")}</kbd></div>
-          <div class="krow"><span class="klabel">{t("set.title")}</span><kbd>{keyText("Cmd+,")}</kbd></div>
+          <div class="krow"><span class="klabel">{t("set.keys.copyPaste")}</span><span class="caps">{@render caps(keyText("Cmd+C"))}<span class="m">/</span>{@render caps(keyText("Cmd+V"))}</span></div>
+          <div class="krow"><span class="klabel">{t("set.title")}</span><span class="caps">{@render caps(keyText("Cmd+,"))}</span></div>
           <div class="krow"><span class="klabel">{t("set.keys.rest")}</span><span class="m">{t("set.keys.restTo")}</span></div>
         </section>
+        </div>
+        </div>
         <p class="note">
           {#if isMac}{t("set.keys.note1")} <code>cmd</code>{:else}{t("set.keys.note1_linux", { mod: modLabel() })}{/if}. {t("set.keys.note2")}
           {#if ui.mode !== "simple"}<code>[keys]</code> {t("set.keys.note3")} <code>"{isMac ? "cmd+t" : "ctrl+shift+t"}" = "pane.split.right"</code>{t("set.keys.note4")}{/if}
         </p>
       {:else if sec === "toolbar"}
         <!-- FR-55: drag chips to reorder or switch sides; × removes; available chips can be added back -->
-        <div class="tbzones">
+        <h4>{t("set.tb.result")}</h4>
+        <div class="tbshow" aria-hidden="true">
+          <span>✻ …</span>
+          <div><b>shell-6</b>{#each tb.left as c (c)}<span>{tOr(`toolbar.chip.${c}`, c)}</span>{/each}<i></i>{#each tb.right as c (c)}<span>{tOr(`toolbar.chip.${c}`, c)}</span>{/each}</div>
+        </div>
+        <div>
           {#each ["left", "right"] as const as z (z)}
-            <div class="tbzone-wrap">
-              <h4 class="khead">{t(`set.tb.${z}`)}</h4>
+            <div>
+              <h4>{t(`set.tb.${z}`)}</h4>
               <div class="tbzone" data-tbz={z} role="list" aria-label={t("set.tb.zoneAria", { side: t(`set.tb.${z}`) })}>
                 {#each tb[z as Zone] as c, i (c)}
                   <span class="tbchip" class:lift={tbDrag?.z === z && tbDrag.i === i} data-tbz={z} data-tbi={i} role="listitem"
@@ -1186,31 +1393,28 @@
             </div>
           {/each}
         </div>
-        <h4 class="khead">{t("set.tb.spare")}</h4>
-        <div class="tbzone spare">
+        <h4>{t("set.tb.spare")}</h4>
+        <div class="tbzone">
           {#each spare as c (c)}
             <button class="tbchip" onclick={() => saveTb({ ...tb, left: [...tb.left, c] })}>{tOr(`toolbar.chip.${c}`, c)} <span class="m">＋</span></button>
           {:else}
             <span class="m">{t("set.tb.allUsed")}</span>
           {/each}
         </div>
-        <p class="note">
-          {t("set.tb.note")}
-          <button class="link" onclick={() => saveTb(TB_DEFAULT)}>{t("set.prof.reset")}</button>
-        </p>
+        <div class="foot"><p class="note">{t("set.tb.note")}</p><button class="mini" onclick={() => saveTb(TB_DEFAULT)}>{t("set.prof.reset")}</button></div>
       {:else if sec === "harness"}
         {#if review}
           <!-- pen 21: what gets saved is exactly this text (hash), nothing else -->
           {@const lines = lineDiff(review.current, review.text)}
           <h4>{t("hn.set.reviewTitle", { id: review.id.endsWith(".toml") ? review.id : `${review.id}.toml` })}{#if review.who}<span class="hint">{t("hn.set.by", { who: review.who })}</span>{/if}
             {#if review.draft}<button class="mini" onclick={() => review?.draft && onpane(review.draft.pane)}>{t("hn.set.openPane")}</button>{/if}</h4>
-          {#if review.ask}<p class="note">{t("hn.set.need")}: {review.ask}</p>{/if}
-          {#if review.full}<RecipeSummary recipe={review.full} names={Object.fromEntries((cfg?.values.profiles ?? []).map((p) => [p.agent, p.name]))} />{/if}
-          <details open={ui.mode !== "simple" || !review.full}>
-            <summary>{t("hn.sumFile")}</summary>
+          {#if review.ask}<blockquote class="rask">💬 {review.ask}</blockquote>{/if}
+          {#if review.full}<span class="seg rview"><button class:on={!reviewToml} onclick={() => (reviewToml = false)}>{t("hn.sumShort")}</button><button class:on={reviewToml} onclick={() => (reviewToml = true)}>{t("hn.sumToml")}</button></span>{/if}
+          {#if review.full && !reviewToml}<RecipeSummary recipe={review.full} names={Object.fromEntries((cfg?.values.profiles ?? []).map((p) => [p.agent, p.name]))} />
+          {:else}
             <pre class="rdiff">{#each lines as l, i (i)}<span class={l.t === "+" ? "add" : l.t === "-" ? "del" : ""}>{l.t} {l.s}
 </span>{/each}</pre>
-          </details>
+          {/if}
           <section>
             {#if review.errors.length}
               {#each review.errors as e}<div class="row"><span class="bad">✕ {errText(e)}</span></div>{/each}
@@ -1221,46 +1425,31 @@
           </section>
           <p class="note">{review.draft?.kind === "config" ? t("hn.set.saveNoteCfg") : t("hn.set.saveNote")}</p>
           <div class="acts">
-            {#if review.draft}<button class="mini" onclick={() => review && ((ai = { target: review.draft?.kind ?? "recipe", id: review.draft?.kind === "config" ? "" : review.id, fresh: "", ask: review.ask ?? "", profile: agentProfiles[0]?.id ?? "", section: "", file: "AGENTS.md" }), (review = null))}>{t("hn.set.editNeed")}</button>{/if}
+            {#if review.draft}<button class="mini" onclick={() => review && ((ai = { target: review.draft?.kind ?? "recipe", id: review.draft?.kind === "config" ? "" : review.id, fresh: "", ask: review.ask ?? "", profile: agentProfiles[0]?.id ?? "", model: "", section: "", file: "AGENTS.md" }), (review = null))}>{t("hn.set.editNeed")}</button>{/if}
             <button class="mini" onclick={() => (review?.draft && ondraft(review.draft.draft), (review = null))}>{review.draft ? t("hn.set.reject") : t("common.cancel")}</button>
             <button class="mini pri" disabled={review.errors.length > 0} onclick={approveReview}>{review.draft ? t("hn.set.approveSave") : t("hn.set.approve")}</button>
           </div>
-        {:else if ai}
-          <!-- pen 20: the agent works in a visible tab and only writes the draft file -->
-          <h4>{t("hn.set.aiTitle")}</h4>
-          <section>
-            <div class="row"><span>{t("hn.set.what")}</span>
-              <span class="seg">{#each [["recipe", "hn.set.whatRecipe"], ["config", "hn.set.whatCfg"], ["agent", "hn.set.whatAgent"]] as [k, l]}
-                <button class:on={ai.target === k} onclick={() => ai && (ai.target = k as AiAsk["target"])}>{t(l as "hn.set.whatRecipe")}</button>{/each}</span></div>
-            {#if ai.target === "recipe"}
-              <div class="row"><span>{t("hn.set.which")}</span>
-                <select aria-label={t("hn.set.which")} bind:value={ai.id}>
-                  <option value="">{t("hn.set.newRecipe")}</option>
-                  {#each recipes as r (r.id)}<option value={r.id}>{r.recipe?.name || r.id}</option>{/each}
-                </select></div>
-              {#if !ai.id}<div class="row"><span>{t("hn.set.newName")}</span><input class="tin" bind:value={ai.fresh} placeholder="review-pr" aria-label={t("hn.set.newName")} /></div>{/if}
-            {:else if ai.target === "config"}
-              <div class="row"><span>{t("hn.set.cfgPart")}<small>{t("hn.set.cfgPartSub")}</small></span>
-                <select aria-label={t("hn.set.cfgPart")} bind:value={ai.section}>
-                  <option value="">{t("hn.set.cfgAny")}</option>
-                  {#each SECTIONS.filter((k) => !["harness", "keamanan", "proses", "diagnostik"].includes(k)) as k}<option value={k}>{t(`set.nav.${k}`)}</option>{/each}
-                </select></div>
-            {:else}
-              <div class="row"><span>{t("hn.set.file")}<small>{t("hn.set.fileSub")}</small></span>
-                <select aria-label={t("hn.set.file")} bind:value={ai.file}><option>AGENTS.md</option><option>CLAUDE.md</option><option>GEMINI.md</option></select></div>
-            {/if}
-            <div class="row col"><span>{t("hn.set.need")}</span>
-              <textarea class="tin" rows="4" bind:value={ai.ask} placeholder={t("hn.set.needPh")} aria-label={t("hn.set.need")}></textarea></div>
-            <div class="row"><span>{t("hn.set.with")}</span>
-              <select aria-label={t("hn.set.with")} bind:value={ai.profile}>
-                {#each agentProfiles as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
-              </select></div>
+        {:else if sub}
+          <!-- pen 118: when a step moves to its backup agent, and what it may cost -->
+          <h4>{t("hn.set.fallback")}</h4>
+          <section role="group" aria-label={t("hn.set.fallback")}>
+            {#each ["limit", "exit", "timeout", "unknown"] as k}
+              <div class="row"><span>{t(`hn.set.fb.${k}` as "hn.set.fb.exit")}{#if k === "limit"}<small>{t("hn.set.limitOff")}</small>{/if}</span>
+                <input type="checkbox" role="switch" aria-label={t(`hn.set.fb.${k}` as "hn.set.fb.exit")} checked={hn.fallback_on.includes(k)}
+                  onchange={() => setHn("fallback_on", hn.fallback_on.includes(k) ? hn.fallback_on.filter((x) => x !== k) : [...hn.fallback_on, k])} /></div>
+            {/each}
           </section>
-          <p class="note">{ai.target === "agent" ? t("hn.set.aiNoteAgent") : ai.target === "config" ? t("hn.set.aiNoteCfg") : t("hn.set.aiNote")}</p>
-          <div class="acts">
-            <button class="mini" onclick={() => (ai = null)}>{t("common.cancel")}</button>
-            <button class="mini pri" disabled={!aiReady} onclick={startAi}>{t("hn.set.go")}</button>
-          </div>
+          <h4>{t("hn.set.cost")}</h4>
+          <section>
+            <div class="row"><span>{t("hn.set.saver")}<small>{t("hn.set.saverSub")}</small></span>
+              <input type="checkbox" role="switch" aria-label={t("hn.set.saver")} checked={hn.token_saver} onchange={(e) => setHn("token_saver", e.currentTarget.checked)} /></div>
+          </section>
+          <h4>{t("hn.set.notify")}</h4>
+          <section>
+            <div class="row"><span>{t("hn.set.nBlocked")}<small>{t("hn.set.nBlockedSub")}</small></span>
+              <input type="checkbox" role="switch" aria-label={t("hn.set.nBlocked")} checked={hn.notify_blocked} onchange={(e) => setHn("notify_blocked", e.currentTarget.checked)} /></div>
+          </section>
+          <p class="note">{t("hn.set.subNote")}</p>
         {:else}
           {#if drafts.length}
             <h4>{t("hn.set.drafts")}</h4>
@@ -1319,32 +1508,29 @@
               <select aria-label={t("hn.set.total")} value={hn.total_mins} onchange={(e) => setHn("total_mins", +e.currentTarget.value)}>
                 {#each [30, 60, 90, 120] as m}<option value={m}>{m < 60 ? t("hn.set.mins", { n: m }) : t("hn.set.hours", { n: m / 60 })}</option>{/each}
               </select></div>
-            <div class="row"><span>{t("hn.set.fallback")}<small>{t("hn.set.fallbackSub")}</small></span>
-              <span class="seg">{#each ["exit", "timeout", "unknown", "limit"] as k}
-                <button class:on={hn.fallback_on.includes(k)} title={k === "limit" ? t("hn.set.limitOff") : ""}
-                  onclick={() => setHn("fallback_on", hn.fallback_on.includes(k) ? hn.fallback_on.filter((x) => x !== k) : [...hn.fallback_on, k])}>{t(`hn.set.fb.${k}` as "hn.set.fb.exit")}</button>{/each}</span></div>
             <div class="row"><span>{t("hn.set.planGate")}<small>{t("hn.set.planGateSub")}</small></span>
               <input type="checkbox" role="switch" aria-label={t("hn.set.planGate")} checked={hn.plan_gate} onchange={(e) => setHn("plan_gate", e.currentTarget.checked)} /></div>
-            <div class="row"><span>{t("hn.set.saver")}<small>{t("hn.set.saverSub")}</small></span>
-              <input type="checkbox" role="switch" aria-label={t("hn.set.saver")} checked={hn.token_saver} onchange={(e) => setHn("token_saver", e.currentTarget.checked)} /></div>
+            {@render link(t("set.more"), t("set.moreIs.harness"), () => go("harness", "more"))}
           </section>
           <h4>{t("hn.set.notify")}</h4>
           <section>
             <div class="row"><span>{t("hn.set.nGate")}</span>
               <input type="checkbox" role="switch" aria-label={t("hn.set.nGate")} checked={hn.notify_gate} onchange={(e) => setHn("notify_gate", e.currentTarget.checked)} /></div>
-            <div class="row"><span>{t("hn.set.nBlocked")}<small>{t("hn.set.nBlockedSub")}</small></span>
-              <input type="checkbox" role="switch" aria-label={t("hn.set.nBlocked")} checked={hn.notify_blocked} onchange={(e) => setHn("notify_blocked", e.currentTarget.checked)} /></div>
             <div class="row"><span>{t("hn.set.nDone")}</span>
               <input type="checkbox" role="switch" aria-label={t("hn.set.nDone")} checked={hn.notify_done} onchange={(e) => setHn("notify_done", e.currentTarget.checked)} /></div>
           </section>
           <h4>{t("hn.set.hard")}<span class="hint">{t("hn.set.hardSub")}</span></h4>
-          <section><div class="row"><span>{t("hn.set.hardText")}</span></div></section>
-          <p class="note">{t("hn.set.subNote")}</p>
+          <p class="warnbox">{t("hn.set.hardText")}</p>
         {/if}
       {:else if sec === "proses"}
-        <p class="note">
-          {t("set.proc.note")}
-        </p>
+        <!-- pen 69: the total first, one stretch per pane, Gembala's own part last -->
+        {@const hue = ["var(--tx-claude)", "var(--tx-green)", "var(--tx-purple)", "var(--tx-blue)", "var(--tx-amber)"]}
+        {@const parts = [...paneGroups.slice(0, 5).map((g, i) => ({ name: g.name || t("set.proc.otherPane"), rss: g.rss, c: hue[i] })), { name: t("set.proc.total"), rss: procs.filter((p) => p.role !== "pane").reduce((s, p) => s + p.rss_kb, 0), c: "var(--dot-idle)" }]}
+        {#if procs.length}<section class="sumup">
+          <div><b>{mb(total.rss)}</b><small>RAM</small><b>{total.cpu.toFixed(1)}%</b><small>CPU</small></div>
+          <div class="stack">{#each parts as p}<i style:flex-grow={p.rss} style:background={p.c}></i>{/each}</div>
+          <div class="keyline">{#each parts as p}<span><i style:background={p.c}></i>{p.name}</span>{/each}</div>
+        </section>{/if}
         <section>
           {#each procs.filter((p) => p.role !== "pane") as p (p.pid)}
             <div class="row">
@@ -1388,10 +1574,11 @@
           {:else}
             <div class="row">
               <span>{t("set.general.stop")}<small>{t("set.proc.stopSub")}</small></span>
-              <button class="mini" onclick={() => (stopAsk = true)}>{t("set.general.quitAllBtn")}</button>
+              <button class="mini danger" aria-label={t("set.general.stop")} onclick={() => (stopAsk = true)}>{t("set.general.quitAllBtn")}</button>
             </div>
           {/if}
         </section>
+        <p class="note">{t("set.proc.note")}</p>
       {:else if sec === "telegram"}
         <!-- Gembala.pen 39/40, FR-80: own bot, no server in between; token in telegram.json (SEC-36), snippets SEC-37 -->
         {#if tgLinked}
@@ -1411,7 +1598,7 @@
             </div>
             <div class="row">
               <span>{t("set.tg.kinds")}<small>{t("set.tg.kindsSub")}</small></span>
-              <button class="mini" onclick={() => (sec = "umum")}>{t("set.tg.kindsBtn")}</button>
+              <button class="mini" onclick={() => go("umum")}>{t("set.tg.kindsBtn")}</button>
             </div>
           </section>
           <h4>{t("set.tg.snip")}<span class="hint">{t("set.tg.snipHint")}</span></h4>
@@ -1504,6 +1691,27 @@
         </section>
         {#each hosts.filter((h) => h.state === "ok") as h (h.name)}
           {@const pl = hostPairs[h.name]}
+          {@const hs = hostStats[h.name]}
+          {@const au = hostAuto[h.name]}
+          {#if hs || au}
+            <!-- FR-125: what the machine can carry, and whether its daemon comes back after a restart -->
+            <h4>{t("set.host.machine", { host: h.name })}</h4>
+            <section>
+              {#if hs}
+                {@const ram = ramLine(hs)}
+                <div class="row">
+                  <span class="grow">{t("set.host.ram")}<small>{t("set.host.ramSub", { n: hs.agents.suggested, max: hs.agents.max })}</small></span>
+                  <span class="m nowrap">{t("set.host.ramOf", ram)}{hs.asleep ? ` · ${t("set.host.asleepN", { n: hs.asleep })}` : ""}</span>
+                </div>
+              {/if}
+              {#if au}
+                <div class="row">
+                  <span class="grow">{t("set.host.autostart")}<small>{t(au.systemd ? "set.host.autostartSub" : "set.host.noSystemd", { host: h.name })}</small></span>
+                  <input type="checkbox" role="switch" checked={au.unit} disabled={!au.systemd} onchange={(e) => setAutostart(h.name, e.currentTarget.checked)} aria-label={t("set.host.autostart")} />
+                </div>
+              {/if}
+            </section>
+          {/if}
           <h4>
             {t("set.host.devices", { host: h.name })}<span class="hint">{t("set.host.devicesSub")}</span>
             {#if pl?.fp}<span class="m hfp">{t("set.host.fp", { fp: shortFp(pl.fp) })}</span>{/if}
@@ -1547,6 +1755,22 @@
           </section>
         {/each}
         <p class="note">{t("set.host.note")}</p>
+      {:else if sec === "keamanan" && sub}
+        <!-- pen 119: what goes out, and who can come in -->
+        <section>
+          <div class="row"><span>{t("set.sec.net")}<small>{t("set.sec.netSub")}</small></span><span class="m">{[tg?.state === "on" ? "Telegram" : "", cfg.values.update?.check !== false ? "GitHub" : ""].filter(Boolean).join(" · ") || t("set.sec.off")}</span></div>
+          {@render link(t("set.nav.telegram"), t("set.desc.telegram"), () => go("telegram"))}
+          {@render link(t("set.nav.host"), t("set.desc.host"), () => go("host"), String(hosts.length || ""))}
+          {@render link(t("set.nav.diagnostik"), t("set.desc.diagnostik"), () => go("diagnostik"))}
+        </section>
+        <h4>{t("set.sec.behind")}<span class="hint">{t("set.sec.behindHint")}</span></h4>
+        <section>
+          <div class="row"><span>{t("set.sec.stamp")}<small>{t("set.sec.stampSub")}</small></span><span class="m nowrap">[Gembala · from shell-6]</span></div>
+          {#if ui.mode !== "simple"}<div class="row"><span>{t("set.sec.door")}<small>{t("set.sec.doorSub")}</small></span><span class="m">$TMPDIR/gembala</span></div>{/if}
+          <div class="row"><span>{t("set.sec.buttons")}<small>{t("set.sec.buttonsSub")}</small></span><span class="m">{t("set.sec.locked")}</span></div>
+          <div class="row"><span>{t("set.sec.newTerm")}<small>{t("set.sec.newTermSub")}</small></span><span class="m">{t("set.sec.clean")}</span></div>
+          <div class="row"><span>{t("set.sec.links")}<small>{t("set.sec.linksSub")}</small></span><span class="m">{t("set.sec.askFirst")}</span></div>
+        </section>
       {:else if sec === "keamanan"}
         <!-- Gembala.pen 36: values come from the daemon's rules, not retyped; cross-workspace exception
              belum ada di daemon (msg.rs same_workspace), jadi tombol "+ Pengecualian" tidak dibuat -->
@@ -1566,12 +1790,8 @@
           </div>{/if}
           <div class="row">
             <span>{t("set.sec.panic")}<small>{t("set.sec.panicSub")}</small></span>
-            <kbd>{stopKey}</kbd>
+            <span class="caps">{@render caps(stopKey)}</span>
           </div>
-          {#if ui.mode !== "simple"}<div class="row">
-            <span>{t("set.sec.stamp")}<small>{t("set.sec.stampSub")}</small></span>
-            <span class="m nowrap">[Gembala · from shell-6]</span>
-          </div>{/if}
         </section>
         <h4>{t("set.sec.log")}<span class="hint">{t("set.sec.logHint")}</span></h4>
         <section>
@@ -1588,39 +1808,22 @@
             <button class="mini" onclick={() => reveal("audit")}>{t("common.open")}</button>
           </div>
         </section>
-        <h4>{t("set.sec.behind")}<span class="hint">{t("set.sec.behindHint")}</span></h4>
+        {@render more("set.moreIs.keamanan")}
+      {:else if sec === "diagnostik" && sub}
+        <!-- FR-119 pen 179: Diagnostik › Lanjutan, how Gembala was installed, the local network check, and where its files are -->
+        <h4>{t("set.diag.verH")}</h4>
         <section>
-          {#if ui.mode !== "simple"}<div class="row"><span>{t("set.sec.door")}<small>{t("set.sec.doorSub")}</small></span><span class="m">$TMPDIR/gembala</span></div>{/if}
-          <div class="row"><span>{t("set.sec.buttons")}<small>{t("set.sec.buttonsSub")}</small></span><span class="m">{t("set.sec.locked")}</span></div>
-          <div class="row"><span>{t("set.sec.newTerm")}<small>{t("set.sec.newTermSub")}</small></span><span class="m">{t("set.sec.clean")}</span></div>
-          <div class="row"><span>{t("set.sec.links")}<small>{t("set.sec.linksSub")}</small></span><span class="m">{t("set.sec.askFirst")}</span></div>
-          <div class="row"><span>{t("set.sec.net")}<small>{t("set.sec.netSub")}</small></span><span class="m">{[tg?.state === "on" ? "Telegram" : "", cfg.values.update?.check !== false ? "GitHub" : ""].filter(Boolean).join(" · ") || t("set.sec.off")}</span></div>
-        </section>
-      {:else if sec === "versi"}
-        <section>
-          <div class="row"><span>{t("set.diag.versions")}</span><span class="m">{version} · {daemon?.daemon ?? t("set.diag.unknown")} · {daemon?.proto ?? t("set.diag.unknown")}</span></div>
           <div class="row"><span>{t("set.upd.via")}</span><span class="m">{upd?.brew ? "Homebrew" : t("set.upd.source")}</span></div>
           <div class="row">
-            <span>{t("set.diag.release")}<small>{updLine}</small></span>
-            <span class="acts">
-              <button class="mini" onclick={() => call("update.check").catch(() => {})}>{t("set.upd.check")}</button>
-              <button class="mini" onclick={() => invoke("open_url", { url: "https://github.com/AHanif52/gembala/releases" })}>{t("set.diag.releaseBtn")}</button>
-            </span>
+            <span>{t("set.diag.releasePage")}<small>{t("set.diag.releasePageSub")}</small></span>
+            <button class="mini" aria-label={t("set.diag.releasePage")} onclick={() => invoke("open_url", { url: "https://github.com/AHanif52/gembala/releases" })}>{t("common.open")}</button>
           </div>
-          <div class="row"><span>{t("set.upd.auto")}<small>{t("set.upd.autoSub")}</small></span><input type="checkbox" role="switch" aria-label={t("set.upd.auto")} checked={cfg.values.update?.check !== false} onchange={(e) => set("check" as keyof Ui, e.currentTarget.checked as never, "update")} /></div>
           {#if daemon?.polkit !== undefined}
             <div class="row">
               <span>{t("set.diag.polkit")}<small>{daemon.polkit ? t("set.diag.polkitOn") : t("set.diag.polkitOff")}</small></span>
               <span class="m">{daemon.polkit ? "polkit" : "—"}</span>
             </div>
           {/if}
-          <div class="row"><span>{t("set.diag.whatsNew")}</span><button class="mini" onclick={onwhatsnew}>{t("set.diag.whatsNew")}</button></div>
-        </section>
-      {:else}
-        <section>
-          <div class="row"><span>{t("set.diag.cfgFile")}</span><span class="m">{cfg.path}</span></div>
-          <div class="row"><span>{t("set.diag.cfgState")}</span><span class="m">{cfg.errors.length ? tn("set.diag.problems", cfg.errors.length) : t("set.sec.clean")}</span></div>
-          <div class="row"><span>{t("set.diag.sock")}<small>{t("set.diag.sockSub")}</small></span><span class="m">$TMPDIR/gembala</span></div>
         </section>
         <h4>{t("set.diag.lan")}</h4>
         <section>
@@ -1629,10 +1832,39 @@
             <div class="envrow">
               <input class="tin mono" bind:value={lan.addr} placeholder="192.168.1.10:5432" spellcheck="false" aria-label={t("set.diag.lan")}
                 onkeydown={(e) => e.key === "Enter" && lanCheck()} />
-              <button class="mini" disabled={lan.busy} onclick={lanCheck}>{t("set.diag.lanBtn")}</button>
+              <button class="mini fit" disabled={lan.busy} onclick={lanCheck}>{t("set.diag.lanBtn")}</button>
             </div>
             {#if lan.out}<small role="status">{lan.out}</small>{/if}
           </div>
+        </section>
+        <h4>{t("set.diag.fileH")}</h4>
+        <section>
+          <div class="row"><span>{t("set.diag.sock")}<small>{t("set.diag.sockSub")}</small></span><span class="m">$TMPDIR/gembala</span></div>
+          <div class="row"><span>{t("set.diag.cfgFile")}</span><span class="m" aria-label={t("set.diag.cfgFile")}>{cfg.path}</span></div>
+          <div class="row"><span>{t("set.diag.cfgState")}</span><span class="m">{cfg.errors.length ? tn("set.diag.problems", cfg.errors.length) : t("set.sec.clean")}</span></div>
+        </section>
+      {:else}
+        <!-- FR-119 pen 121: one health card from what the app knows (versions, protocol, config); nothing is guessed -->
+        {@const same = !!daemon?.daemon && daemon.daemon === version}
+        {@const okAll = same && daemon?.proto != null && !cfg.errors.length}
+        <section class="health" class:warn={!okAll}>
+          <span class="hsum"><Icon name={okAll ? "check" : "pulse"} size={16} /><b>{okAll ? t("set.diag.allOk") : t("set.diag.notOk")}</b></span>
+          <ul>
+            <li class:no={!same}><span>{same ? t("set.diag.vSame") : t("set.diag.vDiff")}</span><span class="m">{daemon?.daemon ?? t("set.diag.unknown")}</span></li>
+            <li class:no={daemon?.proto == null}><span>{t("set.diag.proto")}</span><span class="m">{daemon?.proto ?? t("set.diag.unknown")}</span></li>
+            <li class:no={!!cfg.errors.length}><span>{cfg.errors.length ? tn("set.diag.problems", cfg.errors.length) : t("set.diag.cfgOk")}</span><span class="m">config.toml</span></li>
+          </ul>
+        </section>
+        <h4>{t("set.diag.verH")}</h4>
+        <section>
+          <div class="row">
+            <span>Gembala {version}<small>{updLine}</small></span>
+            <span class="acts">
+              <button class="mini" onclick={onwhatsnew}>{t("set.diag.whatsNew")}</button>
+              <button class="mini" onclick={() => call("update.check").catch(() => {})}>{t("set.upd.check")}</button>
+            </span>
+          </div>
+          <div class="row"><span>{t("set.upd.auto")}<small>{t("set.upd.autoSub")}</small></span><input type="checkbox" role="switch" aria-label={t("set.upd.auto")} checked={cfg.values.update?.check !== false} onchange={(e) => set("check" as keyof Ui, e.currentTarget.checked as never, "update")} /></div>
         </section>
         <h4>{t("set.diag.agents")}</h4>
         <section>
@@ -1645,11 +1877,15 @@
             <div class="row"><span>{t("msg.noPanes")}</span></div>
           {/each}
         </section>
-        <h4>{t("set.diag.help")}</h4>
+        <h4>{t("set.diag.help")}<button class="lnk" onclick={() => go("diagnostik", "more")}>{t("set.more")}<Icon name="right" size={12} /></button></h4>
         <section>
           <div class="row">
             <span>{t("set.diag.bug")}<small>{t("rep.settingSub")}</small></span>
             <button class="mini" onclick={onreport}>{t("rep.title")}…</button>
+          </div>
+          <div class="row">
+            <span>{t("set.diag.ownFiles")}</span>
+            <button class="mini" onclick={() => invoke("md_file_action", { action: "text", path: cfg.path }).catch((e) => (failed = String(e)))}>config.toml</button>
           </div>
           {#if resetAsk}
             <div class="row" role="alert">
@@ -1659,13 +1895,59 @@
           {:else}
             <div class="row">
               <span>{t("set.diag.reset")}<small>{t("set.diag.resetSub")}</small></span>
-              <button class="mini" onclick={() => (resetAsk = true)}>Reset…</button>
+              <button class="mini danger" aria-label={t("set.diag.reset")} onclick={() => (resetAsk = true)}>Reset…</button>
             </div>
           {/if}
         </section>
       {/if}
     </div>
   </div>
+  {#if ai}
+    {@const who = agentProfiles.find((p) => p.id === ai?.profile)?.name.split(",")[0] ?? ""}
+    <!-- pen 180: Atur pakai AI over Settings; the agent works in a visible tab and only writes a draft -->
+    <div class="aiveil" role="presentation">
+      <div class="aidlg" role="dialog" aria-label={t("hn.set.aiTitle")}>
+        <div class="aihead"><span class="grow"><b>{t("hn.set.aiTitle")}</b><small>{t("hn.set.aiSub", { who })}</small></span>
+          <button class="aix" aria-label={t("common.close")} onclick={() => (ai = null)}>×</button></div>
+        <b>{t("hn.set.what")}</b>
+        <div class="airow">
+          <span class="seg">{#each [["recipe", "hn.set.whatRecipe"], ["config", "hn.set.whatCfg"], ["agent", "hn.set.whatAgent"]] as [k, l]}
+            <button class:on={ai.target === k} onclick={() => ai && (ai.target = k as AiAsk["target"])}>{t(l as "hn.set.whatRecipe")}</button>{/each}</span>
+          <span class="grow"></span>
+          {#if ai.target === "recipe"}
+            <select aria-label={t("hn.set.which")} bind:value={ai.id}>
+              <option value="">{t("hn.set.newRecipe")}</option>
+              {#each recipes as r (r.id)}<option value={r.id}>{r.recipe?.name || r.id}</option>{/each}
+            </select>
+          {:else if ai.target === "config"}
+            <select aria-label={t("hn.set.cfgPart")} title={t("hn.set.cfgPartSub")} bind:value={ai.section}>
+              <option value="">{t("hn.set.cfgAny")}</option>
+              {#each SECTIONS.filter((k) => !["harness", "keamanan", "proses", "diagnostik"].includes(k)) as k}<option value={k}>{t(`set.nav.${k}`)}</option>{/each}
+            </select>
+          {:else}
+            <select aria-label={t("hn.set.file")} title={t("hn.set.fileSub")} bind:value={ai.file}><option>AGENTS.md</option><option>CLAUDE.md</option><option>GEMINI.md</option></select>
+          {/if}
+        </div>
+        {#if ai.target === "recipe" && !ai.id}<input class="tin" bind:value={ai.fresh} placeholder={t("hn.set.newName")} aria-label={t("hn.set.newName")} />{/if}
+        <b>{t("hn.set.need")}</b>
+        <!-- svelte-ignore a11y_autofocus -->
+        <textarea class="tin aiask" rows="5" bind:value={ai.ask} placeholder={t("hn.set.needPh")} aria-label={t("hn.set.need")} autofocus></textarea>
+        <b>{t("hn.set.with")}</b>
+        <div class="airow">
+          <select aria-label={t("hn.set.with")} bind:value={ai.profile} onchange={() => ai && (ai.model = "")}>
+            {#each agentProfiles as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+          </select>
+          {#if aiModels.length}<select aria-label={t("hn.set.model")} bind:value={ai.model}><option value="">{t("hn.set.modelDefault")}</option>
+            {#each aiModels as m (m.id)}<option value={m.id}>{m.label}</option>{/each}</select>{/if}
+        </div>
+        <small class="ainote"><span aria-hidden="true">ⓘ</span> {ai.target === "agent" ? t("hn.set.aiNoteAgent") : ai.target === "config" ? t("hn.set.aiNoteCfg", { who }) : t("hn.set.aiNote", { who })}</small>
+        <div class="aiacts">
+          <button class="mini" onclick={() => (ai = null)}>{t("common.cancel")}</button>
+          <button class="mini pri" disabled={!aiReady} onclick={startAi}>✦ {t("hn.set.go")}</button>
+        </div>
+      </div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -1677,34 +1959,55 @@
     place-items: center;
     background: rgba(0, 0, 0, 0.5); /* the terminal behind really recedes */
   }
-  /* FR-39: tidy shortcut list: name on the left, actions show on hover, combos right-aligned in a fixed column */
-  /* FR-55: editor toolbar */
-  .tbzones {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 12px;
+  /* FR-55: toolbar editor (pen 64): what it looks like, then one box per side */
+  .tbshow {
+    border: 1px solid var(--edge);
+    border-radius: 10px;
+    background: var(--bg);
+    font: 12px system-ui, -apple-system, sans-serif;
+  }
+  .tbshow > span {
+    display: block;
+    padding: 12px 14px 26px;
+    color: var(--tx-claude);
+  }
+  .tbshow > div {
+    display: flex;
+    gap: 14px;
+    padding: 9px 14px;
+    overflow: hidden;
+    border-top: 1px solid var(--edge);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .tbshow b {
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .tbshow i {
+    flex: 1;
   }
   .tbzone {
     display: flex;
     flex-wrap: wrap;
     align-content: flex-start;
-    gap: 6px;
-    min-height: 40px;
-    padding: 8px;
-    border: 1px dashed var(--line);
-    border-radius: 6px;
-  }
-  .tbzone.spare {
-    border-style: solid;
+    gap: 8px;
+    min-height: 32px;
+    padding: 9px;
+    border: 1px solid var(--edge);
+    border-radius: 10px;
+    background: var(--sec);
   }
   .tbchip {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 3px 6px 3px 8px;
-    border: 1px solid var(--line);
-    border-radius: 4px;
-    background: var(--bg);
+    gap: 8px;
+    height: 32px;
+    box-sizing: border-box;
+    padding: 0 8px 0 12px;
+    border: 1px solid var(--edge);
+    border-radius: 8px;
+    background: var(--ctl);
     color: var(--fg);
     font: 12px system-ui, -apple-system, sans-serif;
     cursor: grab;
@@ -1717,58 +2020,71 @@
     padding: 0 2px;
     border: 0;
     background: none;
-    color: var(--tx-red, #ef4444);
-    font: 13px system-ui, -apple-system, sans-serif;
+    color: var(--muted);
+    font: 14px system-ui, -apple-system, sans-serif;
     cursor: pointer;
   }
-  .khead {
-    margin: 14px 0 6px;
-    color: var(--muted);
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
+  .tbx:hover {
+    color: var(--tx-red);
   }
-  .khead:first-of-type {
+  /* FR-39 (pen 63): shortcuts in two columns; the key caps are the button that changes them */
+  .kcols {
+    columns: 2;
+    column-gap: 16px;
+  }
+  .kcols > div {
+    break-inside: avoid;
+    padding-bottom: 18px;
+  }
+  .kcols h4 {
     margin-top: 0;
   }
   .krow {
-    display: grid;
-    grid-template-columns: 1fr auto 110px;
+    display: flex;
     align-items: center;
     gap: 10px;
-    min-height: 32px;
+    min-height: 34px;
     padding: 0 12px;
   }
   .krow + .krow {
-    border-top: 1px solid var(--line);
+    border-top: 1px solid var(--edge);
   }
   .klabel {
+    flex: 1;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .krow kbd,
-  .krow > .m,
   .krow .keyin {
-    grid-column: 3;
-    justify-self: end;
+    width: 150px;
   }
-  .krow .keyin {
-    grid-column: 2 / 4;
-    width: 220px;
-  }
-  .krow kbd.custom {
-    border-color: #3b82f6;
-  }
-  .kacts {
+  .caps {
     display: flex;
-    gap: 8px;
-    visibility: hidden;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+    padding: 0;
+    border: 0;
+    background: none;
   }
-  .krow:hover .kacts,
-  .kacts:focus-within {
-    visibility: visible;
+  .caps kbd {
+    display: grid;
+    place-items: center;
+    box-sizing: border-box;
+    min-width: 22px;
+    height: 20px;
+    padding: 0 5px;
+    border: 1px solid var(--edge);
+    border-radius: 5px;
+    background: var(--ctl);
+    color: var(--fg);
+    font: 11px system-ui, -apple-system, sans-serif;
+  }
+  button.caps:hover kbd {
+    border-color: var(--muted);
+  }
+  .caps.custom kbd {
+    border-color: var(--accent);
   }
   .link {
     padding: 0;
@@ -1782,14 +2098,92 @@
     color: var(--fg);
     text-decoration: underline;
   }
-  .modal {
+  /* pen 180: Atur pakai AI sits over Settings, same surface tokens */
+  .aiveil {
+    position: fixed;
+    inset: 0;
+    z-index: 11;
     display: grid;
-    grid-template-columns: 132px 1fr;
-    grid-template-rows: 1fr;
-    width: min(780px, calc(100vw - 32px));
-    height: calc(100vh - 80px); /* Gembala.pen 28: 40 px from the top and bottom edges */
-    border: 1px solid var(--line);
+    place-items: center;
+    background: rgba(0, 0, 0, 0.35);
+  }
+  .aidlg {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    box-sizing: border-box;
+    width: min(660px, calc(100vw - 48px));
+    padding: 20px 24px;
+    border: 1px solid color-mix(in srgb, var(--fg) 13%, var(--card));
+    border-radius: 14px;
+    background: var(--card);
+    color: var(--fg);
+    font: 13px system-ui, -apple-system, sans-serif;
+  }
+  .aihead {
+    display: flex;
+    align-items: flex-start;
+    margin-bottom: 6px;
+  }
+  .aihead .grow {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .aihead b {
+    font-size: 18px;
+  }
+  .aihead small,
+  .ainote {
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+  .aix {
+    width: 28px;
+    height: 28px;
+    border: 1px solid color-mix(in srgb, var(--fg) 13%, var(--card));
     border-radius: 8px;
+    background: var(--bg);
+    color: var(--muted);
+    font-size: 16px;
+  }
+  .aidlg > b {
+    margin-top: 8px;
+  }
+  .airow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .aiask {
+    min-height: 110px;
+    resize: vertical;
+  }
+  .ainote {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+  }
+  .aiacts {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 6px;
+  }
+  .modal {
+    /* FR-119 (pen 60): card surfaces and controls one step up from the dialog, in both themes */
+    --sec: color-mix(in srgb, var(--fg) 3.5%, var(--card));
+    --ctl: color-mix(in srgb, var(--fg) 9%, var(--card));
+    --edge: color-mix(in srgb, var(--fg) 13%, var(--card));
+    display: grid;
+    grid-template-columns: 204px 1fr;
+    grid-template-rows: 1fr;
+    box-sizing: border-box;
+    width: min(920px, calc(100vw - 32px));
+    height: min(760px, calc(100vh - 48px));
+    border: 1px solid var(--edge);
+    border-radius: 14px;
     background: var(--card);
     color: var(--fg);
     font: 13px system-ui, -apple-system, sans-serif;
@@ -1799,39 +2193,315 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    padding: 12px 8px;
-    border-right: 1px solid var(--line);
+    overflow-y: auto;
+    padding: 16px 10px;
+    background: color-mix(in srgb, var(--bg) 30%, var(--side));
+  }
+  .find {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    height: 30px;
+    padding: 0 10px;
+    border: 1px solid var(--edge);
+    border-radius: 8px;
+    background: var(--sec);
+    color: var(--muted);
+  }
+  .find:focus-within {
+    border-color: var(--accent);
+  }
+  .find input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    outline: 0;
+    background: none;
+    color: var(--fg);
+    font: 12px system-ui, -apple-system, sans-serif;
+  }
+  .gname {
+    padding: 14px 10px 4px;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
   }
   nav button {
-    text-align: left;
-    padding: 6px 10px;
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 10px;
+    min-height: 32px;
+    padding: 0 10px;
     border: 0;
-    border-radius: 6px;
+    border-radius: 8px;
     background: transparent;
     color: var(--muted);
     font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  nav button:hover {
+    color: var(--fg);
   }
   nav button.on {
-    background: var(--line);
+    background: color-mix(in srgb, var(--fg) 12%, var(--side));
     color: var(--fg);
+    font-weight: 600;
+  }
+  nav .hit {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    padding: 6px 10px;
+    color: var(--fg);
+  }
+  nav .hit:first-of-type {
+    margin-top: 10px;
+  }
+  nav .hit:hover {
+    background: var(--ctl);
+  }
+  nav .none {
+    padding: 12px 10px;
   }
   .body {
     overflow: auto;
-    padding: 14px 22px 22px;
+    padding: 0 26px 26px;
+  }
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    margin: 0 -26px 16px;
+    padding: 20px 26px 4px;
+    background: var(--card);
+  }
+  .ttl {
+    flex: 1;
+    min-width: 0;
+  }
+  h3 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    font: 600 19px/1.3 system-ui, -apple-system, sans-serif;
+  }
+  .ttl p {
+    margin: 3px 0 0;
+    color: var(--muted);
+  }
+  .crumb {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--muted);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .crumb:hover {
+    color: var(--fg);
+  }
+  .sq {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 7px;
+    background: var(--ctl);
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .sq:hover {
+    color: var(--fg);
   }
   section {
-    border: 1px solid var(--line);
-    border-radius: 8px;
+    border: 1px solid var(--edge);
+    border-radius: 10px;
+    background: var(--sec);
+    overflow: hidden;
+  }
+  section + section,
+  .more {
+    margin-top: 20px;
   }
   .row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 16px;
-    padding: 9px 12px;
+    padding: 11px 14px;
   }
   .row + .row {
-    border-top: 1px solid var(--line);
+    border-top: 1px solid var(--edge);
+  }
+  .row.lead {
+    gap: 14px;
+  }
+  .row.lead .grow {
+    flex: 1;
+    min-width: 0;
+  }
+  .row.lead .grow small {
+    display: block;
+    margin-top: 2px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  section:not(:has(*)) {
+    display: none;
+  }
+  button.to {
+    box-sizing: border-box;
+    width: 100%;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  button.to:hover {
+    background: var(--ctl);
+  }
+  button.to .grow {
+    flex: 1;
+  }
+  button.to > :global(svg) {
+    color: var(--muted);
+  }
+  .foot,
+  .profs {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-top: 14px;
+  }
+  .profs {
+    margin: 0 0 18px;
+  }
+  .profs .acts,
+  .foot .acts {
+    margin-left: auto;
+  }
+  .foot .mini {
+    white-space: nowrap;
+  }
+  /* pen 62: theme cards, drawn in their own colors whatever theme is on */
+  .themes {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+  }
+  .themes button {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--muted);
+    font: 12px system-ui, -apple-system, sans-serif;
+    text-align: left;
+    cursor: pointer;
+  }
+  .themes button.on {
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .shot {
+    display: flex;
+    height: 60px;
+    margin-bottom: 8px;
+    overflow: hidden;
+    border: 1px solid var(--edge);
+    border-radius: 10px;
+  }
+  .themes .on .shot {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
+  }
+  .shot > span {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 6px;
+    box-sizing: border-box;
+    padding: 10px 12px 10px 14%;
+    background: linear-gradient(90deg, #111111 24%, #000000 24%);
+  }
+  .shot > span:only-child {
+    padding-left: 22%;
+  }
+  .shot > .light {
+    background: linear-gradient(90deg, #dad8d4 24%, #e6e4e1 24%);
+  }
+  .shot i {
+    margin-left: 14%;
+    width: 80%;
+    height: 4px;
+    border-radius: 2px;
+    background: #8b8b8b;
+  }
+  .shot i:nth-child(1) {
+    background: #e5e5e5;
+  }
+  .shot .light i:nth-child(1) {
+    background: #38373b;
+  }
+  .shot i:nth-child(2) {
+    width: 55%;
+  }
+  /* pen 69 */
+  .sumup {
+    padding: 14px 16px;
+  }
+  .sumup > div:first-child {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .sumup b {
+    font-size: 22px;
+    font-weight: 600;
+  }
+  .sumup small + b {
+    margin-left: 18px;
+  }
+  .stack {
+    display: flex;
+    gap: 3px;
+    margin: 12px 0;
+  }
+  .stack i {
+    flex: 1 1 0;
+    min-width: 3px;
+    height: 9px;
+    border-radius: 3px;
+  }
+  .keyline {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .keyline span {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .keyline i {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
   }
   button.grp {
     width: 100%;
@@ -1897,63 +2567,90 @@
     white-space: nowrap;
   }
   select,
-  .seg button,
   .mini {
-    padding: 4px 8px;
-    border: 1px solid var(--line);
-    border-radius: 4px;
-    background: var(--bg);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    box-sizing: border-box;
+    height: 30px;
+    padding: 0 12px;
+    border: 1px solid var(--edge);
+    border-radius: 8px;
+    background: var(--ctl);
     color: var(--fg);
-    font: inherit;
+    font: 12px system-ui, -apple-system, sans-serif;
+    cursor: pointer;
+  }
+  .mini.fit {
+    justify-self: start;
+  }
+  .mini:hover:not(:disabled) {
+    border-color: var(--muted);
+  }
+  select {
+    max-width: 240px;
+    padding-right: 28px;
+    appearance: none;
+    -webkit-appearance: none;
+    background: linear-gradient(45deg, transparent 50%, var(--muted) 50%) right 14px center / 5px 5px no-repeat, linear-gradient(-45deg, transparent 50%, var(--muted) 50%) right 10px center / 5px 5px no-repeat, var(--ctl);
   }
   /* Gembala.pen 28: macOS-style switch; the knob is drawn as a background so it stays one element
      (pseudo-element tidak dirender di input) */
   input[role="switch"] {
     flex: none;
-    width: 28px;
-    height: 16px;
+    width: 34px;
+    height: 20px;
     margin: 0;
     border: 0;
     border-radius: 999px;
-    background-color: var(--line);
-    background-image: radial-gradient(circle 6px, #ffffff 99%, transparent 100%);
+    background-color: color-mix(in srgb, var(--fg) 24%, var(--card));
+    background-image: radial-gradient(circle 8px, #ffffff 97%, transparent 100%);
     background-repeat: no-repeat;
     background-position: 2px center;
-    background-size: 12px 12px;
+    background-size: 16px 16px;
     appearance: none;
     -webkit-appearance: none;
     cursor: pointer;
   }
   input[role="switch"]:checked {
-    background-color: var(--pri-bg, #3b82f6);
+    background-color: var(--accent);
     background-position: right 2px center;
   }
   input[role="switch"]:focus-visible {
-    outline: 2px solid var(--pri-bg, #3b82f6);
+    outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
   .seg {
     display: flex;
     flex: none;
+    gap: 2px;
+    padding: 1px;
+    border: 1px solid var(--edge);
+    border-radius: 8px;
+    background: var(--ctl);
   }
   .seg button {
-    border-radius: 0;
+    height: 26px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    color: var(--muted);
+    font: 12px system-ui, -apple-system, sans-serif;
     white-space: nowrap;
-  }
-  .seg button:first-child {
-    border-radius: 4px 0 0 4px;
-  }
-  .seg button:last-child {
-    border-radius: 0 4px 4px 0;
+    cursor: pointer;
   }
   .seg button.on {
-    background: var(--line);
+    background: var(--fg);
+    color: var(--card);
+    font-weight: 600;
   }
   .keyin {
     width: 150px;
     padding: 3px 6px;
-    border: 1px solid var(--line);
-    border-radius: 4px;
+    border: 1px solid var(--accent);
+    border-radius: 6px;
     background: var(--bg);
     color: var(--fg);
     font: 12px "SF Mono", Menlo, monospace;
@@ -1963,7 +2660,8 @@
   }
   .acts {
     display: flex;
-    gap: 4px;
+    align-items: center;
+    gap: 8px;
     flex-shrink: 0;
   }
   .form {
@@ -1988,7 +2686,7 @@
     display: block;
   }
   .err {
-    color: var(--tx-red, #ef4444);
+    color: var(--tx-red);
   }
   .form label.inline {
     display: flex;
@@ -2009,17 +2707,76 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    margin: 18px 0 8px;
+    margin: 20px 0 8px;
     font: 600 13px system-ui, -apple-system, sans-serif;
     color: var(--fg);
   }
-  h4:first-child {
+  header + h4,
+  .profs + h4 {
     margin-top: 0;
   }
   h4 > .mini {
     margin-left: auto;
     color: var(--fg);
     font-weight: 400;
+  }
+  .health {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+    padding: 14px 16px;
+  }
+  .health .hsum {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 8px;
+    color: var(--tx-green);
+  }
+  .health.warn .hsum {
+    color: var(--tx-amber);
+  }
+  .health .hsum b {
+    color: var(--fg);
+    font-size: 15px;
+  }
+  .health ul {
+    display: flex;
+    flex: 1.4;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 12.5px;
+  }
+  .health li {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .health li::before {
+    content: "✓";
+    color: var(--tx-green);
+  }
+  .health li.no::before {
+    content: "!";
+    color: var(--tx-amber);
+  }
+  .health li > span:first-child {
+    flex: 1;
+  }
+  h4 > .lnk {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: auto;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font: 400 12.5px system-ui, -apple-system, sans-serif;
+    cursor: pointer;
   }
   h4 > .mini + .mini {
     margin-left: 0;
@@ -2033,19 +2790,6 @@
     margin-left: auto;
     font-weight: 400;
   }
-  /* Gembala.pen 31: back to the parent page from the account sub-page */
-  .back {
-    margin: 0 0 10px -4px;
-    padding: 2px 4px;
-    border: 0;
-    background: none;
-    color: var(--muted);
-    font: inherit;
-    cursor: pointer;
-  }
-  .back:hover {
-    color: var(--fg);
-  }
   /* agent state (✓ installed / ! not tried yet) and account (used) */
   .state {
     color: var(--muted);
@@ -2053,7 +2797,7 @@
     white-space: nowrap;
   }
   .state.warn {
-    color: var(--tx-amber, #f59e0b);
+    color: var(--tx-amber);
   }
   .name {
     display: flex;
@@ -2068,21 +2812,6 @@
     font-size: 10px;
     line-height: 15px;
   }
-  /* open profile card: label–control rows, not a stacked form */
-  .pcard {
-    border-top: 1px solid var(--line);
-    padding-bottom: 2px;
-  }
-  .pcard .row {
-    padding-left: 24px;
-  }
-  /* closing row of the profile card: main action right-aligned, delete/reset on the left */
-  .pcard .row.foot {
-    justify-content: flex-end;
-  }
-  .pcard .row.foot .link {
-    margin-right: auto;
-  }
   /* FR-77 review (pen 21) and recipe rows (pen 35) */
   .rdiff {
     max-height: 320px;
@@ -2095,17 +2824,13 @@
     font: 12px "SF Mono", Menlo, monospace;
     white-space: pre-wrap;
   }
-  .rdiff .add {
-    color: #86efac;
-  }
-  .rdiff .del {
-    color: #fca5a5;
-  }
+  .rdiff .add,
   .ok {
-    color: #86efac;
+    color: var(--tx-green);
   }
+  .rdiff .del,
   .bad {
-    color: #fca5a5;
+    color: var(--tx-red);
   }
   .st {
     margin-left: 6px;
@@ -2113,22 +2838,17 @@
     color: var(--muted);
   }
   .st.approved {
-    color: #86efac;
+    color: var(--tx-green);
   }
   .st.changed,
   .st.needs_approval {
-    color: #fbbf24;
+    color: var(--tx-amber);
   }
   .st.broken {
-    color: #fca5a5;
+    color: var(--tx-red);
   }
   .mini:disabled {
     opacity: 0.45;
-  }
-  .aihead {
-    display: flex;
-    justify-content: flex-end;
-    margin-bottom: 6px;
   }
   .seg button:disabled {
     opacity: 0.45;
@@ -2147,10 +2867,11 @@
   .tin {
     box-sizing: border-box;
     min-width: 0;
-    width: 220px;
-    padding: 4px 8px;
-    border: 1px solid var(--line);
-    border-radius: 4px;
+    width: 280px;
+    min-height: 30px;
+    padding: 5px 10px;
+    border: 1px solid var(--edge);
+    border-radius: 8px;
     background: var(--bg);
     color: var(--fg);
     font: inherit;
@@ -2171,9 +2892,13 @@
   .addrow {
     align-self: flex-start;
   }
+  /* FR-119 Saran: solid blue main button, radius 8 (same as +page.svelte and the recipe builder) */
   .mini.pri {
-    border-color: var(--pri-bg, #3b82f6);
-    color: var(--pri-bg, #3b82f6);
+    border-color: var(--pri-line);
+    border-radius: 8px;
+    background: var(--pri-line);
+    color: #fff;
+    font-weight: 600;
   }
   .errs {
     display: flex;
@@ -2181,7 +2906,7 @@
     gap: 4px;
     margin-bottom: 12px;
     padding: 10px 12px;
-    border: 1px solid #b45309;
+    border: 1px solid var(--tx-amber);
     border-radius: 6px;
     font: 12px "SF Mono", Menlo, monospace;
   }
@@ -2206,7 +2931,8 @@
     font-size: 13px;
   }
   .mini.danger {
-    color: var(--tx-red, #ef4444);
+    border-color: color-mix(in srgb, var(--tx-red) 45%, var(--card));
+    color: var(--tx-red);
   }
   /* many workspaces (real app: 7+): toggles go under the label and wrap instead of pushing the modal sideways */
   .tgws {
@@ -2215,8 +2941,8 @@
     gap: 6px;
   }
   .tgws .mini.on {
-    border-color: var(--blue, #3b82f6);
-    color: var(--blue, #3b82f6);
+    border-color: var(--accent);
+    color: var(--tx-blue);
   }
   /* Gembala.pen 32: trusted-folder note at the end of the add-on page; switch label inside the MCP editor */
   .empty {
@@ -2245,5 +2971,16 @@
     align-items: center;
     gap: 6px;
     font-size: 12px;
+  }
+  .rask {
+    margin: 0 0 10px;
+    padding: 10px 14px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+  }
+  .rview {
+    align-self: flex-end;
+    margin-bottom: 8px;
   }
 </style>

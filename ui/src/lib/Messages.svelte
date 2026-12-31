@@ -84,37 +84,13 @@
   </header>
   {#if failed}<div class="failed" role="alert">{failed}</div>{/if}
   <div class="body">
-    <h4>{t("msg.agents")}</h4>
-    <section>
-      {#each rows as r (r.pane)}
-        <div class="row arow">
-          <span class="grow"
-            ><b title={simple ? person(r.name) : r.name}>{simple ? person(r.name) : r.name}</b><small>{r.agent} · {r.status ? tOr(`status.${r.status}`, r.status) : t("msg.untracked")}{lastTask[r.name] ? ` · ${t("msg.lastTask", { task: lastTask[r.name] })}` : ""}</small></span
-          >
-          {#if r.agent === "shell"}
-            <label class="sw"><input type="checkbox" checked={r.readable} onchange={(e) => act("pane.readable", { pane: r.pane, on: e.currentTarget.checked })} /> {t("msg.readable")}</label>
-          {:else}
-            <small>{t("msg.policyLbl")}</small>
-            <select aria-label={t("msg.policyAria", { name: r.name })} value={r.policy} onchange={(e) => act("pane.policy", { pane: r.pane, policy: e.currentTarget.value })}>
-              <option value="auto">{t("policy.auto")}</option>
-              <option value="confirm">{t("policy.confirm")}</option>
-              <option value="deny">{t("policy.deny")}</option>
-            </select>
-            <label class="sw"><input type="checkbox" checked={muted.has(r.name)} onchange={(e) => act("msg.mute", { pane: r.pane, on: e.currentTarget.checked })} /> {t("msg.mute")}</label>
-          {/if}
-        </div>
-      {:else}
-        <div class="row"><span class="m">{t("msg.noPanes")}</span></div>
-      {/each}
-    </section>
-
     {#if data?.pending?.length}
       <h4>{t("msg.pending")}</h4>
       <section>
         {#each data.pending as m (m.id)}
-          <div class="msg">
+          <div class="msg need">
             <!-- FR-99 P2: the same sentence as the pane card, and no message id on screen -->
-            <span>{simple ? tOr("card.msgSimple", "", { from: person(m.from), to: person(m.to) }) : tOr("card.msgFull", "", { from: m.from, to: m.to })}</span>
+            <span class="nh">✋ {simple ? tOr("card.msgSimple", "", { from: person(m.from), to: person(m.to) }) : tOr("card.msgFull", "", { from: m.from, to: m.to })}</span>
             <blockquote>{m.body}</blockquote>
             <span class="acts">
               <button class="mini" onclick={() => act("msg.reject", { id: m.id })}>{t("msg.reject")}</button>
@@ -223,6 +199,31 @@
       </section>
     {/if}
 
+    <!-- FR-119 pen 78: what needs the user first, then the queue, then who accepts what, then today's log -->
+    <h4>{t("msg.agents")}</h4>
+    <section>
+      {#each rows as r (r.pane)}
+        <div class="row arow">
+          <span class="grow"
+            ><b title={simple ? person(r.name) : r.name}>{simple ? person(r.name) : r.name}</b><small>{r.agent} · {r.status ? tOr(`status.${r.status}`, r.status) : t("msg.untracked")}{lastTask[r.name] ? ` · ${t("msg.lastTask", { task: lastTask[r.name] })}` : ""}</small></span
+          >
+          {#if r.agent === "shell"}
+            <label class="sw"><input type="checkbox" checked={r.readable} onchange={(e) => act("pane.readable", { pane: r.pane, on: e.currentTarget.checked })} /> {t("msg.readable")}</label>
+          {:else}
+            <small>{t("msg.policyLbl")}</small>
+            <select aria-label={t("msg.policyAria", { name: r.name })} value={r.policy} onchange={(e) => act("pane.policy", { pane: r.pane, policy: e.currentTarget.value })}>
+              <option value="auto">{t("policy.auto")}</option>
+              <option value="confirm">{t("policy.confirm")}</option>
+              <option value="deny">{t("policy.deny")}</option>
+            </select>
+            <label class="sw"><input type="checkbox" checked={muted.has(r.name)} onchange={(e) => act("msg.mute", { pane: r.pane, on: e.currentTarget.checked })} /> {t("msg.mute")}</label>
+          {/if}
+        </div>
+      {:else}
+        <div class="row"><span class="m">{t("msg.noPanes")}</span></div>
+      {/each}
+    </section>
+
     <h4>{t("msg.history")}</h4>
     <section>
       {#each [...(data?.history ?? [])].reverse() as h, i (i)}
@@ -254,7 +255,7 @@
     padding: 6px 8px;
     border: 1px solid var(--line);
     border-radius: 6px;
-    color: var(--warn, #b26b00);
+    color: var(--tx-amber);
     font-size: 12px;
   }
   .drawer {
@@ -298,7 +299,7 @@
     cursor: pointer;
   }
   .tab.on {
-    border-color: var(--tx-blue, #3b82f6);
+    border-color: var(--tx-blue);
     color: var(--fg);
     cursor: default;
   }
@@ -307,7 +308,7 @@
     padding: 0 6px;
     border-radius: 999px;
     background: rgba(217, 119, 6, 0.2);
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
     font-size: 10.5px;
     font-style: normal;
   }
@@ -346,21 +347,24 @@
     color: var(--muted);
     font-size: 11.5px;
   }
+  /* FR-119 pen 109: a section heading in the text color, items as rounded cards */
   h4 {
-    margin: 14px 0 6px;
-    color: var(--muted);
-    font: 600 12px system-ui, -apple-system, sans-serif;
+    margin: 16px 0 8px;
+    color: var(--fg);
+    font: 600 13px system-ui, -apple-system, sans-serif;
   }
   section {
     border: 1px solid var(--line);
-    border-radius: 6px;
+    border-radius: 10px;
+    background: var(--bg);
+    overflow: hidden;
   }
   .row,
   .msg {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 6px 10px;
+    padding: 10px 12px;
   }
   .msg {
     flex-direction: column;
@@ -409,14 +413,33 @@
     resize: vertical;
   }
   .mini.pri {
-    border-color: #1d4ed8;
-    background: #1e3a8a;
-    color: #dbeafe;
+    border-color: var(--pri-line);
+    background: var(--pri-line);
+    color: #fff;
   }
   .acts {
     display: flex;
     justify-content: flex-end;
     gap: 6px;
+  }
+  /* FR-119 pen 78: the card that waits for the user is amber */
+  .msg.need {
+    background: var(--need-bg);
+  }
+  section:has(> .msg.need) {
+    border-color: var(--dot-amber);
+  }
+  .msg.need .nh {
+    font-weight: 600;
+  }
+  .msg.need blockquote {
+    border-radius: 6px;
+    background: var(--bg);
+  }
+  .msg.need :global(.mini.pri) {
+    border-color: var(--need-btn);
+    background: var(--need-btn);
+    color: var(--need-fg);
   }
   .kind {
     font-size: 11px;
@@ -426,14 +449,18 @@
   .kind.rejected,
   .kind.cancelled,
   .kind.expired {
-    color: var(--tx-red, #dc2626);
+    color: var(--tx-red);
   }
-  .kind.sent,
+  .kind.sent {
+    color: var(--tx-green);
+  }
+  /* FR-119 pen 78: a reply is blue, held is amber */
   .kind.reply {
-    color: var(--tx-green, #16a34a);
+    color: var(--tx-blue);
   }
-  .kind.confirm {
-    color: var(--tx-amber, #d97706);
+  .kind.confirm,
+  .kind.held {
+    color: var(--tx-amber);
   }
   .sw {
     display: flex;
@@ -453,7 +480,7 @@
     font: 12px system-ui, -apple-system, sans-serif;
   }
   .mini.on {
-    border-color: #d97706;
-    color: var(--tx-amber, #d97706);
+    border-color: var(--tx-amber);
+    color: var(--tx-amber);
   }
 </style>

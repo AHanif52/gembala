@@ -62,10 +62,10 @@
     letter-spacing: 0.04em;
   }
   .tag.check {
-    color: var(--tx-blue, #2563eb);
+    color: var(--tx-blue);
   }
   .tag.gate {
-    color: var(--tx-amber, #b45309);
+    color: var(--tx-amber);
   }
   .s {
     display: flex;

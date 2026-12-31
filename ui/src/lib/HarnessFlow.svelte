@@ -251,9 +251,9 @@
   }
   .crit ul { list-style: none; margin: 6px 0 0; padding: 0; }
   .crit li { display: flex; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--line, #262626); font-size: 12px; }
-  .crit .cs { align-self: center; height: fit-content; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #3a2606; color: #fbbf24; }
-  .crit .c-proven .cs { background: #052e16; color: #86efac; }
-  .crit .c-failed .cs { background: #3b0d0d; color: #fca5a5; }
+  .crit .cs { align-self: center; height: fit-content; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: color-mix(in srgb, currentColor 10%, var(--card)); color: var(--tx-amber); }
+  .crit .c-proven .cs { color: var(--tx-green); }
+  .crit .c-failed .cs { color: var(--tx-red); }
   .steps {
     list-style: none;
     margin: 0;
@@ -276,16 +276,16 @@
     color: var(--muted);
   }
   li.s-done .mark {
-    color: var(--tx-green, #16a34a);
+    color: var(--tx-green);
   }
   li.s-now .mark {
-    color: var(--accent, #3b82f6);
+    color: var(--tx-blue);
   }
   li.s-gate .mark {
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
   }
   li.s-failed .mark {
-    color: var(--tx-red, #dc2626);
+    color: var(--tx-red);
   }
   li.s-todo {
     opacity: 0.6;
@@ -310,7 +310,7 @@
     align-items: center;
     gap: 10px;
     padding: 8px 10px;
-    border: 1px solid var(--tx-amber, #d97706);
+    border: 1px solid var(--tx-amber);
     border-radius: 6px;
   }
   .gate span {
@@ -322,14 +322,14 @@
     justify-content: flex-end;
   }
   .bad {
-    color: var(--tx-red, #dc2626);
+    color: var(--tx-red);
   }
   .stuck {
     display: flex;
     flex-direction: column;
     gap: 3px;
     padding: 8px 10px;
-    border: 1px solid var(--tx-red, #dc2626);
+    border: 1px solid var(--tx-red);
     border-radius: 6px;
   }
   .stuck span {
@@ -348,7 +348,7 @@
   }
   .again .warn {
     flex-basis: 100%;
-    color: var(--tx-amber, #b45309);
+    color: var(--tx-amber);
   }
   .scrim {
     position: fixed;
@@ -414,9 +414,9 @@
     font: 12px system-ui, -apple-system, sans-serif;
   }
   .mini.go {
-    border-color: var(--accent, #3b82f6);
+    border-color: var(--accent);
   }
   .mini.stop {
-    color: var(--tx-red, #dc2626);
+    color: var(--tx-red);
   }
 </style>

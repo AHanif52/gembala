@@ -241,11 +241,11 @@
   }
   .mi.danger,
   .mi.danger .mic {
-    color: var(--tx-red, #f87171);
+    color: var(--tx-red);
   }
   .mi.on:not(.off) {
-    background: var(--pri-bg, #2563eb);
-    color: var(--pri-fg, #fff);
+    background: var(--pri-bg);
+    color: var(--pri-fg);
   }
   .mi.on:not(.off) :is(.k, .mic) {
     color: inherit;
@@ -294,10 +294,10 @@
     box-shadow: inset 0 0 0 1.5px var(--muted), 0 0 0 2px var(--card), 0 0 0 3.5px var(--fg);
   }
   .sw.on:not(.cur) {
-    box-shadow: 0 0 0 2px var(--card), 0 0 0 3.5px var(--pri-bg, #2563eb);
+    box-shadow: 0 0 0 2px var(--card), 0 0 0 3.5px var(--accent);
   }
   .sw.none.on:not(.cur) {
-    box-shadow: inset 0 0 0 1.5px var(--muted), 0 0 0 2px var(--card), 0 0 0 3.5px var(--pri-bg, #2563eb);
+    box-shadow: inset 0 0 0 1.5px var(--muted), 0 0 0 2px var(--card), 0 0 0 3.5px var(--accent);
   }
   .swh {
     max-width: 200px;

@@ -183,10 +183,12 @@
   <!-- FR-84: whether a folder is trusted lives in the agent's own config (SEC-15), so it's a reminder, not a check -->
   <p class="hint">{simple ? t("hn.trustHintS") : t("hn.trustHint")}</p>
 
+  <!-- FR-119 pen 77: "who drives" as option cards, each with when it fits -->
+  <b class="sech">{t("hn.who")}</b>
   <div class="seg" role="radiogroup" aria-label={t("hn.how")}>
-    <button role="radio" aria-checked={mode === "manual"} class:on={mode === "manual"} onclick={() => (mode = "manual")}>{simple ? t("hn.manualS") : t("hn.manual")}</button>
-    <button role="radio" aria-checked={mode === "harness"} class:on={mode === "harness"} onclick={() => (mode = "harness")}>{simple ? t("hn.harnessS") : t("hn.harness")}</button>
-    {#if ontemplate}<button role="radio" aria-checked={mode === "team"} class:on={mode === "team"} onclick={() => (mode = "team")}>{t("hn.team3")}</button>{/if}
+    <button role="radio" aria-checked={mode === "manual"} class:on={mode === "manual"} onclick={() => (mode = "manual")}><b>✋ {simple ? t("hn.manualS") : t("hn.manualT")}</b><small>{t("hn.manualD")}</small></button>
+    <button role="radio" aria-checked={mode === "harness"} class:on={mode === "harness"} onclick={() => (mode = "harness")}><b>⛓ {simple ? t("hn.harnessS") : t("hn.harnessT")}</b><small>{t("hn.harnessD")}</small></button>
+    {#if ontemplate}<button role="radio" aria-checked={mode === "team"} class:on={mode === "team"} onclick={() => (mode = "team")}><b>👥 {t("hn.team3")}</b><small>{t("hn.teamD")}</small></button>{/if}
   </div>
 
   {#if mode === "manual"}
@@ -285,18 +287,21 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-    padding: 14px 16px;
+    padding: 20px 24px;
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: 12px;
     background: var(--card);
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
     color: var(--fg);
     font: 13px system-ui, -apple-system, sans-serif;
   }
   .head {
     display: flex;
-    gap: 8px;
-    align-items: baseline;
-    font-size: 14px;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .head b {
+    font-size: 17px;
   }
   textarea,
   input,
@@ -353,25 +358,35 @@
     margin: 0;
     line-height: 1.45;
   }
+  .sech {
+    font-size: 13px;
+  }
   .seg {
-    display: flex;
-    gap: 2px;
-    padding: 2px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    align-self: flex-start;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
   }
   .seg button {
-    padding: 4px 12px;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--muted);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--bg);
+    color: var(--fg);
     font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .seg button small {
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.45;
   }
   .seg button.on {
-    background: var(--hover, rgba(127, 127, 127, 0.2));
-    color: var(--fg);
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, var(--bg));
   }
   .chain {
     color: var(--muted);
@@ -388,15 +403,15 @@
     gap: 3px;
   }
   .ok span:first-child {
-    color: var(--tx-green, #16a34a);
+    color: var(--tx-green);
   }
   li.bad,
   div.bad {
-    color: var(--tx-red, #dc2626);
+    color: var(--tx-red);
   }
   li.warn,
   div.warn {
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
   }
   .acts {
     display: flex;
@@ -415,7 +430,7 @@
     opacity: 0.45;
   }
   .mini.go {
-    border-color: var(--accent, #3b82f6);
+    border-color: var(--accent);
   }
   .k {
     color: var(--muted);

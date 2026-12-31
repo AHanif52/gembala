@@ -1,13 +1,17 @@
 <script lang="ts">
+  // FR-44/FR-65/FR-99 P2, look from FR-119 (pen 54): the longest wait on top with one button, the rest as single lines.
+  import AgentBox from "./AgentBox.svelte";
   import { word, type NeedRow } from "./attention";
+  import Icon, { type IconName } from "./Icon.svelte";
   import { t, tOr } from "./i18n/state.svelte";
   import type { Key } from "./i18n";
 
-  let { rows, simple, nextKey, titleOf, iconOf, dotOf, paramsOf, subOf, ageOf, onneed, onsend }: {
+  let { rows, simple, nextKey, titleOf, whoOf, iconOf, dotOf, paramsOf, subOf, ageOf, onneed, onsend }: {
     rows: NeedRow[];
     simple: boolean;
     nextKey: string;
     titleOf: (row: NeedRow) => string;
+    whoOf: (row: NeedRow) => string;
     iconOf: (row: NeedRow) => string;
     dotOf: (kind: NeedRow["kind"]) => string;
     paramsOf: (row: NeedRow) => Record<string, string>;
@@ -17,163 +21,151 @@
     onsend: (row: NeedRow) => void;
   } = $props();
 
-  const GLYPH: Record<string, string> = { claude: "✳", omp: "π", codex: "◎", opencode: "◇", gemini: "✦", commandcode: "⌘", agy: "▲" };
+  const ICON: Partial<Record<NeedRow["kind"], IconName>> = { answer: "message", password: "terminal", message: "send", open: "send", reply: "send", stuck: "send", held: "send", gate: "plan", ship: "plan" };
+  const first = $derived(rows[0]);
+  const ask = (r: NeedRow) => dotOf(r.kind) === "approve";
+  const what = (r: NeedRow) => t(r.what as Key, paramsOf(r));
+  const line = (r: NeedRow) => [whoOf(r), what(r)].filter(Boolean).join(" ");
+  const actText = (r: NeedRow) => (r.group === 1 ? t("need.openAnswer") : tOr(`need.act.${r.kind === "stuck" ? "enter" : r.act}`, ""));
+  const tip = (r: NeedRow) => [`${titleOf(r)} · ${t(word(r.kind) as Key)}`, line(r), subOf(r)].filter(Boolean).join("\n");
 </script>
 
-{#if rows.length}
-  <div class="queue" role="region" aria-label={t("side.needsYou")}>
-    <div class="qhead">{t("side.needsYou")} <span class="n">{rows.length}</span><small>{simple ? t("card.countHint") : t("need.next", { key: nextKey })}</small></div>
-    {#each [1, 2, 3] as g (g)}
-      {@const groupRows = rows.filter((r) => r.group === g)}
-      {#if groupRows.length}
-        {#if simple}<div class="grp">{tOr(`need.group.${g}`, "")}</div>{/if}
-        {#each groupRows as r (r.key)}
-          <div class="need {r.kind}">
-            <button class="nrow" onclick={() => onneed(r)}>
-              <span class="dot {dotOf(r.kind)}" title={t(word(r.kind) as Key)} aria-hidden="true"></span>
-              <span class="nmain">
-                <span class="ntitle">
-                  {#if GLYPH[iconOf(r)]}<span class="aico {iconOf(r)}">{GLYPH[iconOf(r)]}</span>{/if}{titleOf(r)}
-                </span>
-                <span class="kind">{t(r.what as Key, paramsOf(r))}</span>
-                {#if subOf(r)}<span class="sub">{subOf(r)}</span>{/if}
-              </span>
-              <span class="k">{ageOf(r.at)}</span>
-            </button>
-            <button class="act" onclick={() => (r.act === "send" ? onsend(r) : onneed(r))}>{tOr(`need.act.${r.kind === "stuck" ? "enter" : r.act}`, "")}</button>
-          </div>
-        {/each}
-      {/if}
+{#if first}
+  <div class="need" role="region" aria-label={t("side.needsYou")}>
+    <button class="first" title={tip(first)} onclick={() => onneed(first)}>
+      <AgentBox agent={iconOf(first)} icon={ICON[first.kind] ?? "terminal"} dot={ask(first) ? "approve" : "blocked"} big />
+      <span class="main"><b>{titleOf(first)}</b><small>{line(first)}</small></span>
+      <span class="age" class:ask={ask(first)}>{ageOf(first.at)}</span>
+    </button>
+    <button class="go" onclick={() => (first.act === "send" ? onsend(first) : onneed(first))}><b>{actText(first)}</b>{#if !simple && first.pane !== null && first.act !== "send"}<span>{nextKey}</span>{/if}</button>
+    {#each rows.slice(1) as r (r.key)}
+      <div class="row" class:ask={ask(r)}>
+        <button class="line" title={tip(r)} onclick={() => onneed(r)}>
+          <span class="ico"><Icon name={ICON[r.kind] ?? "hand"} size={13} /></span>
+          <span class="txt">{titleOf(r)} <small>{what(r)}</small></span>
+          <span class="age">{ageOf(r.at)}</span>
+        </button>
+        {#if r.act === "send"}<button class="act" onclick={() => onsend(r)}>{actText(r)}</button>{/if}
+      </div>
     {/each}
   </div>
 {/if}
 
 <style>
-  .queue {
-    display: flex;
-    flex-direction: column;
-    margin: 8px 0 2px;
-    padding: 4px 0;
-    border: 1px solid rgba(217, 119, 6, 0.35);
-    border-radius: 6px;
-    background: rgba(217, 119, 6, 0.07);
-  }
-  .qhead {
-    display: flex;
-    gap: 6px;
-    align-items: baseline;
-    padding: 2px 8px;
-    color: var(--tx-amber, #d97706);
-    font-size: 11px;
-    font-weight: 600;
-    white-space: nowrap;
-  }
-  .qhead small {
-    min-width: 0;
-    margin-left: auto;
-    overflow: hidden;
-    color: var(--muted);
-    font-weight: 400;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .qhead .n {
-    padding: 0 6px;
-    border-radius: 999px;
-    background: rgba(217, 119, 6, 0.2);
-    font-size: 10.5px;
-  }
-  .grp {
-    padding: 5px 8px 1px;
-    color: var(--tx-amber, #b45309);
-    font-size: 10.5px;
-    font-weight: 600;
-  }
   .need {
-    position: relative;
+    --row: var(--need-bg);
     display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 8px;
+    margin: 4px 0 6px;
+    padding: 10px;
+    border-radius: 8px;
+    background: var(--need-bg);
+    font-size: 12px;
   }
-  .need .nrow {
-    flex: 1;
-    display: grid;
-    grid-template-columns: 7px 1fr auto;
-    gap: 6px;
-    align-items: start;
-    min-width: 0;
-    padding: 5px 8px;
+  button {
     border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: inherit;
+    background: none;
+    color: var(--fg);
     font: inherit;
     text-align: left;
     cursor: pointer;
   }
-  .need .nrow:hover { background: rgba(217, 119, 6, 0.12); }
-  .need .nrow .dot { margin-top: 5px; }
-  .need .dot {
-    display: inline-block;
-    width: 7px;
-    height: 7px;
-    margin: 0 7px 1px 0;
-    border-radius: 50%;
-    background: var(--line);
-  }
-  .need .dot.blocked, .need .dot.permission, .need .dot.answer, .need .dot.password { background: #d97706; }
-  .need .dot.approve { background: #a855f7; }
-  .aico {
-    display: inline-block;
-    width: 1.1em;
-    margin-right: 3px;
-    font-weight: 700;
-    text-align: center;
-  }
-  .aico.claude { color: var(--tx-claude, #d97757); }
-  .aico.omp { color: var(--tx-purple, #a855f7); }
-  .aico.codex { color: var(--tx-codex, #10a37f); }
-  .aico.opencode { color: var(--tx-blue, #3b82f6); }
-  .aico.gemini { color: var(--tx-gemini, #4285f4); }
-  .aico.commandcode { color: var(--tx-commandcode, #ca8a04); }
-.aico.agy { color: #a78bfa; }
-  .need .nmain {
+  .first,
+  .line {
     display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+    padding: 0;
+  }
+  .main {
+    display: flex;
+    flex: 1;
     flex-direction: column;
+    gap: 2px;
     min-width: 0;
   }
-  .need .ntitle {
+  .main > *,
+  .txt {
     overflow: hidden;
-    font-size: 12px;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .need .kind, .need .sub {
-    overflow: hidden;
+  b {
+    font-weight: 600;
+  }
+  small {
     color: var(--muted);
     font-size: 11px;
-    text-overflow: ellipsis;
+  }
+  .age {
+    flex: none;
+    color: var(--muted);
+    font-size: 11px;
     white-space: nowrap;
   }
-  .need .kind {
-    display: -webkit-box;
-    white-space: normal;
-    line-clamp: 2;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
+  .first .age {
+    color: var(--tx-amber);
   }
-  .need .k { color: var(--muted); font-size: 10.5px; white-space: nowrap; }
-  .need .act {
-    display: none;
-    position: absolute;
-    right: 6px;
-    top: 50%;
-    transform: translateY(-50%);
-    padding: 2px 8px;
+  .first .age.ask {
+    color: var(--tx-purple);
+  }
+  .go {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 26px;
+    border-radius: 6px;
+    background: var(--need-btn);
+    color: var(--need-fg);
+    white-space: nowrap;
+  }
+  .go span {
+    font-size: 11px;
+  }
+  .go:hover {
+    filter: brightness(1.06);
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 18px;
+  }
+  .line {
+    flex: 1;
+  }
+  .ico {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 24px;
+    color: var(--tx-amber);
+  }
+  .ask .ico {
+    color: var(--tx-purple);
+  }
+  .txt {
+    flex: 1;
+    min-width: 0;
+  }
+  .line:hover .txt,
+  .first:hover b {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .act {
+    flex: none;
+    padding: 1px 6px;
     border: 1px solid var(--line);
-    border-radius: 5px;
-    background: var(--card);
-    color: var(--fg);
-    font: 11px system-ui, -apple-system, sans-serif;
-    cursor: pointer;
+    border-radius: 4px;
+    font-size: 11px;
   }
-  .need:hover .act, .need .act:focus-visible { display: inline-block; }
+  button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
 </style>

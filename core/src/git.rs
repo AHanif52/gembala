@@ -4,6 +4,7 @@
 //! FR-23 exception: restore and commit one file (paths from the panel's own diff), UI channel only too.
 
 use serde_json::{Value, json};
+use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -66,9 +67,10 @@ pub fn worktree_remove(dir: &Path, force: bool) -> Result<Value, &'static str> {
     if !trees[1..].iter().any(|t| Path::new(t).canonicalize().is_ok_and(|t| t == me)) {
         return Err("not_worktree");
     }
-    let dirty: Vec<String> = git(dir, &["status", "--porcelain", "--untracked-files=all"]).unwrap_or_default().lines().map(|l| redact(l.get(3..).unwrap_or(l))).collect();
+    let porcelain = git(dir, &["status", "--porcelain", "--untracked-files=all"]).unwrap_or_default();
+    let dirty: Vec<String> = porcelain.lines().map(|l| redact(l.get(3..).unwrap_or(l))).collect();
     if !dirty.is_empty() && !force {
-        return Ok(json!({"removed": false, "dirty": dirty}));
+        return Ok(json!({"removed": false, "dirty": dirty, "files": dirty_files(dir, &porcelain)}));
     }
     let d = me.to_string_lossy().into_owned();
     let args: &[&str] = if force { &["worktree", "remove", "--force", &d] } else { &["worktree", "remove", &d] };
@@ -77,6 +79,36 @@ pub fn worktree_remove(dir: &Path, force: bool) -> Result<Value, &'static str> {
         return Err("remove_failed");
     }
     Ok(json!({"removed": true}))
+}
+
+/// Pen 107: what "hapus beserta perubahannya" throws away, per file: `st` = M/A/D/R from `git status` (untracked = A) and
+/// the line counts. A repo that runs filters gets no counts (SEC-29: no repo-owned program runs); a binary file has none.
+fn dirty_files(dir: &Path, porcelain: &str) -> Vec<Value> {
+    let safe = !repo_runs_filters(dir);
+    let mut counts = std::collections::HashMap::new();
+    if safe {
+        for l in git(dir, &["diff", "--numstat", "--no-textconv", "--no-ext-diff", "HEAD", "--"]).unwrap_or_default().lines() {
+            let mut f = l.splitn(3, '\t');
+            let (a, d) = (f.next().and_then(|n| n.parse::<u64>().ok()), f.next().and_then(|n| n.parse::<u64>().ok()));
+            if let Some(p) = f.next() {
+                counts.insert(p.to_string(), (a, d));
+            }
+        }
+    }
+    porcelain.lines().take(200).map(|l| {
+        let (xy, path) = (l.get(..2).unwrap_or(""), l.get(3..).unwrap_or(l));
+        let path = path.rsplit_once(" -> ").map_or(path, |(_, to)| to);
+        let st = if xy == "??" { 'A' } else { xy.chars().find(|c| *c != ' ').unwrap_or('M') };
+        let (add, del) = if xy == "??" && safe {
+            // a new file has no numstat against HEAD: its own line count, read only when it is a plain file under 1 MB
+            let f = dir.join(path);
+            let n = fs::symlink_metadata(&f).ok().filter(|m| m.is_file() && m.len() <= 1 << 20).and_then(|_| fs::read(&f).ok()).map(|b| b.iter().filter(|c| **c == b'\n').count() as u64);
+            (n, n.map(|_| 0))
+        } else {
+            counts.get(path).copied().unwrap_or((None, None))
+        };
+        json!({"path": redact(path), "st": st.to_string(), "add": add, "del": del})
+    }).collect()
 }
 
 /// FR-23: toplevel of `cwd` for a write action; refused when it isn't a repo, the repo runs filters (SEC-29), or a
@@ -294,8 +326,12 @@ mod tests {
         assert!(dir.join("a.txt").exists() && r["branch"] == "gembala/fitur-1");
         assert_eq!(worktree_add(&repo, "fitur-1", None), Err("dir_exists"));
         assert_eq!(worktree_remove(&repo, false), Err("not_worktree"));
-        std::fs::write(dir.join("b.txt"), "b").unwrap();
-        assert_eq!(worktree_remove(&dir, false).unwrap()["dirty"][0], "b.txt");
+        std::fs::write(dir.join("b.txt"), "b\nc\n").unwrap();
+        std::fs::write(dir.join("a.txt"), "a\nz\n").unwrap();
+        let r = worktree_remove(&dir, false).unwrap();
+        assert_eq!(r["dirty"], json!(["a.txt", "b.txt"]));
+        // pen 107: status letter and line counts per file; a new file counts its own lines
+        assert_eq!(r["files"], json!([{"path": "a.txt", "st": "M", "add": 2, "del": 1}, {"path": "b.txt", "st": "A", "add": 2, "del": 0}]));
         assert_eq!(worktree_remove(&dir, true).unwrap()["removed"], true);
         assert!(!dir.exists());
         let _ = std::fs::remove_dir_all(base);

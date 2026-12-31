@@ -77,6 +77,21 @@ pub fn fish_quote(s: &str) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
+/// FR-125 (TECH 68.2): when the host runs out of memory the kernel kills a pane's process first, never the daemon. The
+/// pane shell and the agent in it inherit this value; the daemon's own stays as it was. Linux only, a no-op elsewhere.
+/// For `pre_exec`: libc calls without allocation, and a failed write must not stop the pane. Raising the value needs no
+/// privilege; a daemon already above 500 keeps its children at its own value.
+pub fn oom_first() {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let fd = libc::open(c"/proc/self/oom_score_adj".as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+        if fd >= 0 {
+            libc::write(fd, b"500".as_ptr().cast(), 3);
+            libc::close(fd);
+        }
+    }
+}
+
 impl Pty {
     /// `$SHELL -l -c <cmd>`, or interactive `$SHELL -l` when `cmd` is empty.
     /// `hooks` = Gembala's startup-file folder for bash: `--rcfile` for an interactive shell, `BASH_ENV` for a `-c`
@@ -128,6 +143,7 @@ impl Pty {
                 let mut none: libc::sigset_t = std::mem::zeroed();
                 libc::sigemptyset(&mut none);
                 libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+                oom_first();
                 check(libc::setsid())?;
                 check(libc::ioctl(0, libc::TIOCSCTTY as _, 0))
             });

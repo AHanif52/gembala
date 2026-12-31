@@ -175,6 +175,9 @@ struct Pane {
     /// The agent in front has exited (`agent_done`): until one runs again (`agent-start`, a hook, one typed by
     /// hand), the pane is a plain shell for `agent_name` — send/read/wait reject like a shell pane (11 Nov 2026)
     exited: std::sync::atomic::AtomicBool,
+    /// FR-125 (`keputus`): the agent went away in the middle of a turn (killed for memory, crashed): its session is
+    /// still worth resuming, unlike one the user quit. Cleared when an agent runs in the pane again.
+    cut: std::sync::atomic::AtomicBool,
     /// `close_pane` ran: the pane is on its way out (HUP, then SIGKILL after 3 s), so it counts as gone for `agent_name`
     closing: std::sync::atomic::AtomicBool,
     /// FR-84: the agent's folder-trust dialog was on screen at the last check (`screen_watch`), and when it went away
@@ -216,6 +219,8 @@ struct Pane {
     token: Mutex<Option<String>>,
     /// FR-27: its profile's own token saver switch; None follows `[harness] token_saver`
     saver: Mutex<Option<bool>>,
+    /// FR-125: the `pane.create` parameters that start this pane again on a host (hostpanes.rs); nothing secret
+    born: Value,
 }
 
 impl Pane {
@@ -328,6 +333,10 @@ struct State {
     report_shot: Mutex<bool>,
     /// FR-90: the text last written to `outbox/queue.json`, so an unchanged queue costs no write
     outbox_last: Mutex<String>,
+    /// FR-125: panes saved by an earlier run of a headless daemon and not started again yet (hostpanes.rs)
+    asleep: Mutex<Vec<Value>>,
+    /// FR-125: the text last written to `panes.json`, so an unchanged list costs no write
+    host_panes_last: Mutex<String>,
 }
 
 struct UiClient(Arc<State>, u64);
@@ -346,6 +355,8 @@ mod update;
 mod usage;
 mod models;
 mod structured;
+mod hostpanes;
+mod hoststats;
 
 type Res = Result<Value, &'static str>;
 /// FR-62: (running block + its start time, manual agent block waiting for its resume command)
@@ -423,6 +434,8 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
         models: Mutex::default(),
         report_shot: Mutex::default(),
         outbox_last: Mutex::default(),
+        asleep: Mutex::new(if headless { hostpanes::load() } else { Vec::new() }),
+        host_panes_last: Mutex::default(),
     });
     restore_outbox(&st);
     let st7 = st.clone();
@@ -1005,6 +1018,22 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
         "cc.stale" => structured::stale(st, p),
         // FR-114 (SEC-44 (2)): devices of this host, approved or removed from a paired UI (layar 47)
         "pair.list" | "pair.approve" | "pair.reject" | "pair.remove" => pair_method(st, m, p),
+        // FR-125: panes a restarted host still knows about (hostpanes.rs)
+        "host.panes" | "host.wake" | "host.forget" | "host.sleep" => hostpanes::method(st, m, p),
+        "host.stats" => hoststats::stats(st),
+        // FR-125: "Tetap nyala sesudah VPS restart" = the systemd user unit (unit.rs); without `on` it only reports
+        "host.autostart" => {
+            if !st.headless {
+                return Err("not_headless");
+            }
+            if let Some(on) = p["on"].as_bool() {
+                if !crate::unit::available() {
+                    return Err("no_systemd");
+                }
+                crate::unit::set(on, &st.hooks.exe).map_err(|_| "io")?;
+            }
+            Ok(json!({"systemd": crate::unit::available(), "unit": crate::unit::installed()}))
+        }
         "pane.list" => {
             let panes = st.panes.lock().unwrap();
             let mut ids: Vec<_> = panes.keys().copied().collect();
@@ -1910,6 +1939,7 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
                 "shell": pty::proc_name(pane.terminal()?.sid), // Gembala.pen 02: subjudul tab shell diam (`zsh`)
                 "password": busy.is_some() && pty::wants_password(&pane.terminal()?.master),
                 "pane_name": *pane.name.lock().unwrap(), "agent": pane.agent, "status": *pane.status.lock().unwrap(),
+                "cut": pane.cut.load(Ordering::Relaxed), // FR-125: the agent went away mid-turn
                 "status_at": history::now().saturating_sub(pane.status_at.lock().unwrap().elapsed().as_secs()),
                 "last": *pane.last_preview.lock().unwrap(),
                 "subagents": pane.subagents.load(Ordering::Relaxed),
@@ -2067,6 +2097,11 @@ fn create_pane(st: &Arc<State>, p: &Value, extra_args: &[String]) -> Res {
         return Err("no_picker");
     }
     let agent = prof.as_ref().map_or("shell".to_string(), |x| x.agent.clone());
+    // FR-125: on a host, memory decides how many agents run; `over` is the user clicking through the warning (the
+    // harness runner builds its own params and never sets it)
+    if agent != "shell" {
+        hoststats::guard(st, p["over"].as_bool() == Some(true))?;
+    }
     // FR-102: a Codex login in use gets the 10-minute app-server reading too
     if agent == "codex" {
         usage::note_codex(st);
@@ -2159,6 +2194,7 @@ fn create_pane(st: &Arc<State>, p: &Value, extra_args: &[String]) -> Res {
         None => pane.terminal()?.view.lock().unwrap().0.feed(&history::render(&prev)),
     }
     st.panes.lock().unwrap().insert(id, pane.clone());
+    hostpanes::save(st);
     // FR-79: a replacement pane (rerun, daemon restart) brings its name and aliases from the layout (untrusted);
     // a name another pane is using becomes an alias, the newest one
     let name = pane.name.lock().unwrap().clone();
@@ -2212,6 +2248,7 @@ fn make_pane(st: &State, p: &Value, kind: PaneKind, agent: String, key: String) 
         last_out: Mutex::new(std::time::Instant::now()),
         at_prompt: std::sync::atomic::AtomicBool::new(false),
         saver: Mutex::new(None),
+        born: hostpanes::born(p),
         hooked: std::sync::atomic::AtomicBool::new(false),
         sent_check: Mutex::new(None),
         stuck: Mutex::new(None),
@@ -2219,6 +2256,7 @@ fn make_pane(st: &State, p: &Value, kind: PaneKind, agent: String, key: String) 
         login: Mutex::new(None),
         auth_started: Mutex::new(None),
         exited: std::sync::atomic::AtomicBool::new(false),
+        cut: std::sync::atomic::AtomicBool::new(false),
         closing: std::sync::atomic::AtomicBool::new(false),
         trust: std::sync::atomic::AtomicBool::new(false),
         trust_off: Mutex::new(None),
@@ -2372,6 +2410,14 @@ fn record(st: &State, kind: &str, m: &bus::Msg, reason: Option<&str>) {
     // FR-96: a request that ends without an answer (the cancel path reports itself, see `change_queued`)
     if kind == "rejected" && !m.is_reply {
         group_end(st, &m.id, reason.unwrap_or("rejected"));
+    }
+    // pen 92: a message held for a pane at its limit shows on that pane's card right away, not at the next pane.info
+    if kind == "queued" {
+        let pane = st.panes.lock().unwrap().get(&m.to).cloned();
+        let lim = pane.and_then(|p| p.limit.lock().unwrap().as_ref().filter(|l| !limit_left(l).is_zero()).map(|l| limit_json_q(st, m.to, l)));
+        if let Some(json) = lim {
+            limit_event(st, m.to, json);
+        }
     }
 }
 
@@ -3062,10 +3108,13 @@ fn limit_json(l: &Limit) -> Value {
     json!({"reset_at": l.reset_at, "at_reset": l.at_reset, "left": limit_left(l).as_secs()})
 }
 
-/// `limit_json` plus how many messages wait in this pane's queue (the card says "2 pesan ditahan")
+/// `limit_json` plus how many messages wait in this pane's queue (the card says "2 pesan ditahan") and, for pen 92,
+/// the first five of them as the redacted 80-character previews the strip already shows (`Msg::summary`)
 fn limit_json_q(st: &State, id: u64, l: &Limit) -> Value {
     let mut v = limit_json(l);
-    v["queued"] = json!(st.engine.lock().unwrap().queue_len(id));
+    let eng = st.engine.lock().unwrap();
+    v["queued"] = json!(eng.queue_len(id));
+    v["held"] = json!(eng.queues.get(&id).map(|q| q.iter().take(5).map(|q| q.msg.summary()).collect::<Vec<_>>()).unwrap_or_default());
     v
 }
 
@@ -3805,6 +3854,7 @@ fn screen_watch(st: Arc<State>) {
                 (false, Some((pid, name)), _) => {
                     // an agent runs in front again (typed in a shell pane, or Resume in a pane whose agent exited)
                     pane.exited.store(false, Ordering::Relaxed);
+                    pane.cut.store(false, Ordering::Relaxed);
                     let v = terminal.view.lock().unwrap();
                     // no C marker (shell without integration): start of the last prompt
                     let pre = pane.pre_cmd.lock().unwrap().take().or(*pane.prompt_at.lock().unwrap());
@@ -4138,6 +4188,7 @@ fn save_logs_loop(st: Arc<State>) {
         }
         thread::sleep(Duration::from_secs(15));
         save_logs(&st, &mut saved);
+        hostpanes::save(&st);
     }
 }
 
@@ -4159,7 +4210,8 @@ fn idle_exit(st: Arc<State>) {
     loop {
         thread::sleep(Duration::from_secs(every));
         // FR-114: a host's panes are left running while the laptop is closed, so any pane keeps a headless daemon up
-        let busy = if st.headless { !st.panes.lock().unwrap().is_empty() } else { st.panes.lock().unwrap().values().any(|p| match &p.kind { PaneKind::Terminal(t) => pty::busy(&t.master, t.sid).is_some(), PaneKind::Structured(cc) => cc.pid.load(Ordering::Acquire) > 0 }) } || !st.harness.lock().unwrap().is_empty();
+        // FR-125: a pane asleep is still a pane
+        let busy = if st.headless { !st.panes.lock().unwrap().is_empty() || !st.asleep.lock().unwrap().is_empty() } else { st.panes.lock().unwrap().values().any(|p| match &p.kind { PaneKind::Terminal(t) => pty::busy(&t.master, t.sid).is_some(), PaneKind::Structured(cc) => cc.pid.load(Ordering::Acquire) > 0 }) } || !st.harness.lock().unwrap().is_empty();
         strikes = if st.ui_clients.load(Ordering::Relaxed) == 0 && !busy { strikes + 1 } else { 0 };
         // headless and empty: 10 minutes, so the next `bridge` usually finds it alive
         let limit = if st.headless { (600 / every.max(1)).max(2) } else { 2 };
@@ -4247,6 +4299,7 @@ fn on_marker(v: &mut View, pane: &Pane, id: u64, mark: &str) {
     if mark == "agent-start" {
         // the profile agent runs again (a rerun): the pane carries an agent again
         pane.exited.store(false, Ordering::Relaxed);
+        pane.cut.store(false, Ordering::Relaxed);
         *pane.pre_agent.lock().unwrap() = Some(v.0.mark());
         *pane.agent_log.lock().unwrap() = Some((std::time::Instant::now(), Vec::new()));
         // profile agent runs (again, e.g. "Resume") = ready to take messages
@@ -4330,6 +4383,7 @@ fn agent_done(v: &mut View, pane: &Pane, id: u64, agent: &str, cmd: &str, agent_
     // the agent is gone: the pane is a plain shell again for status/read/send until an agent runs again
     // (`agent-start`, a hook, one typed by hand); 11 Nov 2026: a `send` must not type into the relaunched zsh
     pane.exited.store(true, Ordering::Relaxed);
+    pane.cut.store(matches!(*pane.status.lock().unwrap(), "working" | "blocked"), Ordering::Relaxed);
     *pane.last_preview.lock().unwrap() = None;
     pane.subagents.store(0, Ordering::Relaxed);
     *pane.claude.lock().unwrap() = claude::Cache::default();
@@ -4528,6 +4582,7 @@ fn pump(st: Arc<State>, id: u64, pane: Arc<Pane>, mut pty: Pty, mut marks: mark:
     }
     let code = pty.child.wait().ok().and_then(|s| s.code());
     st.panes.lock().unwrap().remove(&id);
+    hostpanes::save(&st);
     // FR-75: a closed pane's open requests go with it; FR-86: so do its close requests (asking or asked)
     st.engine.lock().unwrap().opens.retain(|o| o.msg.from != id);
     drop_closes(&st, id);

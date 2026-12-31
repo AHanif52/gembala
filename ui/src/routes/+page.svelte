@@ -8,8 +8,12 @@
   import HostDialog from "$lib/HostDialog.svelte";
 import changelog from "../../../CHANGELOG.md?raw";
 import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew";
-  import Rail from "$lib/Rail.svelte";
-  import NeedStrip from "$lib/NeedStrip.svelte";
+  import Sidebar from "$lib/Sidebar.svelte";
+  import { AGENTS, GLYPH, type Tab, type Ws } from "$lib/sidebar";
+  import { loadOf, sum, type Load, type Stats, type Use } from "$lib/load";
+  import LoadCard from "$lib/LoadCard.svelte";
+  import SideRail from "$lib/SideRail.svelte";
+  import type { IconName } from "$lib/Icon.svelte";
   import Changes from "$lib/Changes.svelte";
   import MdPanel from "$lib/MdPanel.svelte";
   import { canSwitch, fileKind } from "$lib/md";
@@ -44,14 +48,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { KINDS, actKey, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind } from "$lib/notice";
   import { frontCard, needPanes, needRows, type GateNeed, type HeldNeed, type MsgNeed, type NeedRow, type OpenNeed, type PaneNeed, type ReplyNeed, type StuckNeed } from "$lib/attention";
   import type { UsageRow } from "$lib/usage";
-  import { cleanGrid, GRID_MAX, type GridLine, gridInsert, gridLines, gridMove, gridRatio, gridRects, helperDots, helpersShown, splitRows, subtabRows, type HelperDot } from "$lib/subtabs";
+  import { cleanGrid, crossLink, GRID_MAX, type GridLine, gridInsert, gridLines, gridMove, gridRatio, gridRects, ownerDot, relRows, splitRows, subtabRows, type HelperDot } from "$lib/subtabs";
   import { resolveLang, waitingReasonKey } from "$lib/i18n";
   import { errText, i18n, loc, t as tt, tn as ttn, tOr } from "$lib/i18n/state.svelte";
   import type { Key } from "$lib/i18n";
-  import { cleanHosts, nextSlot, retryIn, slotOf, type Host, type HostState } from "$lib/remote";
+  import { cleanHosts, cleanSleepers, nextSlot, placeSleepers, retryIn, slotOf, type Host, type HostState, type Sleeper } from "$lib/remote";
 
-  type Tab = { id: string; title: string; tree: Node; focus: number; color?: string; parent?: string; opener?: number; helpersOpen?: boolean; restOpen?: boolean; shellsOpen?: boolean; grid?: string[]; gridRows?: boolean; gridRatio?: { x: number; y: number } };
-  type Ws = { id: string; name: string; root: string; tabs: Tab[]; collapsed?: boolean; accounts?: Record<string, string>; color?: string | null; brief?: string; host?: string }; // FR-61: default account per agent; FR-44: block color; FR-13: brief; FR-114: on an SSH host
   /// Per-pane data to restore (FR-45): profile and folder, no screen content (SEC-13).
   type Meta = {
     profile: string;
@@ -76,7 +78,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     readable?: boolean; // SEC-21
     hist?: string; // FR-62: history key from the daemon, sent again when this pane comes back (rerun, daemon restart)
     from?: { boot: string; pane: number }; // FR-62: old pane (previous daemon) of a pane without `hist` (daemon from before keys)
-    limit?: { reset_at: number | null; at_reset: boolean; left: number; queued: number } | null; // FR-93: the agent's own hook said it hit a limit
+    limit?: { reset_at: number | null; at_reset: boolean; left: number; queued: number; held?: { id: string; from: string; preview: string }[] } | null; // FR-93: the agent's own hook said it hit a limit
     limitAt?: number; // when the UI first saw `limit`
     loginStep?: string | null; // FR-32: next step as text when the agent's login failed
     ended?: { resume: string | null }; // FR-56: finished agent block with buttons, gone once a new process runs
@@ -88,13 +90,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     login?: string; // FR-61: "log in to account …" card after the Login button
     saver?: boolean; // FR-27: the token saver is on for this pane (badge in the head)
     subagents?: number; // FR-101 item 1: subagents running, from Claude's SubagentStart/SubagentStop hooks (daemon count)
+    model?: string; // FR-116 stage 2 (TECH 73): from the agent's status line, or what the pane was opened with
+    effort?: string;
+    ctx?: number; // context used, 0-100
     kind?: "commandcode"; // structured pane (no PTY); absent = terminal
     under?: number; // FR-107: the shell pane hidden under this structured pane (not in the tab tree); it comes back when this one closes
     ccModel?: string; // PLAN-CC-PANE: model/effort of the next structured run (empty = profile default)
     ccEffort?: string;
     ccResume?: string; // PLAN-CC-PANE phase 4: session to reopen once the new structured pane mounts
   };
-  const AGENTS = ["claude", "codex", "opencode", "omp", "commandcode", "gemini", "agy"];
   // FR-4/52: status dot + text label, not color alone (BRD section 11)
   const stText = (s?: string) => (s === "approve" ? tt(wordKey("approve")) : s === "blocked" || s === "done" || s === "working" ? tt(`status.${s}`) : "");
   // FR-52: tab color picked by the user (thin line on the left)
@@ -105,8 +109,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const used = (c: string) => list.filter((w) => w.color === c).length;
     return COLORS.reduce<string>((best, c) => (used(c) < used(best) ? c : best), FIRST);
   };
-  // FR-52: mark per agent (not a brand logo), color close to the agent's signature color
-  const GLYPH: Record<string, string> = { claude: "✳", omp: "π", codex: "◎", opencode: "◇", gemini: "✦", commandcode: "⌘", agy: "▲" };
   /// agent running in the pane (from a profile or typed by hand); "" = none
   const agentOf = (p: number) => (AGENTS.includes(meta[p]?.busy ?? "") ? meta[p].busy! : "");
   /// the agent running in a pane by its profile name, also one typed in a shell pane ("shell-2 · Claude Code", not
@@ -152,6 +154,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let hostAsk = $state(false); // FR-114 mockup 43: add-host dialog
   let hostTry = $state<Record<string, { n: number; at: number; why: string }>>({}); // reconnect try count, next try (ms), last ssh error
   const hostOf = (p: number) => (slotOf(p) ? hosts.find((h) => h.slot === slotOf(p)) : undefined);
+  // FR-125: panes a host still knows about but no longer runs (its daemon or the machine restarted); also `dead`,
+  // so nothing polls or types into them. Never saved: every connect asks the host again.
+  let asleep = $state<Record<number, Sleeper>>({});
+  let waking = $state<Record<number, string>>({}); // "" = starting, else why it failed
   /// the pane lives on a host this window can't reach now: its screen stays as last seen (mockup 45)
   const paneCut = (p: number) => { const h = hostOf(p); return !!h && hostState[h.name] !== "ok"; };
   let at = $state({ ws: 0, tab: 0 });
@@ -160,7 +166,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let approveAt = $state<Record<number, number>>({}); // FR-65: since when a card waits for your OK in that pane
   let statusAt = $state<Record<number, number>>({}); // FR-101: daemon status time, milliseconds in the UI
   let previews = $state<Record<number, string>>({}); // hook answer, RAM only (SEC-13)
-  let quietAt = $state<Record<number, number>>({}); // FR-101: keep a new completion visible for one minute
+  let quietAt = $state<Record<number, number>>({}); // FR-101: since when a pane is done or idle
   let now = $state(Date.now()); // FR-65: time waiting in the queue, refreshed every poll
   let ack = $state<Record<number, true>>({});
   const readStatus = new Set<number>(); // FR-87: panes whose status was read once since the UI connected
@@ -222,7 +228,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let cfgSeen = $state(""); // config errors already dismissed (FR-42 card)
   let picker = $state<{ items: (Profile & { missing: boolean; key: string; label: string; account?: string })[]; sel: number } | null>(null);
   let sidebar = $state(true);
-  let sideW = $state(220); // FR-52: sidebar width, saved in the layout
+  const SIDE_MIN = 240;
+  let sideW = $state(280); // FR-52: sidebar width, saved in the layout
   let pal = $state<{ q: string; sel: number; keys: [string, string, string][] } | null>(null); // FR-39 palet
   /// `line` = insertion line (screen coordinates) where it drops
   let dragging = $state<{ kind: "tab" | "ws"; wi: number; ti: number; over: { wi: number; ti: number }; line: { top: number; left: number; width: number } } | null>(null);
@@ -232,6 +239,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let editing = $state<{ kind: "tab" | "ws" | "pane"; id: string; value: string } | null>(null);
   let renameError = $state("");
   let welcome = $state<Agent[] | null>(null); // FR-43: short card on first open
+  // FR-119 pen 95: the agent whose install steps are open (null = the first) and whether the less common ones show
+  let welOpen = $state<string | null>(null);
+  let welMore = $state(false);
+  const MAIN_AGENTS = ["claude", "codex", "opencode", "omp"];
   let upgrade = $state<{ daemon: string; app: string; panes: number } | null>(null); // FR-21
   let wsAsk = $state<{ wi: number; busy: number } | null>(null); // FR-44: delete a workspace that's still running
   let rich = $state<{ pane: number; text: string; files?: string[]; error?: string; args?: any } | null>(null); // FR-14; files = attachment chips (pen 04)
@@ -291,10 +302,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     setGrid(o, cleanGrid({ ...o, grid: o.grid!.filter((x) => x !== id) }, ws!.tabs));
     if (tab?.id === id) at = { ws: at.ws, tab: ws!.tabs.indexOf(o) };
   };
-  const helperDot = (t: Tab): HelperDot => {
-    const s = meta[t.focus]?.status;
-    return s === "blocked" ? "blocked" : s === "working" ? "working" : s === "done" && !helperQuiet(t) ? "done" : "idle";
-  };
+  /// FR-116: "done" counts until that pane is seen, like the status text of its own row
+  const asDot = (s: string): HelperDot => (s in { blocked: 1, approve: 1, working: 1, done: 1 } ? (s as HelperDot) : "idle");
+  const helperDot = (t: Tab) => asDot(stat(t.focus));
   const hasGridOf = (t: Tab) => !t.parent && !!t.grid;
   const TIP_KEY = "gembala.hint.helper";
   let latestHelper = $state<{ id: string; parent: string } | null>(null);
@@ -314,21 +324,47 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const i = kids.findIndex((t) => t.id === tab?.id);
     openTab(at.ws, kids[i < 0 ? (step > 0 ? 0 : kids.length - 1) : (i + step + kids.length) % kids.length]);
   };
-  const helperQuiet = (t: Tab) => ["done", "idle"].includes(meta[t.focus]?.status ?? "") && (!quietAt[t.focus] || now - quietAt[t.focus] >= 60_000);
-  const helperStatus = (p: number) => {
+  /// status word and its time apart: a narrow rail (FR-116) keeps the word and moves the time to the tooltip
+  const statusParts = (p: number): { word: string; age: string } => {
     const s = meta[p]?.status;
-    if (stat(p) === "approve") return `${tt(wordKey("approve"))} ${ago(now - (approveAt[p] ?? now))}`;
-    if (s === "blocked") return `${paneStatusText(p) || tt("status.blocked")} · ${ago(now - (blockedAt[p] ?? now))}`;
-    if (s === "working" && statusAt[p]) return tt("helper.workingFor", { time: ago(now - statusAt[p]) });
-    if (s === "done" && quietAt[p]) return now - quietAt[p] >= 86_400_000 ? tt("helper.finishedYesterday") : tt("helper.finishedAt", { time: new Date(quietAt[p]).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) });
-    if (s === "idle" && quietAt[p]) return tt("helper.idleFor", { time: ago(now - quietAt[p]) });
-    return s === "done" ? tt("status.done") : paneStatusText(p) || tt("status.idle");
+    const since = (at?: number) => ago(now - (at ?? now));
+    if (stat(p) === "approve") return { word: tt(wordKey("approve")), age: since(approveAt[p]) };
+    if (s === "blocked") return { word: paneStatusText(p) || tt("status.blocked"), age: since(blockedAt[p]) };
+    if (s === "working" && statusAt[p]) return { word: tt("helper.workingFor", { time: "" }).trim(), age: since(statusAt[p]) };
+    if (s === "done" && quietAt[p])
+      return now - quietAt[p] >= 86_400_000
+        ? { word: tt("helper.finishedYesterday"), age: "" }
+        : { word: tt("helper.finishedAt", { time: "" }).trim(), age: new Date(quietAt[p]).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) };
+    if (s === "idle" && quietAt[p]) return { word: tt("helper.idleFor", { time: "" }).trim(), age: since(quietAt[p]) };
+    return { word: s === "done" ? tt("status.done") : paneStatusText(p) || tt("status.idle"), age: "" };
+  };
+  const helperStatus = (p: number) => {
+    const { word, age } = statusParts(p);
+    return age ? `${word}${stat(p) === "blocked" ? " · " : " "}${age}` : word;
   };
   const helperBlocked = (t: Tab) => meta[t.focus]?.status === "blocked";
-  const helperUnseen = (t: Tab) => meta[t.focus]?.status === "done" && !helperQuiet(t);
+  /// a blocked pane in two words; what it asks for (a tool name) is in the tooltip and the "Needs you" box
+  const needWord = (p: number) => kindText(blockedKindOf(p), "");
+  /// FR-119: the right end of a sidebar row: what the pane is doing, as an icon and a time, or in `words`
+  const END_ICON: Record<string, IconName> = { blocked: "hand", approve: "message", done: "check", stuck: "timer" };
+  function rowEnd(p: number, words = simple): { st: string; icon?: IconName; text: string } {
+    if (paneCut(p)) return { st: "", text: tt("side.alive") };
+    const st = stat(p);
+    const limit = meta[p]?.limit;
+    if (limit && st !== "blocked" && st !== "approve") return { st: "stuck", icon: "timer", text: limit.reset_at ? tt("side.limitAt", { time: resetClock(limit.reset_at) }) : tt("side.limit") };
+    const { word, age } = statusParts(p);
+    const seen = !st && meta[p]?.status === "done";
+    if ((!st || st === "idle") && !seen) return { st: "", text: paneAgent(p) ? tt("side.idle") : "" };
+    return { st, icon: END_ICON[seen ? "done" : st], text: words ? (st === "blocked" ? needWord(p) : `${word} ${age}`.trim()) : age || word };
+  }
+  const boxDot = (p: number, dot: string) => (meta[p]?.limit && dot !== "blocked" && dot !== "approve" ? "stuck" : dot);
+  const hostName = (p: number) => hostOf(p)?.name ?? tt("host.thisMac");
+  /// FR-116 item 5. A helper that moves to another workspace loses its owner (moveTab), so today only the host can differ
+  const relLink = (w: Ws, owner: number, child: number) => crossLink({ ws: w.name, host: hostName(owner) }, { ws: w.name, host: hostName(child) });
   // FR-101 item 1: a hand-split tab lists its agents and busy shells; a helper hangs under the pane that opened it
   const splitOf = (t: Tab) => (t.parent ? null : splitRows(panes(t.tree), (p) => !!paneAgent(p), (p) => !!meta[p]?.busy || meta[p]?.status === "blocked"));
-  const helperRows = (w: Ws) => subtabRows(w.tabs, helperQuiet, helperBlocked, tab?.id, helperUnseen, splitOf);
+  const helperRows = (w: Ws) =>
+    subtabRows(w.tabs, (t) => t.id === tab?.id, (t, p) => (simple ? 0 : (meta[p ?? t.focus]?.subagents ?? 0)), splitOf);
   // FR-101 (4): only tabs on screen hold an xterm; every other tab is detached (the daemon keeps its panes and history),
   // so opening a tab re-attaches it from the daemon snapshot — scroll position and selection start fresh (TECH 24).
   // Phase 2: message drawer, manual send, message engine data from the daemon
@@ -607,14 +643,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       await new Promise((r) => setTimeout(r, 500));
       const r = await call("git.worktree_remove", { dir, force }).catch((e) => ({ error: String(e?.message ?? e) }));
       if (r.error) return say(r.error === "pane_in_worktree" ? tt("err.pane_in_worktree") : tt("wt.removeFailed", { why: errText(r.error, r.args) }));
-      if (r.dirty) return void (wtDel = { wi, dir, files: r.dirty });
+      // pen 107: the daemon's per-file status and line counts; an older daemon sends only the paths
+      if (r.dirty) return void (wtDel = { wi, dir, files: r.files ?? r.dirty.map((path: string) => ({ path, st: "", add: null, del: null })) });
       say(tt("wt.removed", { dir: home(dir) }));
     };
     wtDel = null;
     await go(false);
     wtForce = () => go(true);
   }
-  let wtDel = $state<{ wi: number; dir: string; files: string[] } | null>(null);
+  let wtDel = $state<{ wi: number; dir: string; files: { path: string; st: string; add: number | null; del: number | null }[] } | null>(null);
   let wtForce: () => void = () => {};
   // FR-13: role templates (pen screen 17): one pane per role in a new tab, the workspace brief goes into the launch hint
   // name/desc: tpl.<key>, tpl.<key>Desc; role label: tpl.role.<label key> + number; role id goes to the daemon as is;
@@ -632,6 +669,24 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let tpl = $state<{ wi: number; t: number; rows: { label: string; role: string; prof: number; name: string }[]; brief: string; task: string } | null>(null);
   /// FR-99 P4: "Brief workspace…" from the workspace menu: the brief alone, without opening a template
   let briefDlg = $state<{ wi: number; text: string } | null>(null);
+  // FR-91 / FR-119 pen 93: hand this agent's work to another agent; the agent writes the summary itself (TECH 46.2)
+  let handDlg = $state<{ pane: number; to: string; err?: string } | null>(null);
+  const handTargets = $derived(
+    handDlg
+      ? [
+          ...rows.filter((r) => r.pane !== handDlg!.pane && r.agent !== "shell").map((r) => ({ to: r.name, label: labels[r.pane] || r.name, sub: agentName(meta[r.pane]?.profile) })),
+          ...(cfg?.values.profiles ?? []).filter((p) => p.agent !== "shell" && installed.includes(p.agent)).map((p) => ({ to: p.id, label: tt("hand.newOf", { name: p.name }), sub: tt("hand.opensNext") })),
+        ]
+      : [],
+  );
+  function sendHandoff() {
+    const d = handDlg;
+    if (!d?.to) return;
+    call("pane.handoff", { pane: d.pane, to: d.to }).then(
+      () => (handDlg = null),
+      (e) => handDlg && (handDlg.err = errText(String(e))),
+    );
+  }
   function saveBrief() {
     if (!briefDlg) return;
     wss[briefDlg.wi].brief = briefDlg.text.trim().slice(0, 4000) || undefined;
@@ -919,7 +974,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const dirItems = $derived.by(() => {
     if (!dirs) return [];
     const q = dirs.q.toLowerCase();
-    return [...(q ? [] : [".."]), ...dirs.all.filter((n) => n.toLowerCase().includes(q))];
+    // FR-119 pen 80: going up sits last, under the matches
+    return [...dirs.all.filter((n) => n.toLowerCase().includes(q)), ...(q ? [] : [".."])];
   });
   async function openDirs(pane: number) {
     const dir = meta[pane]?.cwd ?? homePath;
@@ -940,6 +996,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     draft[pane] = name === ".." ? "cd .." : `cd ${quote(`${dir}/${name}`)}`;
     runDraft(pane);
   }
+  /// pen 80: "Choose from Finder" = the native folder dialog, then the same `cd` as a picked row
+  async function cdFinder() {
+    if (!dirs) return;
+    const { pane } = dirs;
+    dirs = null;
+    const path = await invoke<string | null>("pick_folder").catch(() => null);
+    if (!path) return;
+    draft[pane] = `cd ${quote(path)}`;
+    runDraft(pane);
+  }
   function dirsKey(e: KeyboardEvent) {
     if (!dirs) return;
     const n = dirItems.length;
@@ -948,6 +1014,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       dirs.sel = (dirs.sel + (e.key === "ArrowDown" ? 1 : n - 1)) % Math.max(1, n);
       tick().then(() => document.querySelector(".dirs .opt.on")?.scrollIntoView({ block: "nearest" }));
     } else if (e.key === "Enter") (e.preventDefault(), cdTo(dirItems[dirs.sel]));
+    else if (e.key === "Backspace" && !dirs.q) (e.preventDefault(), cdTo("..")); // pen 80: ⌫ on an empty search goes up
     else if (e.key === "Escape") (e.preventDefault(), (dirs = null));
   }
   /// FR-61 variant C: `cl…` in the input = one suggestion per Claude account; first selected = the workspace default account
@@ -1097,6 +1164,23 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         )
       : [],
   );
+  /// FR-119 pen 75: "open a new pane" rows at an agent prompt = names `gembala send` opens through a card (daemon `can_open`:
+  /// profiles, plus `<agent>-utama` / `<agent>-<id>` per account); only installed agents; the agent writes the name, the daemon asks
+  const openItems = $derived.by(() => {
+    if (!mention?.inline) return [];
+    const q = mention.q.toLowerCase();
+    const accts = cfg?.values.accounts ?? [];
+    const rows: { name: string; agent: string; label: string; sub: string }[] = [];
+    for (const p of cfg?.values.profiles ?? []) {
+      if (p.agent === "shell" || (installed.length && !installed.includes(p.agent))) continue;
+      const mine = accts.filter((a) => a.agent === p.agent);
+      if (!mine.length) rows.push({ name: p.id, agent: p.agent, label: p.name, sub: "" });
+      else
+        for (const a of [{ id: "utama", name: tt("acc.main") }, ...mine])
+          if (!rows.some((r) => r.name === `${p.agent}-${a.id}`)) rows.push({ name: `${p.agent}-${a.id}`, agent: p.agent, label: p.name, sub: tt("men.acct", { name: a.name }) });
+    }
+    return rows.filter((r) => !mention!.picked?.includes(r.name) && r.name.toLowerCase().startsWith(q));
+  });
   /// In the terminal the trigger is `@@` (a single `@` belongs to the agent: file picker in Claude/OMP). `@@` at line start = send bar;
   /// mid-sentence (e.g. "check for @@om") = replaced by `@<pane name>` for that agent
   function onLine(pane: number, line: string) {
@@ -1105,8 +1189,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     mention = m ? { pane, q: m[1], sel: 0, inline: true } : null;
   }
   function onMentionKey(pane: number, key: string): boolean {
-    if (!mention || mention.pane !== pane || !mentionItems.length) return false;
-    const n = mentionItems.length;
+    const n = mentionItems.length + openItems.length;
+    if (!mention || mention.pane !== pane || !n) return false;
     if (key === "ArrowDown") mention.sel = (mention.sel + 1) % n;
     else if (key === "ArrowUp") mention.sel = (mention.sel + n - 1) % n;
     else if (key === "Tab" || key === "Enter") chooseMention(mention.sel);
@@ -1124,11 +1208,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   function chooseMention(i: number) {
     const r = mentionItems[i];
-    if (!mention || !r) return;
+    const name = r?.name ?? openItems[i - mentionItems.length]?.name;
+    if (!mention || !name) return;
     const { pane, q } = mention;
     if (mention.editor) {
       // in the editor: name completed, message written in the same box, Enter sends
-      draft[pane] = `@${r.name} `;
+      draft[pane] = `@${name} `;
       mention = null;
       return;
     }
@@ -1140,15 +1225,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       // go and the bare name is written (the hint tells agents `shell-N` names are Gembala panes)
       const at = (meta[pane]?.busy ?? meta[pane]?.agent) === "opencode" ? "" : "@";
       const cut = q.length + (at ? 1 : 2);
-      const text = picked.length ? `${at}${r.name} ` : "\x7f".repeat(cut) + r.name + " ";
+      const text = picked.length ? `${at}${name} ` : "\x7f".repeat(cut) + name + " ";
       call("pane.write", { pane, data: b64(new TextEncoder().encode(text)) });
       // the tracked line changes too, so the next @@ list reads the right text
-      tiles[pane]?.setLine((l) => (picked.length ? l + text : l.slice(0, -cut) + `${r.name} `));
+      tiles[pane]?.setLine((l) => (picked.length ? l + text : l.slice(0, -cut) + `${name} `));
       // the list stays open without the ones already picked: Tab/Enter adds an agent, Esc or keep typing = close
-      const next = [...picked, r.name];
+      const next = [...picked, name];
       mention = targets.some((t) => !next.includes(t.name)) ? { pane, q: "", sel: 0, inline: true, picked: next } : null;
       return;
     }
+    if (!r) return;
     // `@@…` already sent to the TUI is deleted again with backspace
     call("pane.write", { pane, data: b64(new TextEncoder().encode("\x7f".repeat(q.length + 2))) });
     tiles[pane]?.resetLine();
@@ -1164,10 +1250,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     tiles[pane]?.focus();
   }
 
+  // FR-117: "system" is resolved here, so the light tokens exist in one CSS block only
+  const lightMedia = matchMedia("(prefers-color-scheme: light)");
+  let systemLight = $state(lightMedia.matches);
   $effect(() => {
-    const r = document.documentElement;
-    if (ui.theme === "system") delete r.dataset.theme;
-    else r.dataset.theme = ui.theme;
+    const change = () => (systemLight = lightMedia.matches);
+    lightMedia.addEventListener("change", change);
+    return () => lightMedia.removeEventListener("change", change);
+  });
+  $effect.pre(() => {
+    document.documentElement.dataset.theme = ui.theme === "system" ? (systemLight ? "light" : "dark") : ui.theme;
   });
   // TECH 20: [ui] language; "system" uses the macOS list from Rust (WKWebView reports a single language)
   let sysLangs = $state<string[]>([...navigator.languages]);
@@ -1235,7 +1327,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     // FR-13: the workspace brief goes into the launch hint of every agent in that workspace
     const brief = agent !== "shell" ? w?.brief : undefined;
     // FR-114: a host workspace opens its panes on that host (the reply's id already carries the host's slot)
-    const r = await call("pane.create", { workspace: ws?.id, ...opts, session, account: acct, brief }, w?.host);
+    const r = await ramGuarded(w?.host, (over) => call("pane.create", { workspace: ws?.id, ...opts, session, account: acct, brief, ...over }, w?.host));
     // FR-13: a read-only role on an agent without tool limits = only a hint, flagged in the pane head
     const roleWarn = ["koordinator", "planner", "reviewer"].includes(opts.role as string) && agent !== "claude";
     meta[r.pane] = { profile, cwd: null, agent, name: r.name, aliases: r.aliases, session, sig: sig(profile), acct, roleWarn, hist: r.hist, saver: r.saver === true };
@@ -1286,6 +1378,23 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (!meta[pane] || dead[pane]) return; // every pane: the branch also becomes the tab subtitle (FR-52)
     const g = await call("git.status", { pane }).catch(() => null);
     if (g && meta[pane]) meta[pane].git = g;
+  }
+
+  /// FR-116: the pane whose git summary stands for its workspace in the sidebar head: one in the root folder first (a
+  /// helper may sit in a worktree on another branch), then one below it, then any (on an SSH host `~` isn't expanded here)
+  const wsPane = (w: Ws) => {
+    const live = w.tabs.flatMap((t) => panes(t.tree)).filter((p) => meta[p] && !dead[p]);
+    const cwd = (p: number) => home(meta[p].cwd);
+    const root = home(w.root);
+    return live.find((p) => cwd(p) === root) ?? live.find((p) => cwd(p).startsWith(`${root}/`)) ?? live[0];
+  };
+  /// at most once per 10 s per workspace; a request inside that window waits for its end, so the last change still shows
+  const wsGitAt: Record<string, number> = {}; // time of the last or the already scheduled refresh
+  function refreshWsGit(w: Ws | undefined) {
+    const t = Date.now();
+    if (!w || (wsGitAt[w.id] ?? 0) > t) return;
+    wsGitAt[w.id] = Math.max(t, (wsGitAt[w.id] ?? 0) + 10_000);
+    setTimeout(() => { const p = wsPane(w); if (p !== undefined) refreshGit(p); }, wsGitAt[w.id] - t);
   }
 
   async function openChanges(pane: number) {
@@ -1542,6 +1651,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       throw e;
     });
   async function askClose(pane: number) {
+    if (asleep[pane]) return forgetSleeper(pane);
     if (dead[pane]) return onexit(pane);
     const info = await paneInfo(pane);
     if (!info) return onexit(pane);
@@ -1567,7 +1677,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
   /// Pane exits: gone from its tab; an empty tab closes; a workspace may be empty (FR-44).
   async function onexit(pane: number) {
-    if (relaunching.has(pane)) return;
+    if (relaunching.has(pane) || asleep[pane]) return; // FR-125: a slept pane's process ends, its tab stays
     if (confirm?.pane === pane) confirm = null;
     // FR-107: the hidden shell under a structured pane died: the link goes, closing that pane just removes it
     const over = Object.keys(meta).map(Number).find((k) => meta[k].under === pane);
@@ -2046,6 +2156,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       [tt("menu.rename"), () => (editing = { kind: "tab", id: t.id, value: title(t) }), true, undefined, { icon: "rename" }],
       [tt("menu.color"), colorMenu(t.color, (c) => (t.color = c)), true, undefined, { icon: "color", title: tt("menu.tabColor"), hint: tt("menu.tabColorHint") }],
       [tt("chip.send"), () => (compose = { to: targets[0]?.pane ?? null, body: "", force: false, error: "" }), true, undefined, { icon: "send" }],
+      // FR-125: only a host pane sleeps, and not in the middle of a turn
+      ...(hostOf(t.focus) && !dead[t.focus] ? [[tt("menu.sleep"), () => sleepPane(t.focus), !paneCut(t.focus) && !["working", "blocked"].includes(meta[t.focus]?.status ?? "")] as MItem] : []),
       [tt("menu.closeTab"), () => closeTabs(wi, [t]), true, undefined, { icon: "close", key: closeKey ? pretty(closeKey) : "" }],
       [tt("menu.closeOthers"), () => closeTabs(wi, wss[wi].tabs.filter((x) => x !== t)), wss[wi].tabs.length > 1],
       [tt("menu.closeBelow"), () => closeTabs(wi, wss[wi].tabs.slice(ti + 1)), ti < wss[wi].tabs.length - 1],
@@ -2113,6 +2225,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       [zoomed ? tt("menu.unzoom") : tt("menu.zoom"), () => (zoomed = !zoomed), zoomed || (!!tab && panes(tab.tree).length > 1)],
       [tt("menu.clear"), () => tile?.clearScreen()],
       "-",
+      [tt("menu.handoff"), () => (handDlg = { pane, to: "" }), !!paneAgent(pane)],
       [tt("menu.closePane"), () => askClose(pane)],
     ]);
   }
@@ -2241,7 +2354,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
   /// FR-52: lebar sidebar diseret
   function dragSide(e: PointerEvent) {
-    const move = (m: PointerEvent) => (sideW = Math.min(480, Math.max(160, m.clientX - 44)));
+    const move = (m: PointerEvent) => (sideW = Math.min(480, Math.max(SIDE_MIN, m.clientX)));
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
@@ -2618,6 +2731,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
   /// FR-114: sidebar groups, this Mac first (mockup 42); none while no host is added
   const hostGroups = $derived([{ key: "", name: tt("host.thisMac") }, ...hosts.map((h) => ({ key: h.name, name: h.name }))]);
+  /// the cut-host card on a pane; the sidebar has its own box
   const hostLine = (name: string) => {
     const st = hostState[name];
     if (st === "ok") return tt("host.on");
@@ -2769,7 +2883,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       for (const p of alive) wss[0].tabs.push({ id: uid(), title: "", tree: { pane: p }, focus: p });
       const a = saved.at ?? {};
       at = wss[a.ws]?.tabs[a.tab] ? { ws: a.ws, tab: a.tab } : { ws: 0, tab: 0 };
-      if (typeof saved.side === "number") sideW = Math.min(480, Math.max(160, saved.side));
+      if (saved.folded === true) sidebar = false;
+      if (typeof saved.side === "number") sideW = Math.min(480, Math.max(SIDE_MIN, saved.side));
       if (typeof saved.panel === "number") panelW = Math.min(1600, Math.max(320, saved.panel));
       for (const h of hosts) void connectHost(h);
       return;
@@ -2794,18 +2909,99 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       hostState[h.name] = "ok";
       delete hostTry[h.name];
       const mine = wss.flatMap((w) => w.tabs.flatMap((t) => panes(t.tree))).filter((p) => slotOf(p) === h.slot);
-      for (const p of mine) ids.includes(p) ? tiles[p]?.reattach() : onexit(p);
+      // FR-125: a host older than this answers unknown_method: then it has no sleepers
+      const sleepers = cleanSleepers((await call("host.panes", {}, h.name).catch(() => null))?.asleep);
+      const placed = placeSleepers(h.slot, mine.map((p) => ({ pane: p, hist: meta[p]?.hist })), ids, sleepers);
+      for (const p of mine) {
+        if (!ids.includes(p)) continue;
+        if (asleep[p]) delete asleep[p], delete dead[p];
+        tiles[p]?.reattach();
+      }
+      for (const p of placed.gone) delete asleep[p], onexit(p);
       const extra = ids.filter((p) => !mine.includes(p));
-      if (!extra.length) return;
+      if (!extra.length && !placed.keep.length && !placed.extra.length) return;
       let w = wss.find((x) => x.host === h.name);
       if (!w) wss.push((w = { id: uid(), name: h.name, root: "~", tabs: [], color: nextColor(wss), host: h.name }));
       for (const p of extra) w.tabs.push({ id: uid(), title: "", tree: { pane: p }, focus: p });
+      for (const { pane, rec } of [...placed.keep, ...placed.extra]) {
+        meta[pane] = { ...(meta[pane] ?? {}), profile: rec.profile, agent: rec.agent, name: rec.name, cwd: rec.cwd, session: rec.session, hist: rec.key, status: undefined };
+        asleep[pane] = rec;
+        dead[pane] = true;
+      }
+      for (const { pane } of placed.extra) w.tabs.push({ id: uid(), title: "", tree: { pane }, focus: pane });
     } catch (e) {
       const why = errText(e);
       hostState[h.name] = why.includes("host_outdated") ? "outdated" : "lost";
       const n = (hostTry[h.name]?.n ?? -1) + 1;
       hostTry[h.name] = { n, at: Date.now() + retryIn(n) * 1000, why };
     }
+  }
+
+  /// FR-125: the host's RAM guard. `ram_tight` = more agents than the machine carries comfortably: the user is told
+  /// and may go on (`over`); cancel and `ram_full` (the hard limit) end as that error for the caller.
+  let ramAsk = $state<{ host: string; go: (yes: boolean) => void } | null>(null);
+  async function ramGuarded<T>(host: string | undefined, run: (over: { over?: boolean }) => Promise<T>): Promise<T> {
+    try {
+      return await run({});
+    } catch (e) {
+      if (!host || !String(e).includes("ram_tight")) {
+        if (String(e).includes("ram_full")) say(tt("host.ramFull", { host: host ?? "" }));
+        throw e;
+      }
+      const yes = await new Promise<boolean>((go) => (ramAsk = { host, go }));
+      ramAsk = null;
+      if (!yes) throw e;
+      return await run({ over: true });
+    }
+  }
+
+  /// FR-125: start a sleeping host pane again: same history, name, folder and agent session, in the same tab.
+  /// `fresh` = the host has no session id for its agent and the user chose a new session.
+  async function wakePane(old: number, fresh = false) {
+    const [rec, h] = [asleep[old], hostOf(old)];
+    if (!rec || !h || waking[old] === "") return;
+    waking[old] = "";
+    try {
+      const r = await ramGuarded(h.name, (over) => call("host.wake", { key: rec.key, fresh, ...over }, h.name));
+      meta[r.pane] = { ...meta[old], name: r.name, aliases: r.aliases, hist: r.hist, saver: r.saver === true, sig: sig(rec.profile) };
+      for (const w of wss)
+        for (const t of w.tabs)
+          if (panes(t.tree).includes(old)) {
+            t.tree = replace(t.tree, old, r.pane);
+            if (t.focus === old) t.focus = r.pane;
+          }
+      delete meta[old];
+      delete asleep[old];
+      delete dead[old];
+      delete waking[old];
+    } catch (e) {
+      waking[old] = errText(e);
+    }
+  }
+
+  /// FR-125: put a live host pane to sleep: its memory is freed on the host, its tab stays with Wake
+  async function sleepPane(pane: number) {
+    const h = hostOf(pane);
+    if (!h || asleep[pane] || dead[pane]) return;
+    try {
+      const { key } = await call("host.sleep", { pane }, h.name);
+      const rec = cleanSleepers((await call("host.panes", {}, h.name)).asleep).find((x) => x.key === key);
+      if (!rec) return;
+      asleep[pane] = rec;
+      dead[pane] = true;
+      if (meta[pane]) meta[pane].status = undefined;
+    } catch (e) {
+      barError[pane] = errText(e);
+    }
+  }
+
+  /// FR-125: drop a sleeping pane from the host's list too, or it would come back at the next connect
+  async function forgetSleeper(pane: number) {
+    const [rec, h] = [asleep[pane], hostOf(pane)];
+    if (rec && h) await call("host.forget", { key: rec.key }, h.name).catch(() => {});
+    delete asleep[pane];
+    delete waking[pane];
+    onexit(pane);
   }
 
   /// FR-114: ssh dropped. The panes keep running on the host; tries again by itself (poll), or now from the card.
@@ -2835,7 +3031,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (!hosts.some((x) => x.name === name)) return;
     await invoke("host_forget", { name }).catch(() => {});
     await invoke("host_disconnect", { name }).catch(() => {});
-    for (const w of wss) if (w.host === name) for (const t of [...w.tabs]) for (const p of panes(t.tree)) onexit(p);
+    for (const w of wss) if (w.host === name) for (const t of [...w.tabs]) for (const p of panes(t.tree)) delete asleep[p], onexit(p);
     wss = wss.filter((w) => w.host !== name || w.tabs.length);
     hosts = hosts.filter((x) => x.name !== name);
     delete hostState[name];
@@ -2892,6 +3088,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const panes: PaneNeed[] = blockedSig
       ? blockedSig.split(",").map(Number).map((p) => ({ pane: p, kind: paneNeedKind(p), at: blockedAt[p] ?? now, ask: dialogs[p]?.ask, question: dialogs[p]?.question }))
       : [];
+    // FR-125: a host agent cut off mid-turn waits for the user to wake it and check its work
+    for (const [p, rec] of Object.entries(asleep)) if (rec.state === "keputus") panes.push({ pane: +p, kind: "cut", at: rec.since * 1000 || now });
     const messages: MsgNeed[] = (msgData?.pending ?? []).map((m: any) => ({ id: m.id, at: (m.at ?? 0) * 1000, from: m.from, to: m.to, pane: byName(m.to) ?? null }));
     const opens: OpenNeed[] = (msgData?.opens ?? []).map((o: any) => ({ id: o.id, at: (o.at ?? 0) * 1000, from: o.from, to: agentName(o.profile), pane: o.from_pane ?? null }));
     const held: HeldNeed[] = (msgData?.held ?? []).map((m: any) => ({ id: m.id, at: (m.at ?? 0) * 1000, from: m.from, to: m.to }));
@@ -2941,7 +3139,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   /// dot color of a strip row: the same colors as the bell (FR-87), so one kind looks the same everywhere
   const dotOf = (k: NeedRow["kind"]) => (k === "password" ? "password" : k === "answer" ? "answer" : k === "message" || k === "open" || k === "reply" || k === "stuck" || k === "held" || k === "gate" || k === "ship" ? "approve" : "permission");
-  /// the bold first line: `agent · task` in Sederhana (like the tab), `shell-9 · task` in Lengkap; a gate is the run's name
+  /// who asks, before the sentence ("claude-13 asks to edit"); a message row already names its sender in the title
+  function needWho(r: NeedRow) {
+    if (r.pane == null || r.kind === "message" || r.kind === "open" || r.kind === "reply" || r.kind === "held" || r.kind === "stuck") return "";
+    const who = simple ? agentName(meta[r.pane]?.profile) : (meta[r.pane]?.name ?? "");
+    return who === needTitle(r) ? "" : who;
+  }
+  /// the bold first line: what the tab is called; a gate is the run's name
   function needTitle(r: NeedRow) {
     if (r.kind === "message" || r.kind === "open" || r.kind === "reply" || r.kind === "held") {
       if (simple) return whoOf(r.params.from);
@@ -2952,9 +3156,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const tabT = tabOf(r.pane);
     // the agent's own task label (FR-69), else a tab name a person gave it
     const task = labels[r.pane] || tabT?.title || "";
-    if (!simple) return `${m?.name ?? ""}${task || needAgent(r) ? ` · ${task || agentName(m?.profile)}` : ""}`;
-    const who = m?.agent === "shell" ? tt("need.terminal") : agentName(m?.profile) || needAgent(r);
-    return `${who}${task ? ` · ${task}` : ""}`;
+    if (task) return task;
+    if (!simple) return m?.name ?? "";
+    return m?.agent === "shell" ? tt("need.terminal") : agentName(m?.profile) || needAgent(r);
   }
   /// second line (Lengkap only): which workspace the row lives in, when there's more than one
   function needSub(r: NeedRow) {
@@ -3032,7 +3236,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     settingsOpen = false;
     aiOpen = null;
     // AGENTS.md / CLAUDE.md: the agent works in the workspace folder, where the file lives
-    const pane = await newTab(r.profile, at.ws, undefined, r.target === "agent" ? { cwd: wss[at.ws]?.root } : {}).catch(() => 0);
+    // pen 180: the model picked under "Dirumusin pakai" goes on the launch (pane.create checks it)
+    const pane = await newTab(r.profile, at.ws, undefined, { ...(r.target === "agent" ? { cwd: wss[at.ws]?.root } : {}), model: r.model || undefined }).catch(() => 0);
     if (!pane) return;
     const t = wss[at.ws]?.tabs[at.tab];
     if (t) t.title = tt("hn.aiTab");
@@ -3076,6 +3281,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   // FR-55: the toolbar of the newly focused pane is refreshed (no git polling)
   $effect(() => {
     if (tab?.focus) refreshGit(tab.focus);
+  });
+  // FR-116: git in the workspace head: every workspace once after the restore, then the one that gets focus
+  $effect(() => {
+    const w = wss[at.ws];
+    if (restored) untrack(() => (Object.keys(wsGitAt).length ? [w] : wss).forEach((x) => refreshWsGit(x)));
   });
 
   // FR-40: Dock badge and Dock bounce only while the window isn't being looked at
@@ -3231,6 +3441,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     delete ack[pane];
     if (status === "done" || status === "idle") {
       refreshGit(pane); // toolbar refreshed per turn (TECH 7a)
+      const w = wss.find((w) => w.id === wsIdOf(pane));
+      if (w && wsPane(w) !== pane) refreshWsGit(w); // FR-116: the sidebar head
       if (changes?.pane === pane) loadChanges(pane); // FR-22: the panel is refreshed too
     }
     if (!stale && status === "blocked") {
@@ -3248,15 +3460,61 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let savedKey = "";
   $effect(() => {
     const panes = Object.entries(meta).map(([id, { waitingShell, reason, ...pane }]) => [id, pane] as const);
-    const layout = { version: 1, boot, at, side: sideW, panel: panelW, hosts, workspaces: wss, panes: Object.fromEntries(panes) };
+    const layout = { version: 1, boot, at, side: sideW, folded: !sidebar, panel: panelW, hosts, workspaces: wss, panes: Object.fromEntries(panes) };
     if (!wss.length || !boot) return;
-    const key = JSON.stringify({ ...layout, panes: panes.map(([id, { busy, shell, status, since, git, limit, limitAt, loginStep, subagents, ended, ...p }]) => [id, p]) });
+    const key = JSON.stringify({ ...layout, panes: panes.map(([id, { busy, shell, status, since, git, limit, limitAt, loginStep, subagents, ended, model, effort, ctx, ...p }]) => [id, p]) });
     if (key === savedKey) return;
     savedKey = key;
     const body = JSON.stringify(layout);
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => call("layout.save", { layout: JSON.parse(body) }).catch(() => {}), 500);
   });
+
+  /// FR-116 stage 2: null = unknown, and then the card leaves it out
+  function onPaneMeta(p: number, i: { model?: string | null; effort?: string | null; ctx?: number | null }) {
+    const m = meta[p];
+    if (!m) return;
+    if (m.model !== (i.model || undefined)) m.model = i.model || undefined;
+    if (m.effort !== (i.effort || undefined)) m.effort = i.effort || undefined;
+    if (m.ctx !== (i.ctx ?? undefined)) m.ctx = i.ctx ?? undefined;
+  }
+
+  // FR-119 item 3 (TECH 70.2): what each machine is busy with ("" = this Mac), read every 5 s while the sidebar shows it.
+  // Sederhana shows none, so nothing is read there. A daemon without `host.stats` simply has no numbers.
+  let loads = $state<Record<string, Load>>({});
+  let trails = $state<Record<string, { cpu: number; ram: number }[]>>({}); // 2 minutes = 24 answers
+  let loadOpen = $state<string | null>(null);
+  let appUse = $state<Use>({ cpu: null, rss: 0 }); // Gembala's own window: only read while the card of this Mac is open
+  let rawStats: Record<string, Stats> = {};
+  async function readLoads() {
+    if (document.hidden) return;
+    const names = ["", ...hosts.filter((h) => hostState[h.name] === "ok").map((h) => h.name)];
+    for (const k of Object.keys(loads)) if (!names.includes(k)) delete loads[k], delete rawStats[k], delete trails[k];
+    await Promise.all(names.map(async (k) => {
+      const s: Stats | null = await (k ? call("host.stats", {}, k) : call("host.stats")).catch(() => null);
+      if (!s?.ram || !Array.isArray(s.panes)) return;
+      const l = loadOf(rawStats[k] ?? null, s);
+      rawStats[k] = s;
+      loads[k] = l;
+      if (l.cpu !== null) trails[k] = [...(trails[k] ?? []), { cpu: l.cpu, ram: (l.used / l.total) * 100 }].slice(-24);
+    }));
+    if (loadOpen === "") {
+      const rows = (await invoke<{ role: string; rss_kb: number; cpu: number }[]>("proc_list").catch(() => [])).filter((r) => r.role !== "daemon" && r.role !== "pane");
+      appUse = { rss: rows.reduce((a, r) => a + r.rss_kb * 1024, 0), cpu: rows.reduce((a, r) => a + r.cpu, 0) / (rawStats[""]?.cores ?? 1) };
+    }
+  }
+  $effect(() => {
+    if (!sidebar || simple || !boot) return void ((loadOpen = null), (loads = {}), (trails = {}), (rawStats = {}));
+    untrack(() => void readLoads());
+    // the first answer has no CPU share yet
+    const soon = setTimeout(readLoads, 1000);
+    const timer = setInterval(readLoads, 5000);
+    return () => (clearTimeout(soon), clearInterval(timer));
+  });
+  function openLoad(name: string | null) {
+    loadOpen = name;
+    if (name === "") void readLoads();
+  }
 
   // folder and process of each pane for the tab title, subtitle, and agent icon (FR-52)
   let batchOk = true; // false once the daemon says it has no `pane.infos`
@@ -3321,6 +3579,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (i.session && meta[p].session !== i.session) meta[p].session = i.session; // FR-68
       if ((i.account ?? "") !== (meta[p].accountName ?? "")) meta[p].accountName = i.account || undefined; // FR-61
       if ((i.subagents ?? 0) !== (meta[p].subagents ?? 0)) meta[p].subagents = i.subagents || undefined; // FR-101 item 1
+      onPaneMeta(p, i);
       if ((i.account_id ?? "") !== (meta[p].accountId ?? "")) meta[p].accountId = i.account_id || undefined; // FR-68
       if ((i.owner_id ?? "") !== (meta[p].owner?.id ?? "")) meta[p].owner = i.owner_id ? { name: i.owner, id: i.owner_id } : undefined;
     }
@@ -3352,6 +3611,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       }
       if (payload.event === "pane.status") onStatus(payload.params.pane, payload.params.status, payload.params.shell, payload.params.reason, payload.params.status_at, payload.params.last);
       // a tab whose xterm is detached has no Tile listening for pane.exit
+      if (payload.event === "pane.meta") onPaneMeta(payload.params.pane, payload.params);
       if (payload.event === "pane.exit" && !tiles[payload.params.pane]) onexit(payload.params.pane);
       // the daemon drops a gone pane's open/close cards before this event: reload them, or the card stays on screen
       if (payload.event === "pane.exit") refreshMsgs();
@@ -3470,6 +3730,32 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     whatsNewAuto = untrack(() => whatsNewAuto || whatsNew === null);
     if (whatsNewAuto) whatsNew = upgradeNotes(changelog, seenVersion, appVer, i18n.lang);
   });
+  /// what Sidebar.svelte calls (FR-119, TECH 70.3): the page keeps state and actions, the sidebar draws
+  const sideFn = {
+    acctOf, addHostWorkspace, addWorkspace, agentLabel, ago, asDot, boxDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
+    dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostName, jumpTo, needCountIn, needIcon,
+    needSub, needTitle, needWho, newTab, openLoad, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowEnd, rowParams, saveEdit, sendNow,
+    showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, tabMenu, tabStatus, title, wsMenu, wsPane,
+    newTask: () => (newTask = true),
+    openFlow: (wi: number) => {
+      const same = at.ws === wi;
+      if (!same) at = { ws: wi, tab: 0 };
+      drawer = false;
+      flow = !(same && flow);
+    },
+  };
+  const dark = $derived((ui.theme === "system" ? (systemLight ? "light" : "dark") : ui.theme) === "dark");
+  /// FR-102/FR-119: the foot of the sidebar
+  const sideFoot = $derived({
+    rows: usageRows, installed, accounts: cfg?.values.accounts ?? [], active: usageActive, simple, tg, unseen, bell, dark,
+    showHint: !confirm && !picker && !askMode && !linkAsk && !settingsOpen && meta[tab?.focus ?? 0]?.status !== "blocked", resetHints: hintReset,
+    onbell: () => (bell = !bell),
+    ontelegram: () => ((settingsSec = "telegram"), (settingsOpen = true)),
+    ontheme: () => void call("config.set", { section: "ui", key: "theme", value: dark ? "light" : "dark" }).catch(() => {}),
+    onsettings: () => (settingsOpen = true),
+  });
+  /// where the panes start: right of the sidebar, or of the narrow rail it folds into
+  const left = $derived(sidebar ? sideW : 48);
 </script>
 
 {#snippet icon(name: string)}
@@ -3488,7 +3774,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     {:else if name === "mail"}<rect x="1.5" y="3.5" width="13" height="9" rx="1.5" /><path d="M2 4.5l6 4.5l6-4.5" />
     {:else if name === "send"}<path d="M4 12L12 4M6 4h6v6" />
     {:else if name === "tasks"}<path d="M2.5 4h11M2.5 8h11M2.5 12h11" />
-    {:else if name === "phone"}<rect x="4.5" y="1.5" width="7" height="13" rx="1.5" /><path d="M7 12h2" />{/if}
+    {:else if name === "phone"}<rect x="4.5" y="1.5" width="7" height="13" rx="1.5" /><path d="M7 12h2" />
+    {:else if name === "bot"}<rect x="2.5" y="5.5" width="11" height="8" rx="1.5" /><path d="M8 5.5v-3M6 9v1M10 9v1" />
+    {:else if name === "laptop"}<rect x="3" y="3" width="10" height="7" rx="1" /><path d="M1.5 12.5h13" />
+    {:else if name === "server"}<rect x="2.5" y="2.5" width="11" height="4.5" rx="1" /><rect x="2.5" y="9" width="11" height="4.5" rx="1" /><path d="M5 4.8h.01M5 11.3h.01" />
+    {:else if name === "right"}<path d="M3 8h10M9 4l4 4-4 4" />{/if}
   </svg>
 {/snippet}
 
@@ -3511,202 +3801,24 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   {/if}
 {/snippet}
 
-<Rail rows={usageRows} {installed} accounts={cfg?.values.accounts ?? []} active={usageActive} {simple} full={fullscreen} {tg} {unseen} {bell}
-  showHint={!confirm && !picker && !askMode && !linkAsk && !settingsOpen && meta[tab?.focus ?? 0]?.status !== "blocked"} resetHints={hintReset}
-  onsearch={openPalette} ontask={() => (newTask = true)} onbell={() => (bell = !bell)}
-  ontelegram={() => ((settingsSec = "telegram"), (settingsOpen = true))} onsettings={() => (settingsOpen = true)} />
 {#if sidebar}
-  <!-- FR-98: the `.full` padding also applies with a native frame (Linux), where there are no macOS window buttons -->
-  <aside class="side" aria-label={tt("menu.tab")} style:width="{sideW}px" style:left="44px" class:dragging={!!dragging} class:full={fullscreen || !isMac}>
-    <!-- transparent title bar: window button area + window drag -->
-    <div class="drag" data-tauri-drag-region></div>
-    <button class="add find" onclick={openPalette}>
-      <span class="fl"><svg class="pfind" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.4" fill="none" stroke="currentColor" stroke-width="1.4" /><path d="M10.4 10.4 14 14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>{tt("side.find")}</span>
-      <span class="n">{combo("tab.search")}</span>
-    </button>
-    <!-- FR-99 P1: the main door, framed and named after what happens (not a "New task" label that reads like a to-do) -->
-    <button class="add ask" onclick={() => (newTask = true)}><span>+ {tt("hn.newTask")}</span><span class="n">{combo("task.new")}</span></button>
-    {#if ws && runs[ws.id] && runs[ws.id].state !== "gate"}
-      <button class="add" onclick={() => ((drawer = false), (flow = !flow))}>
-        {runLive(runs[ws.id]) ? "● " : ""}{runs[ws.id].name} · {tOr(`hn.state.${runs[ws.id].state}`, runs[ws.id].state)}
-      </button>
-    {/if}
-    <!-- FR-44/FR-65/FR-99 P2: the wait strip has its own component; the pane and flow actions stay with this page. -->
-    <NeedStrip rows={needList} {simple} nextKey={combo("pane.attention.next")} titleOf={needTitle} iconOf={needIcon} dotOf={dotOf}
-      paramsOf={rowParams} subOf={needSub} ageOf={(at) => ago(now - at)} onneed={goNeed} onsend={sendNow} />
-    {#each hosts.length ? hostGroups : [{ key: "", name: "" }] as g (g.key)}
-    {#if hosts.length}
-      <!-- FR-114: host = top level of the sidebar (mockup 42); click a cut host = try now -->
-      <div class="hostg" class:cut={!!g.key && hostState[g.key] !== "ok"}>
-        <span class="hico" aria-hidden="true">{g.key ? "▤" : "▭"}</span>
-        <span class="hname" title={g.key}>{g.name}</span>
-        {#if g.key}
-          {@const st = hostState[g.key]}
-          <button class="hst {st ?? 'lost'}" title={hostTry[g.key]?.why || g.key}
-            onclick={() => st !== "ok" && st !== "connecting" && connectHost(hosts.find((h) => h.name === g.key)!)}>{hostLine(g.key)}</button>
-          <button class="hadd" title={tt("host.addWs")} aria-label={tt("host.addWs")} disabled={st !== "ok"} onclick={() => addHostWorkspace(g.key)}>+</button>
-        {/if}
-      </div>
-    {/if}
-    {#each wss as w, wi (w.id)}
-    {#if (w.host ?? "") === g.key}
-      <!-- FR-44: click the title = expand/collapse; rename through right click or the palette -->
-      {@const liftWs = dragging?.kind === "ws" && dragging.wi === wi}
-      <!-- FR-44: colored workspace block (mockup-warna-tab variant D) -->
-      <div class="wsg {w.color ?? ''}">
-      <div class="ws" data-wi={wi} data-k="{w.id}:h" class:lift={liftWs} class:target={dragging?.kind === "tab" && dragging.over.wi === wi && dragging.wi !== wi}
-        role="button" tabindex="0" aria-expanded={!w.collapsed} title={w.root}
-        onclick={() => editing?.id !== w.id && (w.collapsed = !w.collapsed)}
-        onkeydown={(e) => e.key === "Enter" && e.target === e.currentTarget && (w.collapsed = !w.collapsed)}
-        onpointerdown={(e) => startDrag(e, "ws", wi)} oncontextmenu={(e) => wsMenu(e, wi)}>
-        {#if editing?.kind === "ws" && editing.id === w.id}
-          <!-- svelte-ignore a11y_autofocus -->
-          <input class="edit" bind:value={editing.value} onkeydown={(e) => e.key === "Enter" && saveEdit()} onblur={saveEdit} autofocus aria-label={tt("side.wsName")} />
-        {:else}
-          <span class="chev" aria-hidden="true">{w.collapsed ? "▸" : "▾"}</span>
-          <span class="wsname" title={w.name}>{w.name}</span>
-          {#if w.collapsed}
-            <!-- FR-44: collapsed still shows the tab count and the most severe status; FR-99 P2: while something waits, the
-                 count of what waits takes that place (a collapsed row has no room for both, mockup section 1) -->
-            {@const st = worst(w.tabs.flatMap((t) => panes(t.tree)))}
-            {@const need = needCountIn(wi)}
-            <span class="wsum">{#if need}{"· "}<span class="needsum">{tt("need.inWs", { n: need })}</span>{:else}{#if stText(st)}<span class="dot {st}" aria-hidden="true"></span><span class="st {st}">{stText(st)}</span>{" · "}{/if}{ttn("side.tabs", w.tabs.length)}{/if}</span>
-          {/if}
-          <!-- FR-52: new tab in THIS workspace; right click/Option = pick a profile -->
-          <button class="wsadd" title={tt("side.newTabTip", { name: w.name })} aria-label={tt("side.newTabAria", { name: w.name })}
-            onpointerdown={(e) => e.stopPropagation()}
-            onclick={(e) => (e.stopPropagation(), e.altKey ? profileMenu(e, wi) : newTab(undefined, wi))}
-            oncontextmenu={(e) => profileMenu(e, wi)}>+</button>
-        {/if}
-      </div>
-      {#if !w.collapsed && !w.tabs.length}
-        <button class="add empty-ws" data-wi={wi} data-k="{w.id}:e" class:lift={liftWs}
-          onclick={() => newTab(undefined, wi)}>+ Tab</button>
-      {/if}
-      {#each w.collapsed ? [] : helperRows(w) as row (`${row.kind}:${row.tab.id}:${row.pane ?? ""}`)}
-        {@const t = row.tab}
-        {@const ti = w.tabs.indexOf(t)}
-        {#if row.kind === "summary"}
-          {@const children = row.children ?? w.tabs.filter((x) => x.parent === t.id)}
-          {@const waiting = children.filter(helperBlocked).length}
-          {@const shown = helpersShown(t, children, helperBlocked, helperUnseen, tab?.id)}
-          {@const dots = helperDots(children, helperDot)}
-          <button class="helper-summary" class:nested={row.pane !== undefined} aria-expanded={shown} onclick={() => (t.helpersOpen = !shown)}>
-            <span class="chev">{shown ? "▾" : "▸"}</span>
-            {#if simple}
-              {waiting ? tt("helper.countSimple", { n: children.length, m: waiting }) : tt("helper.count", { n: children.length })}
-            {:else}
-              {tt("helper.count", { n: children.length })}
-              <span class="hdots">
-                {#each dots.shown as d (d.tab.id)}
-                  {@const ag = paneAgent(d.tab.focus)}
-                  <span class="hico" class:ingrid={t.grid?.includes(d.tab.id)} title="{meta[d.tab.focus]?.name || title(d.tab)} · {helperStatus(d.tab.focus)}"><span class="aico {ag}">{GLYPH[ag] ?? "›"}</span><i class="dot {d.dot}"></i></span>
-                {/each}
-                {#if dots.more}<span class="hmore">+{dots.more}</span>{/if}
-              </span>
-            {/if}
-          </button>
-          {#if latestHelper?.parent === t.id && !confirm && !picker && !askMode && !linkAsk}
-            <div class="helper-tip" role="status">
-              {helperTip ? tt("helper.tip", { name: title(t), key: combo("tab.helper.next") }) : tt("helper.ready")}
-              <span class="helper-tip-actions"><button class="mini" onclick={() => { const child = w.tabs.find((x) => x.id === latestHelper?.id); if (child) openTab(wi, child); }}>{tt("helper.view")}</button>{#if helperTip}<button class="mini" onclick={dismissHelperTip}>{tt("helper.gotIt")}</button>{/if}</span>
-            </div>
-          {/if}
-        {:else if row.kind === "rest"}
-          {@const rest = row.rest ?? []}
-          {@const nDone = rest.filter((x) => meta[x.focus]?.status === "done").length}
-          {@const nIdle = rest.length - nDone}
-          <button class="helper-rest" class:nested={row.pane !== undefined} aria-expanded={!!row.open} title={rest.map((x) => meta[x.focus]?.name || title(x)).join(", ")} onclick={() => (t.restOpen = !row.open)}>{row.open ? tt("helper.restHide") : nIdle && nDone ? tt("helper.rest", { idle: nIdle, done: nDone }) : nDone ? tt("helper.restDone", { n: nDone }) : tt("helper.restIdle", { n: nIdle })}</button>
-        {:else if row.kind === "pane"}
-          <!-- FR-101 item 1 (TECH 29): a tab split by hand lists its agents as rows under the title; its helpers hang under the pane that opened them -->
-          {@const p = row.pane!}
-          {@const ps = stat(p)}
-          {@const pa = paneAgent(p)}
-          <button class="tab helper" class:spine={row.spine} class:blocked={ps === "blocked"} class:approve={ps === "approve"} class:on={at.ws === wi && at.tab === ti && t.focus === p} onclick={() => jumpTo(p)}>
-            <span class="tt"><span class="dot {ps || 'idle'}" aria-hidden="true"></span>{#if pa}<span class="aico {pa}" title={pa}>{GLYPH[pa]}</span>{/if}{meta[p]?.name}{pa ? ` · ${agentLabel(p)}` : meta[p]?.busy ? ` · ${meta[p].busy}` : ""}</span>
-            <span class="sub"><span class="st {ps}">{!pa && meta[p]?.busy && ps !== "blocked" ? tt("helper.workingFor", { time: ago(now - (meta[p].since ?? now)) }) : helperStatus(p)}</span>{ps === "blocked" || ps === "approve" ? ` · ${tt("helper.open")}` : ""}{acctOf(p) ? ` · ${acctOf(p)}` : ""}</span>
-            {#if meta[p]?.subagents}<span class="sub">└ {ttn("split.subagents", meta[p].subagents ?? 0)}</span>{/if}
-            {#if ui.sidebar_preview && previews[p] && ps !== "blocked"}<span class="sub">{previews[p]}</span>{/if}
-          </button>
-        {:else if row.kind === "fold"}
-          <button class="helper-fold" aria-expanded={!!t.shellsOpen} onclick={() => (t.shellsOpen = !t.shellsOpen)}>{t.shellsOpen ? "▾" : "▸"} {tt("split.shells", { n: row.count ?? 0 })}</button>
-        {:else}
-        {@const n = order.findIndex((o) => o.t === t)}
-        {@const agents = panes(t.tree).map((p) => meta[p]?.busy).filter(Boolean)}
-        {@const st = row.child ? stat(t.focus) : tabStatus(t)}
-        <!-- FR-101 item 1 (TECH 29): a tab split by hand lists its agents as rows below the title, like helpers -->
-        {@const sp = row.child ? null : splitRows(panes(t.tree), (p) => !!paneAgent(p), (p) => !!meta[p]?.busy || meta[p]?.status === "blocked")}
-        <button class="tab {t.color ?? ''}" class:helper={!!row.child} class:nested={row.pane !== undefined} class:arrow={row.pane !== undefined && !row.grouped} class:on={at.ws === wi && at.tab === ti && !showKey} class:blocked={st === "blocked"} class:approve={st === "approve"} data-wi={wi} data-ti={ti}
-          class:lift={(dragging?.kind === "tab" && dragging.wi === wi && dragging.ti === ti) || (dragging?.kind === "ws" && dragging.wi === wi)}
-          data-k={t.id} title={row.child ? tt("helper.shortcut", { next: combo("tab.helper.next"), prev: combo("tab.helper.prev") }) : undefined}
-          onpointerdown={(e) => (row.child ? startHelperDrag(e, w, wi, t) : startDrag(e, "tab", wi, ti))} oncontextmenu={(e) => tabMenu(e, wi, t)}
-          onclick={() => openTab(wi, t)}
-          ondblclick={() => (editing = { kind: "tab", id: t.id, value: t.title || title(t) })}>
-          {#if editing?.kind === "tab" && editing.id === t.id}
-            <!-- svelte-ignore a11y_autofocus -->
-            <input class="edit" bind:value={editing.value} onkeydown={(e) => e.key === "Enter" && saveEdit()} onblur={saveEdit} autofocus aria-label={tt("side.tabName")} />
-          {:else}
-            {@const ag = panes(t.tree).map(agentOf).find(Boolean) ?? ""}
-            {#if sp}<span class="tt">{title(t)}</span>{:else}
-            <span class="tt">{#if row.child || ag || stText(st)}<span class="dot {st || 'idle'}" aria-hidden="true"></span>{/if}{#if ag}<span class="aico {ag}" title={ag}>{GLYPH[ag]}</span>{/if}{#if hasGridOf(t)}<span class="gico" title={tt("grid.tabTip")}>▦</span>{/if}<span class="cname" title={row.child ? title(t) : undefined}>{ag && !simple && meta[t.focus]?.name && meta[t.focus].name !== title(t) ? `${meta[t.focus].name} · ` : ""}{title(t)}</span>{#if row.child && !row.grouped}<span class="htag">{tt("helper.tag")}</span>{/if}{#if mdPanel && mdDirty && panes(t.tree).includes(mdPanel.pane)}<span class="md-dot">● md</span>{/if}{#if row.child}{#if st === "blocked" || st === "approve"}<span class="hopen">{tt("helper.openShort")}</span>{:else}<span class="cst st {st}">{helperStatus(t.focus)}</span>{/if}{/if}</span>{/if}
-            <span class="n"><span class="k">{!row.child && n >= 0 && n < 9 ? combo(`tab.goto.${n + 1}`) : ""}</span><span class="x" role="button" tabindex="-1" aria-label={tt("side.closeTab", { name: title(t) })}
-                onclick={(e) => (e.stopPropagation(), closeTabs(wi, [t]))} onkeydown={(e) => e.key === "Enter" && closeTabs(wi, [t])}>×</span></span>
-            {@const g = meta[t.focus]?.git}
-            <!-- FR-61: accounts other than Utama show in the tab caption -->
-            <!-- agents already show as an icon; other processes (npm, vim) are still named -->
-            {@const idle = meta[t.focus]?.agent === "shell" && !meta[t.focus]?.busy ? meta[t.focus]?.shell : ""}
-            {@const rest = [g?.repo ? (simple ? tt("helper.branch", { name: g.branch }) : g.branch) : "", where(meta[t.focus]?.cwd, w.root), ...agents.filter((a) => !AGENTS.includes(a!)), acctOf(t.focus), idle].filter((x) => x && x !== title(t)).join(" · ")}
-            {#if !sp && !row.child && (ag || stText(st) || rest)}
-              <span class="sub" title={home(meta[t.focus]?.cwd)}>{#if panes(t.tree).length > 1}<!-- satu titik per pane: pane selesai tidak menutupi pane lain yang masih bekerja -->{#each panes(t.tree) as p (p)}<span class="dot pdot {stat(p) || 'idle'}" title="{meta[p]?.name} {helperStatus(p)}"></span>{/each}{/if}{#if row.child || ag || stText(st)}<span class="st {st}">{helperStatus(t.focus)}</span>{/if}{st === "blocked" || st === "approve" ? ` · ${tt("helper.open")}` : ""}{#if rest}{row.child || ag || stText(st) || panes(t.tree).length > 1 ? " · " : ""}{rest}{/if}</span>
-            {/if}
-            {#if ui.sidebar_preview && !sp && !row.child && previews[t.focus] && st !== "blocked"}<span class="sub">{previews[t.focus]}</span>{/if}
-          {/if}
-        </button>
-        {/if}
-      {/each}
-      {#if !w.collapsed}
-        {#each rtabs.filter((x) => x.ws === w.id) as r (r.key)}
-          <!-- 3b: recipe builder tab; one row per recipe, outside the pane tabs (no drag, no shortcut number) -->
-          <div class="tab rtab" class:on={showKey === r.key} data-k={r.key} role="button" tabindex="0" title={r.name}
-            onclick={() => showRecipe(r.key, wi)} onkeydown={(e) => e.key === "Enter" && showRecipe(r.key, wi)}>
-            <span class="tt"><span class="aico" aria-hidden="true">▤</span>{tt("rb.tabName", { name: r.name || tt("rb.newName") })}</span>
-            <span class="n"><span class="x" role="button" tabindex="-1" aria-label={tt("side.closeTab", { name: r.name || tt("rb.newName") })}
-                onclick={(e) => (e.stopPropagation(), closeRecipe(r.key, wi))} onkeydown={(e) => e.key === "Enter" && (e.stopPropagation(), closeRecipe(r.key, wi))}>×</span></span>
-            <span class="sub"><span class="st rst {r.st}">{tt("rb.tabSub", { s: r.st === "unsaved" ? tt("rb.unsaved") : r.st === "dirty" ? tt("rb.dirtyShort") : tOr(`hn.set.st.${r.st || "approved"}`, r.st) })}</span></span>
-          </div>
-        {/each}
-      {/if}
-      </div>
-    {/if}
-    {/each}
-    {/each}
-    <!-- FR-99 P1: used rarely, so it sits quietly under the list -->
-    <button class="add wsnew" onclick={addWorkspace}>+ {simple ? tt("side.addProject") : "Workspace"}</button>
-    {#if dragging}<div class="dropline" style:top="{dragging.line.top}px" style:left="{dragging.line.left}px" style:width="{dragging.line.width}px"></div>{/if}
-    <!-- FR-82: update notice stays in the sidebar; daily controls live in the rail. -->
-    {#if updNew}<button class="updbtn" aria-expanded={updOpen} onclick={() => (updOpen = !updOpen)}><i aria-hidden="true"></i>{tt("upd.pill", { v: upd?.latest ?? "" })}</button>{/if}
-  </aside>
-  {#if updOpen && updNew && upd}
-    {@const lines = noteLines(upd.notes)}
-    <div class="updcard" role="dialog" aria-label={tt("upd.title", { v: upd.latest ?? "" })}>
-      <b>{tt("upd.title", { v: upd.latest ?? "" })}</b>
-      <small>{tt("upd.sub", { cur: appVer })}{upd.published ? ` · ${new Date(upd.published).toLocaleDateString(loc(), { day: "numeric", month: "short" })}` : ""}</small>
-      <!-- release notes come from the network: text only, never HTML -->
-      {#if lines.length}<ul>{#each lines as l, i (i)}<li>{l}</li>{/each}</ul>{/if}
-      <code class="updcmd">{upgradeCmd(upd)}</code>
-      <small>{tt("upd.before")}</small>
-      <span class="acts">
-        <button class="mini" onclick={skipUpdate}>{tt("upd.skip")}</button>
-        <button class="mini" onclick={() => invoke("open_url", { url: upd?.url ?? "https://github.com/AHanif52/gembala/releases" }).catch(() => {})}>{tt("upd.notes")}</button>
-        <button class="mini pri" onclick={() => copy(upgradeCmd(upd))}>{tt("upd.copy")}</button>
-      </span>
-    </div>
+  <Sidebar bind:wss bind:editing bind:updOpen {at} {meta} {hosts} {hostGroups} {hostState} {hostTry} {runs} {needList} {order} {rtabs} {showKey}
+    {previews} showPreview={!!ui.sidebar_preview} {labels} {loads} {loadOpen} {dragging} {latestHelper} {helperTip} asking={!!(confirm || picker || askMode || linkAsk)}
+    mdPane={mdPanel && mdDirty ? mdPanel.pane : null} {simple} full={fullscreen} {now} {upd} {updNew} {appVer} width={sideW} foot={sideFoot} fn={sideFn} />
+  {#if loadOpen !== null && loads[loadOpen]}
+    {@const l = loads[loadOpen]}
+    <LoadCard name={loadOpen || tt("host.thisMac")} load={l} trail={trails[loadOpen] ?? []} own={loadOpen ? l.daemon : sum([l.daemon, appUse])}
+      wss={wss.filter((w) => (w.host ?? "") === loadOpen)} left={left + 10} agentOf={paneAgent} idle={(p) => !stat(p) || stat(p) === "idle"} {title}
+      codeOf={(p) => meta[p]?.name ?? ""} onopen={(o) => o || (loadOpen = null)} onpane={(p) => ((loadOpen = null), jumpTo(p))}
+      onclosepane={(p) => (jumpTo(p), void askClose(p))} />
   {/if}
-  <div class="sidegrip" style:left="{sideW + 41}px" onpointerdown={dragSide} role="separator" aria-orientation="vertical" aria-label={tt("side.width")}></div>
+{:else}
+  <SideRail {wss} {at} {meta} {hostGroups} {hostState} {runs} {needList} {rtabs} {showKey} full={fullscreen} {simple} {now} {updNew} foot={sideFoot} fn={sideFn}
+    onunfold={(card) => ((sidebar = true), card && (updOpen = true))} />
 {/if}
 {#if bell}
   <!-- FR-76: bell stays available even when the sidebar is hidden. -->
-  <div class="notes" role="dialog" aria-label={tt("bell.title")}>
+  <div class="notes" class:narrow={!sidebar} role="dialog" aria-label={tt("bell.title")}>
       <div class="nhead"><b>{tt("bell.title")}</b>{#if unseen}<button class="nlink" onclick={() => notes.forEach((n) => (n.seen = true))}>{tt("bell.markAll")}</button>{/if}</div>
       <div class="nlist">
         {#each groups as g, i (g[0].pane)}
@@ -3737,7 +3849,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   </div>
 {/if}
 
-{#if !sidebar}<div class="drag top" style:left="44px" data-tauri-drag-region></div>{/if}
+{#if !sidebar}<div class="drag top" style:left="48px" data-tauri-drag-region></div>{/if}
 
 {#if paneDrag?.zone}
   {@const z = paneDrag.zone}
@@ -3746,7 +3858,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 {#if gridOwner && ws}
   {@const go = gridOwner}
   <!-- FR-101 varian B: strip over the grid, one chip per pane (drag = reorder, ✕ = out of the grid) -->
-  <div class="helper-head gstrip" style:left={sidebar ? `${sideW + 44}px` : "44px"} style:top={sidebar ? "0" : "28px"} style:right="{rightPad}px">
+  <div class="helper-head gstrip" style:left="{left}px" style:top={sidebar ? "0" : "28px"} style:right="{rightPad}px">
     {#each gridTabs as t, i (t.id)}
       {@const ag = paneAgent(t.focus)}
       <div class="gchip" class:on={tab?.id === t.id} class:blocked={helperBlocked(t)} class:dropl={chipDrag && chipDrag.over === i && chipDrag.from > i} class:dropr={chipDrag && chipDrag.over === i && chipDrag.from < i}
@@ -3767,7 +3879,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     <button class="mini" onclick={singleScreen}>{simple ? tt("grid.singleSimple") : tt("grid.single")}</button>
   </div>
 {:else if owner && ws}
-  <div class="helper-head" style:left={sidebar ? `${sideW + 44}px` : "44px"} style:top={sidebar ? "0" : "28px"} style:right="{rightPad}px">
+  <div class="helper-head" style:left="{left}px" style:top={sidebar ? "0" : "28px"} style:right="{rightPad}px">
     <button class="mini" onclick={() => openTab(at.ws, owner)}>← {title(owner)}</button>
     <span>› {simple ? tt("helper.simple", { name: title(owner) }) : tab ? title(tab) : ""}</span>
     <button class="mini" onclick={openJejerin}>▦ {tt("helper.jejerin")}</button>
@@ -3779,7 +3891,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     {@const kids = helpersOf(jo)}
     {@const n = jejerin.ids.length + 1}
     <div class="jback" onpointerdown={() => (jejerin = null)} role="presentation"></div>
-    <div class="jejerin" style:left={jejerin.pos ? `${jejerin.pos.left}px` : sidebar ? `${sideW + 56}px` : "56px"} style:top={jejerin.pos ? `${jejerin.pos.top}px` : sidebar ? "36px" : "64px"} role="dialog" aria-label={tt("helper.jejerin")}>
+    <div class="jejerin" style:left={`${jejerin.pos?.left ?? left + 12}px`} style:top={jejerin.pos ? `${jejerin.pos.top}px` : sidebar ? "36px" : "64px"} role="dialog" aria-label={tt("helper.jejerin")}>
       <b>{tt("helper.jejerinTitle")}</b>
       {#each kids as k (k.id)}
         {@const on = jejerin.ids.includes(k.id)}
@@ -3804,7 +3916,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     </div>
   {/if}
 {/if}
-<div class="grid" style:left={sidebar ? `${sideW + 44}px` : "44px"} style:top={sidebar ? (owner || gridOwner ? "32px" : "0") : (owner || gridOwner ? "60px" : "28px")} style:right="{rightPad}px" bind:this={box}>
+<div class="grid" style:left="{left}px" style:top={sidebar ? (owner || gridOwner ? "32px" : "0") : (owner || gridOwner ? "60px" : "28px")} style:right="{rightPad}px" bind:this={box}>
   {#if ws && !tab}
     <div class="empty">
       <span>{tt("main.wsEmpty", { name: ws.name })}</span>
@@ -3839,7 +3951,21 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
           onpointerdown={() => { t.focus = pane; if (compared) at = { ws: wi, tab: ti }; }}
           role="presentation"
         >
-          {#if dead[pane]}
+          {#if asleep[pane]}
+            {@const h = hostOf(pane)}
+            {@const why = waking[pane] ?? ""}
+            <!-- FR-125: the host knows this pane but runs nothing for it; it starts only when asked -->
+            <div class="dead">
+              <span>{tt(asleep[pane].state === "keputus" ? "host.cutTurn" : "host.asleep", { host: h?.name ?? "" })}</span>
+              <span class="keys">{asleep[pane].name || asleep[pane].profile} · {asleep[pane].cwd || "~"}</span>
+              {#if why}<span class="keys">{why.includes("no_session") ? tt("host.noSession") : why.split("\n")[0].slice(0, 160)}</span>{/if}
+              {#if why.includes("no_session")}
+                <button class="mini" onclick={() => wakePane(pane, true)}>{tt("host.wakeFresh")}</button>
+              {:else}
+                <button class="mini" disabled={pane in waking && !why || !h || hostState[h.name] !== "ok"} onclick={() => wakePane(pane)}>{tt("host.wake")}</button>
+              {/if}
+            </div>
+          {:else if dead[pane]}
             <div class="dead">
               <span>{tt("pane.dead")}</span>
               <span class="keys">{meta[pane]?.name || meta[pane]?.profile} · {home(meta[pane]?.cwd) || "~"}</span>
@@ -4029,16 +4155,19 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 {#if dirs?.pane === pane}
                   <div class="mention complist acct dirs" role="listbox" aria-label={tt("ed.pickFolder")}>
                     <!-- svelte-ignore a11y_autofocus -->
-                    <input class="dq" placeholder={tt("ed.findFolder")} bind:value={dirs.q} autofocus spellcheck="false" autocapitalize="off"
-                      onkeydown={dirsKey} oninput={dirsInput} onblur={() => (dirs = null)} />
+                    <span class="dqw"><input class="dq" placeholder={tt("ed.findFolder")} bind:value={dirs.q} autofocus spellcheck="false" autocapitalize="off"
+                      onkeydown={dirsKey} oninput={dirsInput} onblur={() => (dirs = null)} /><small>{tt("ed.inDir", { dir: short(dirs.dir) })}</small></span>
                     {#each dirItems as n, i (n)}
-                      <button class="opt" class:on={i === dirs.sel} role="option" aria-selected={i === dirs.sel}
+                      <button class="opt" class:on={i === dirs.sel} class:up={n === ".."} role="option" aria-selected={i === dirs.sel}
                         onpointerdown={(e) => e.preventDefault()} onclick={() => cdTo(n)}>
                         <span class="ico" aria-hidden="true">{#if n === ".."}↑{:else}{@render icon("folder")}{/if}</span>
-                        <span>{n === ".." ? `.. (${tt("ed.parent")})` : n}</span><span></span>
+                        <span>{n === ".." ? tt("ed.upTo", { name: dirs.dir.split("/").slice(-2, -1)[0] || "/" }) : n}</span><span class="keys">{i === dirs.sel ? tt("ed.cdHint") : ""}</span>
                       </button>
                     {/each}
                     {#if !dirItems.length}<span class="keys">{tt("ed.noFolder")}</span>{/if}
+                    <button class="opt finder" onpointerdown={(e) => e.preventDefault()} onclick={cdFinder}>
+                      <span class="ico" aria-hidden="true">{@render icon("folder")}</span><span>{tt("ed.finder")}</span><span></span>
+                    </button>
                   </div>
                 {/if}
                 {#if comp?.pane === pane}
@@ -4086,19 +4215,32 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
             {#if mention?.pane === pane}
               <!-- FR-57: @ list; Tab picks, ↑↓ moves, Esc closes, keep typing = the @ belongs to the agent -->
               <div class="mention" class:withbar={bar} class:withedit={mention.editor} role="listbox" aria-label={tt("men.aria")}>
-                {#if !mentionItems.length}
+                {#if !mentionItems.length && !openItems.length}
                   <!-- shown even when empty: without this @@ looks broken -->
                   <span class="keys">{targets.length ? tt("men.noMatch", { q: mention.q }) : tt("men.none")}</span>
                 {/if}
+                <!-- FR-119 pen 75: one section of open panes, agent icon, bold name, status in words, ↵ on the picked row -->
+                {#if mentionItems.length}<span class="mhead">{tt("men.openHead")}</span>{/if}
                 {#each mentionItems as r, i (r.pane)}
+                  {@const ag = r.agent === "shell" ? (meta[r.pane]?.busy ?? "") : r.agent}
                   <button class="opt" class:on={i === mention.sel} role="option" aria-selected={i === mention.sel}
                     onpointerdown={(e) => e.preventDefault()} onclick={() => chooseMention(i)}>
-                    <span class="dot {r.status}"></span>
-                    <span>{mentionLabel(r.name, labels[r.pane], agentName(meta[r.pane]?.profile))}</span>
-                    <span class="keys">{`${r.agent === "shell" ? (meta[r.pane]?.busy ?? "shell") : r.agent} · ${stText(r.status) || r.status || "?"}`}</span>
+                    <span class="ico {ag}" aria-hidden="true">{GLYPH[ag] ?? "›"}</span>
+                    <span class="mname"><b>{mentionLabel(r.name, labels[r.pane], agentName(meta[r.pane]?.profile))}</b> <small>{stText(r.status) || r.status || ""}</small></span>
+                    <span class="keys">{i === mention.sel ? "↵" : ""}</span>
                   </button>
                 {/each}
-                {#if mentionItems.length}<span class="keys"
+                {#if openItems.length}<span class="mhead">{tt("men.newHead")}</span>{/if}
+                {#each openItems as o, j (o.name)}
+                  {@const i = mentionItems.length + j}
+                  <button class="opt" class:on={i === mention.sel} role="option" aria-selected={i === mention.sel}
+                    onpointerdown={(e) => e.preventDefault()} onclick={() => chooseMention(i)}>
+                    <span class="ico {o.agent}" aria-hidden="true">{GLYPH[o.agent] ?? "›"}</span>
+                    <span class="mname"><b>{o.label}</b> <small>{o.sub}</small></span>
+                    <span class="keys">{i === mention.sel ? "↵" : ""}</span>
+                  </button>
+                {/each}
+                {#if mentionItems.length || openItems.length}<span class="keys"
                     >{mention.picked ? tt("men.hintMore") : mention.inline ? tt("men.hintInline") : tt("men.hint")}</span
                   >{/if}
               </div>
@@ -4224,34 +4366,41 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
             {:else if stack.front?.kind === "limit" && meta[pane]?.limit}
               {@const lim = meta[pane].limit!}
               <!-- FR-93: the agent said it hit a limit; the queue waits, and the user picks what happens next (never automatic, C-9) -->
+              <!-- FR-119 pen 92: amber card, the three ways on as option cards -->
               <div class="card limit" role="alert">
-                <b>{tt("limit.title", { agent: agentName(meta[pane].profile) })}</b>
-                <span>{lim.reset_at ? tt("limit.when", { at: resetClock(lim.reset_at) }) : tt("limit.whenUnknown")} {tt("limit.held", { n: lim.queued })}</span>
-                <span class="acts">
+                <span class="chead">⌛ <b>{tt("limit.title", { agent: agentName(meta[pane].profile) })}</b></span>
+                <small>{lim.reset_at ? tt("limit.when", { at: resetClock(lim.reset_at) }) : tt("limit.whenUnknown")}</small>
+                {#if lim.queued}<b class="lheld">{tt("limit.heldShort", { n: lim.queued })}</b>{/if}
+                <!-- pen 92: what is held, sender and a short preview (the daemon's redacted 80 characters) -->
+                {#if lim.held?.length}<div class="lmsgs">{#each lim.held as h (h.id)}<span><small>{tt("limit.heldFrom", { from: h.from || tt("limit.heldYou") })}</small> {h.preview}</span>{/each}</div>{/if}
+                <span class="lopts">
                   <!-- no reset time from the agent = nothing to wait for, so no "send at reset" (user decision 15 Nov) -->
-                  {#if lim.reset_at || lim.at_reset}<button class="mini" class:pri={lim.at_reset} onclick={() => limitAct(pane, "reset")}>{lim.at_reset ? tt("limit.atResetOn") : tt("limit.atReset")}</button>{/if}
-                  <button class="mini" onclick={() => limitAct(pane, "retry")}>{tt("limit.retry")}</button>
+                  {#if lim.reset_at || lim.at_reset}<button class="lopt" class:on={lim.at_reset} onclick={() => limitAct(pane, "reset")}><b>⏱ {lim.at_reset ? tt("limit.atResetOn") : tt("limit.atReset")}</b><small>{lim.reset_at ? tt("limit.atResetSub", { at: resetClock(lim.reset_at) }) : ""}</small></button>{/if}
+                  <button class="lopt" onclick={() => limitAct(pane, "retry")}><b>↻ {tt("limit.retry")}</b><small>{tt("limit.retrySub")}</small></button>
                   {#if moveTargets(pane).length}
-                    <select class="mini" bind:value={movePick[pane]} aria-label={tt("limit.moveTo")}>
-                      {#each moveTargets(pane) as t (t.name)}<option value={t.name}>{t.label}</option>{/each}
-                    </select>
-                    <button class="mini" onclick={() => limitAct(pane, "move")}>{tt("limit.move")}</button>
+                    <span class="lopt">
+                      <button class="lgo" onclick={() => limitAct(pane, "move")}><b>↪ {tt("limit.move")}</b></button>
+                      <select bind:value={movePick[pane]} aria-label={tt("limit.moveTo")}>
+                        {#each moveTargets(pane) as t (t.name)}<option value={t.name}>{t.label}</option>{/each}
+                      </select>
+                    </span>
                   {/if}
                 </span>
               </div>
             {:else if stack.front?.kind === "login" && meta[pane]?.loginStep}
               <!-- FR-32: logged out; the command is only shown as text, Gembala never runs a login -->
+              <!-- FR-119 pen 111: amber card, the command in a field with its copy button -->
               <div class="card login" role="alert">
-                <b>{tt("login.title", { agent: agentName(meta[pane].profile) })}</b>
-                <span>{tt("login.body")}</span>
-                <span class="acts"><small>{meta[pane].loginStep}</small>
-                  <button class="mini pri" onclick={() => copy(meta[pane].loginStep ?? "")}>{tt("login.copy")}</button>
-                </span>
+                <span class="chead">⇥ <b>{tt("login.title", { agent: agentName(meta[pane].profile) })}</b></span>
+                <small>{tt("login.body")}</small>
+                <span class="lcmd"><code>{meta[pane].loginStep}</code><button class="mini" onclick={() => copy(meta[pane].loginStep ?? "")} aria-label={tt("login.copy")}>⧉</button></span>
               </div>
             {:else if stack.front?.kind === "offer"}
               <!-- FR-99 P1: the sentence went to zsh; offer it to an agent instead -->
+              <!-- FR-119 pen 96: agent icon, the question, and the sentence that went to the shell -->
               <div class="card offer" role="alert">
-                <span>{offerAgent ? tt("offer.ask", { name: offerAgent.name }) : tt("offer.noAgent")}</span>
+                {#if offerAgent}<span class="aico {offerAgent.agent}">{GLYPH[offerAgent.agent] ?? "›"}</span>{/if}
+                <span class="otxt"><b>{offerAgent ? tt("offer.ask", { name: offerAgent.name }) : tt("offer.noAgent")}</b><small>{offer[pane] ?? ""}</small></span>
                 <span class="acts">
                   <button class="mini" onclick={() => dismissOffer(pane)}>{offerAgent ? tt("offer.no") : tt("common.close")}</button>
                   <button class="mini pri" onclick={() => sendOffer(pane)}>{offerAgent ? tt("offer.send") : tt("offer.install")}</button>
@@ -4260,8 +4409,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
             {:else if stack.front?.kind === "message" && stack.front.m}
               {@const m = stack.front.m}
               <!-- FR-12: card near the target pane; click only (Enter doesn't approve by accident). No message id on screen. -->
-              <div class="card" role="alertdialog" aria-label={tt("msg.pending")}>
-                <span>{simple ? tt("card.msgSimple", { from: whoOf(m.from), to: whoOf(m.to) }) : tt("card.msgFull", { from: m.from, to: m.to })}</span>
+              <div class="card need" role="alertdialog" aria-label={tt("msg.pending")}>
+                <span class="chead">✋ <b>{simple ? tt("card.msgSimple", { from: whoOf(m.from), to: whoOf(m.to) }) : tt("card.msgFull", { from: m.from, to: m.to })}</b></span>
                 <blockquote>{m.body}</blockquote>
                 <span class="acts">
                   <small>{tt("card.approveNote", { to: simple ? whoOf(m.to) : m.to })}</small>
@@ -4273,8 +4422,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
               {@const o = stack.front.o}
               {@const openAgent = agentForOpen(o)}
               <!-- FR-75 (pen screen 15): the same card for every agent; "Buka dan kirim" opens it in this tab -->
-              <div class="card" role="alertdialog" aria-label={tt("open.title", { who: openWho(o) })}>
-                <span>{simple ? tt("open.askSimple", { from: whoOf(o.from), who: openWho(o) }) : tt("open.ask", { from: o.from, who: openWho(o) })}</span>
+              <!-- FR-119 pen 74: amber card (it waits for the user), a short headline, the asker's line underneath -->
+              <div class="card need" role="alertdialog" aria-label={tt("open.title", { who: openWho(o) })}>
+                <span class="chead">✋ <b>{tt("open.head", { who: openWho(o) })}</b></span>
+                <small>{simple ? tt("open.askSimple", { from: whoOf(o.from), who: openWho(o) }) : tt("open.ask", { from: o.from, who: openWho(o) })}</small>
                 <blockquote>{o.body}</blockquote>
                 {#if ["claude", "codex", "omp", "opencode", "gemini", "commandcode", "agy"].includes(openAgent ?? "")}
                   <div class="sub"><span>{tt("open.modelEffort")}</span>
@@ -4454,7 +4605,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       onreload={() => changes && loadChanges(changes.pane)} onmd={(path: string) => changes && openMd(changes.pane, path)} onclose={() => (changes = null)} />
   {/if}
   {#if mdPanel}
-    <MdPanel pane={mdPanel.pane} path={mdPanel.path} width={mdEditing ? Math.min(innerWidth * 0.7, 900) : panelW} raw={mdRaw} switchAsk={mdSwitchAsk} onswitch={(choice: "save" | "discard" | "cancel", save: () => Promise<boolean>, discard: () => void) => resolveMdSwitch(choice, save, discard)} onmode={(edit: boolean) => (mdEditing = edit)} onraw={() => (mdRaw = !mdRaw)} ondirty={(dirty: boolean) => (mdDirty = dirty)} onopen={(path: string) => openMd(mdPanel!.pane, path)} onclose={() => ((mdPanel = null), (mdRaw = false), (mdEditing = false))} />
+    <MdPanel pane={mdPanel.pane} path={mdPanel.path} width={mdEditing ? Math.min(innerWidth * 0.7, 900) : panelW} raw={mdRaw} switchAsk={mdSwitchAsk} onswitch={(choice: "save" | "discard" | "cancel", save: () => Promise<boolean>, discard: () => void) => resolveMdSwitch(choice, save, discard)} onmode={(edit: boolean) => (mdEditing = edit)} onraw={() => (mdRaw = !mdRaw)} ondirty={(dirty: boolean) => (mdDirty = dirty)} onopen={(path: string) => openMd(mdPanel!.pane, path)} onsend={() => mdPanel && attach(mdPanel.pane, [mdPanel.path], true)} onclose={() => ((mdPanel = null), (mdRaw = false), (mdEditing = false))} />
   {/if}
   {#if mdPicker && tab}<div class="md-picker-backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && (mdPicker = false)}><div class="md-picker-dialog" role="dialog" aria-modal="true" aria-label={tt("md.open")}><form class="md-picker" onsubmit={(e) => { e.preventDefault(); const path = mdPickerPath.trim(); mdPicker = false; if (path) openMd(tab!.focus, path); }}><label for="md-picker-path">{tt("md.pathAsk")}</label><input id="md-picker-path" bind:value={mdPickerPath} onkeydown={(e) => e.key === "Escape" && (mdPicker = false)} /><div><button type="button" onclick={() => (mdPicker = false)}>{tt("common.cancel")}</button><button type="submit">{tt("md.open")}</button></div></form></div></div>{/if}
   {#if cfg?.errors.length && cfgSeen !== JSON.stringify(cfg.errors)}
@@ -4513,29 +4664,74 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         {/if}
       {:else}
         <span class="wm">{tt("wel.noneSub")}</span>
-        {#each [...(welcome ?? [])].sort((a, b) => Number(b.agent === "agy") - Number(a.agent === "agy")) as a, i (a.agent)}
-          {@render installRow(a, i === 0)}
-        {/each}
-        <span class="acts"><button class="mini" onclick={redetect}>{installing ? tt("wel.checking") : tt("wel.recheck")}</button></span>
+        <!-- FR-119 pen 95: one agent open with its command, the rest one row each; the less common ones behind the footer line -->
+        {@const all = [...(welcome ?? [])].sort((a, b) => Number(b.agent === "agy") - Number(a.agent === "agy"))}
+        {@const main = all.filter((a) => MAIN_AGENTS.includes(a.agent))}
+        {@const rest = all.filter((a) => !MAIN_AGENTS.includes(a.agent))}
+        <div class="wacc">
+          {#each welMore ? all : main as a (a.agent)}
+            {@render installRow(a, a.agent === (welOpen ?? (welMore ? all : main)[0]?.agent))}
+          {/each}
+        </div>
+        <span class="wfoot">
+          {#if rest.length && !welMore}<button class="wlink" onclick={() => (welMore = true)}>{tt("wel.more", { names: rest.map((a) => a.name).join(", ") })}</button>{:else}<span></span>{/if}
+          <button class="mini" onclick={redetect}>↻ {installing ? tt("wel.checking") : tt("wel.recheck")}</button>
+        </span>
       {/if}
     </div>
   {/snippet}
   <!-- FR-99 P1: one agent that isn't installed: type its install command into a new terminal tab (the user presses Enter), copy it, or read the official guide -->
-  {#snippet installRow(a: Agent, first: boolean)}
-    <span class="wrow inst">
-      <span class="aico {a.agent}">{GLYPH[a.agent] ?? "›"}</span><span class="grow">{a.name}{#if a.agent === "gemini"}<small>{tt("wel.geminiLoginHint")}</small>{/if}{#if !simple}<code class="wcmd">{a.install}</code>{/if}</span>
-      <button class="mini" class:pri={first} disabled={!a.install} onclick={() => installInTerminal(a)}>{tt("wel.install")}</button>
-      <button class="mini" disabled={!a.install} onclick={() => navigator.clipboard?.writeText(a.install).catch(() => {})}>{tt("wel.copy")}</button>
-      {#if GUIDE[a.agent]}<button class="mini" onclick={() => (linkAsk = GUIDE[a.agent])}>{tt("wel.guide")} ↗</button>{/if}
-    </span>
+  {#snippet installRow(a: Agent, open: boolean)}
+    <div class="winst" class:open>
+      <span class="wrow inst">
+        <span class="aico {a.agent}">{GLYPH[a.agent] ?? "›"}</span>
+        <span class="grow">{a.name}<small>{a.agent === "gemini" ? tt("wel.geminiLoginHint") : tOr(`wel.desc.${a.agent}`, "")}</small></span>
+        {#if !open}<button class="mini" disabled={!a.install} onclick={() => (welOpen = a.agent)}>{tt("wel.installShort")}</button>{/if}
+      </span>
+      {#if open}
+        <span class="wcmdrow"><code class="wcmd">{a.install}</code><button class="mini" disabled={!a.install} aria-label={tt("wel.copy")} onclick={() => navigator.clipboard?.writeText(a.install).catch(() => {})}>⧉</button></span>
+        <span class="wrow">
+          <button class="mini pri" disabled={!a.install} onclick={() => installInTerminal(a)}>›_ {tt("wel.install")}</button>
+          {#if GUIDE[a.agent]}<button class="mini" onclick={() => (linkAsk = GUIDE[a.agent])}>↗ {tt("wel.guide")}</button>{/if}
+        </span>
+        <small class="wnote">{tt(a.install.startsWith("npm") ? "wel.noteNpm" : "wel.noteBrew")}</small>
+      {/if}
+    </div>
   {/snippet}
   <!-- FR-97: asked once while ui.mode is "ask"; a click picks, Esc = Full and it isn't asked again -->
   {#if askMode}
-    <div class="confirm ask modeq" role="dialog" aria-label={tt("mode.ask")}>
-      <b class="wtitle">{tt("mode.ask")}</b>
-      <span class="wm">{tt("mode.askSub")}</span>
-      <button class="wopen" onclick={() => setMode("full")}><b>{tt("mode.full")}</b><small>{tt("mode.fullSub")}</small></button>
-      <button class="wopen" onclick={() => setMode("simple")}><b>{tt("mode.simple")}</b><small>{tt("mode.simpleSub")}</small></button>
+    <!-- FR-119 pen 94: a full page with a preview of each mode -->
+    <div class="modeq" role="dialog" aria-label={tt("mode.ask")}>
+      <h1>{tt("mode.ask")}</h1>
+      <p class="msub">{tt("mode.askSub")}</p>
+      <div class="mcards">
+        <div class="mcard">
+          <div class="mpv term" aria-hidden="true">
+            <span class="ok">~/gembala&nbsp;&nbsp;main</span>
+            <span>❯ cargo test -p core</span>
+            <span class="dim">&nbsp;&nbsp;test result: ok. 48 passed</span>
+            <span>❯ claude --model opus</span>
+            <span class="cc">✳ Claude Code · Opus</span>
+            <span>● Read(requirements/BRD.md)</span>
+          </div>
+          <b>{tt("mode.full")}</b>
+          <small>{tt("mode.fullSub")}</small>
+          <button class="mbtn" onclick={() => setMode("full")}>{tt("mode.fullBtn")}</button>
+        </div>
+        <div class="mcard">
+          <div class="mpv easy" aria-hidden="true">
+            <b>{tt("mode.pvTitle")}</b>
+            <small>{tt("mode.pvSub")}</small>
+            <span class="pvb">{@render icon("mail")}{tt("mode.pvMsg")}</span>
+            <span class="pvb">{@render icon("file")}{tt("mode.pvDiff")}</span>
+            <span class="pvb">{@render icon("bell")}{tt("mode.pvAnswer")}</span>
+          </div>
+          <b>{tt("mode.simple")}</b>
+          <small>{tt("mode.simpleSub")}</small>
+          <button class="mbtn" onclick={() => setMode("simple")}>{tt("mode.simpleBtn")}</button>
+        </div>
+      </div>
+      <p class="msub">{tt("mode.same")}</p>
     </div>
   {/if}
   <!-- with the Start panel showing, the card sits above it inside the pane (pen 01) -->
@@ -4555,6 +4751,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div class="confirm tpldlg" role="dialog" aria-label={tt("tpl.title")} tabindex="-1" onkeydown={(e) => e.key === "Escape" && (tpl = null)}>
       <span class="thd"><b>{tt("tpl.title")}</b><button class="mini" onclick={() => (tpl = null)} aria-label={tt("common.close")}>×</button></span>
+      <span class="m">{tt("tpl.sub")}</span>
       <div class="tpls">
         {#each TEMPLATES as t, i (t.key)}
           <button class="tplc" class:on={tpl.t === i} onclick={() => pickTemplate(i)}><span>{tt(`tpl.${t.key}` as Key)}</span><span class="m">{tt(`tpl.${t.key}Desc` as Key)}</span></button>
@@ -4564,17 +4761,21 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         <textarea class="edit" bind:value={tpl.task} rows="2" maxlength="4000" placeholder={tt("tpl.taskPh")}></textarea>
         <small class="m">{tt("tpl.taskSub")}</small>
       </label>
+      <!-- FR-119 pen 73: one row per role: agent icon, role and pane name, its limit underneath, agent picker on the right -->
+      <b class="rhead">{tt("tpl.who")}</b>
       <div class="roles">
-        <div class="rrow rh"><span>{tt("tpl.role")}</span><span>Agent</span><span>{tt("tpl.limit")}</span><span>{tt("pane.name")}</span></div>
         {#each tpl.rows as r, i (i)}
           {@const lim = limitOf(r.role, r.prof)}
+          {@const ag = startProfiles[r.prof]?.agent ?? ""}
           <div class="rrow">
-            <span>{roleLabel(r.label)}</span>
-            <select class="edit" bind:value={r.prof}>
-              {#each startProfiles as p, j (p.key)}<option value={j}>{GLYPH[p.agent] ?? "›"} {p.label}</option>{/each}
+            <span class="aico {ag}" aria-hidden="true">{GLYPH[ag] ?? "›"}</span>
+            <span class="rwho">
+              <span class="rtop"><b>{roleLabel(r.label)}</b><input class="rname" bind:value={r.name} aria-label={tt("pane.name")} spellcheck="false" autocapitalize="off" /></span>
+              <span class="lim {lim}" title={!simple && lim === "lock" ? "--disallowedTools" : ""}>{lim === "lock" ? "🔒" : lim === "warn" ? "⚠" : "✎"} {tt(`tpl.lim.${lim}`)}</span>
+            </span>
+            <select class="edit" bind:value={r.prof} aria-label={tt("tpl.role")}>
+              {#each startProfiles as p, j (p.key)}<option value={j}>{p.label}</option>{/each}
             </select>
-            <span class="lim {lim}" title={!simple && lim === "lock" ? "--disallowedTools" : ""}>{tt(`tpl.lim.${lim}`)}</span>
-            <input class="edit" bind:value={r.name} spellcheck="false" autocapitalize="off" />
           </div>
         {/each}
       </div>
@@ -4602,9 +4803,35 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         <textarea class="edit" bind:value={briefDlg.text} rows="8" maxlength="4000" spellcheck="false" autofocus placeholder={tt("tpl.briefPh")}></textarea>
         <small class="m">{tt("tpl.briefTest")} <code>Test: npm test</code></small>
       </div>
+      <!-- FR-119 pen 108: when the brief takes effect, and its length -->
+      <span class="bnote">ⓘ {tt("brief.when")}</span>
       <span class="acts">
+        <span class="m bwords">{tt("brief.words", { n: briefDlg.text.trim() ? briefDlg.text.trim().split(/\s+/).length : 0 })}</span>
         <button class="mini" onclick={() => (briefDlg = null)}>{tt("common.cancel")} <span class="keys">Esc</span></button>
         <button class="mini pri" onclick={saveBrief}>{tt("common.save")}</button>
+      </span>
+    </div>
+  {/if}
+  {#if handDlg}
+    {@const hp = handDlg.pane}
+    {@const pick = handTargets.find((x) => x.to === handDlg?.to)}
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div class="confirm handdlg" role="dialog" aria-label={tt("hand.title", { to: pick?.label ?? "…" })} tabindex="-1" onkeydown={(e) => e.key === "Escape" && (handDlg = null)}>
+      <span class="thd"><b>{tt("hand.title", { to: pick?.label ?? "…" })}</b><button class="mini" onclick={() => (handDlg = null)} aria-label={tt("common.close")}>×</button></span>
+      <span class="m">{tt("hand.sub")}</span>
+      <div class="hrow">
+        <span class="hbox"><span class="aico {paneAgent(hp)}">{GLYPH[paneAgent(hp)] ?? "›"}</span><span class="two"><b>{labels[hp] || meta[hp]?.name}</b><small>{agentName(meta[hp]?.profile)}</small></span></span>
+        <span aria-hidden="true">→</span>
+        <select class="hbox" bind:value={handDlg.to} aria-label={tt("hand.to")}>
+          <option value="" disabled>{tt("hand.pick")}</option>
+          {#each handTargets as x (x.to)}<option value={x.to}>{x.label} · {x.sub}</option>{/each}
+        </select>
+      </div>
+      <span class="m">{tt("hand.how", { name: agentName(meta[hp]?.profile) })}</span>
+      {#if handDlg.err}<span class="err">{handDlg.err}</span>{/if}
+      <span class="acts">
+        <button class="mini" onclick={() => (handDlg = null)}>{tt("common.cancel")}</button>
+        <button class="mini pri" disabled={!handDlg.to} onclick={sendHandoff}>{tt("hand.send", { to: pick?.label ?? "" })}</button>
       </span>
     </div>
   {/if}
@@ -4634,9 +4861,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   {/if}
   {#if wtDel}
     <div class="confirm wtdlg" role="alertdialog" aria-label={tt("wtdel.aria")}>
-      <b>{tt("wtdel.title", { dir: home(wtDel.dir) })}</b>
-      <span class="m">{tt("wtdel.sub")}</span>
-      <pre class="files">{wtDel.files.slice(0, 30).join("\n")}{wtDel.files.length > 30 ? `\n${ttn("chg.more", wtDel.files.length - 30)}` : ""}</pre>
+      <!-- FR-119 pen 107: question title, one row per lost file, what stays -->
+      <b title={home(wtDel.dir)}>{tt("wtdel.title", { dir: wtDel.dir.split("/").pop() ?? "" })}</b>
+      <span class="m">{ttn("wtdel.sub", wtDel.files.length)}</span>
+      <div class="wfiles">{#each wtDel.files.slice(0, 30) as f (f.path)}<span class="wf"><b class="wst st-{f.st}">{f.st}</b><code>{f.path}</code>{#if f.add}<i class="wadd">+{f.add}</i>{/if}{#if f.del}<i class="wdel">-{f.del}</i>{/if}</span>{/each}{#if wtDel.files.length > 30}<span class="m">{ttn("chg.more", wtDel.files.length - 30)}</span>{/if}</div>
+      <span class="wkeep">{@render icon("branch")} {tt("wtdel.keep")}</span>
       <span class="acts">
         <button class="mini" onclick={() => (wtDel = null)}>{tt("common.cancel")}</button>
         <button class="mini danger" onclick={() => ((wtDel = null), wtForce())}>{tt("wtdel.go")}</button>
@@ -4711,12 +4940,23 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
 <!-- 3b: builder tabs stay mounted (their edits survive a switch to a pane tab) and are only shown while current -->
 {#each rtabs as r (r.key)}
-  <div class="rpane" hidden={showKey !== r.key} style:left={sidebar ? `${sideW + 44}px` : "44px"} style:top={sidebar ? "0" : "28px"} style:right="{rightPad}px">
+  <div class="rpane" hidden={showKey !== r.key} style:left="{left}px" style:top={sidebar ? "0" : "28px"} style:right="{rightPad}px">
     <RecipeBuilder id={r.rid} tpl={r.tpl} names={agentNames} {simple} profiles={stepProfiles} active={showKey === r.key} onformulate={(profile, need) => formulateStep(r.key, profile, need)} onopenpane={jumpTo} onduplicate={(rid) => openRecipeTab(rid)} bind:this={rrefs[r.key]}
       onstate={(x) => (rtabs = patchRecipe(rtabs, r.key, x))} onclose={() => dropRecipe(r.key)} />
   </div>
 {/each}
 
+{#if ramAsk}
+  <!-- FR-125: one more agent than the host carries comfortably: the user decides -->
+  <div class="confirm ask over" role="alertdialog" aria-label={tt("host.ramTitle", { host: ramAsk.host })}>
+    <b class="ctitle">{tt("host.ramTitle", { host: ramAsk.host })}</b>
+    <span>{tt("host.ramBody", { host: ramAsk.host })}</span>
+    <span class="acts">
+      <button class="mini" onclick={() => ramAsk?.go(false)}>{tt("common.cancel")}</button>
+      <button class="mini danger" onclick={() => ramAsk?.go(true)}>{tt("host.ramGo")}</button>
+    </span>
+  </div>
+{/if}
 {#if quitAsk}
   <!-- also opened from Settings > General (z-index 10): sits above it (9 Nov: covered, Esc first to see it) -->
   <div class="confirm ask over" role="alertdialog" aria-label={tt("quit.aria")}>
@@ -4781,7 +5021,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   /* keyboard focus always visible; inputs with their own marker (classed outline: none) aren't affected */
   :global(:focus-visible) {
-    outline: 1px solid #3b82f6;
+    outline: 1px solid var(--accent);
     outline-offset: 1px;
   }
   /* press feedback: any button dims briefly when clicked (TECH 19 Responsive) */
@@ -4796,52 +5036,68 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     --card: #111111;
     --side: #111111;
     --dim: rgba(0, 0, 0, 0.25); /* dim text of an unfocused pane stays readable; the blue line on the pane head already marks focus */
+    /* FR-117: one meaning, one shade, in every panel. Components use these without a fallback; theme.test.ts checks
+       that both themes define the same tokens and that text tokens reach 4.5:1 on --bg, --side and --card */
+    --tx-red: #f87171;
+    --tx-green: #4ade80;
+    --tx-amber: #fbbf24;
+    --tx-blue: #60a5fa;
+    --tx-purple: #c084fc;
+    --tx-codex: #34d399;
+    --tx-claude: #e8835f;
+    --tx-commandcode: #ca8a04;
+    --tx-gemini: #4285f4;
+    --tx-agy: #a78bfa;
+    --dot-amber: #fbbf24; /* dots and fills that mean "needs you": 3:1 is enough there, so light keeps them orange, not brown */
+    --dot-idle: #6e6e6e;
+    /* FR-119: the sidebar's own surfaces: agent boxes and search, the tab on screen, thin lines, the "needs you" box */
+    --field: #1d1d1d;
+    --on: #242424;
+    --rail: #2c2c2c;
+    --need-bg: #2a2313;
+    --need-btn: #fbbf24;
+    --need-fg: #1a1204;
+    --accent: #3b82f6; /* borders, switches, selection; text uses --tx-blue */
+    --pri-bg: #1e3a8a;
+    --pri-line: #1d4ed8;
+    --pri-fg: #dbeafe;
+    --diff-add-bg: #165b35;
+    --diff-del-bg: #782c36;
   }
-  /* FR-34 light theme = Latte palette (TECH, Gembala.pen T01–T38): not plain white, sidebar darker than the panes,
-     teks >= 4,5:1. --tx-* / --pri-* hanya diisi di tema terang; tema gelap memakai warna cadangan di var() */
-  @media (prefers-color-scheme: light) {
-    :global(:root:not([data-theme="dark"])) {
-      --bg: #eff1f5;
-      --fg: #4c4f69;
-      --muted: #5c5f77;
-      --line: #d5d9e2;
-      --card: #f7f8fb;
-      --side: #dce0e8;
-      --dim: rgba(239, 241, 245, 0.25);
-      --tx-red: #cf222e;
-      --tx-green: #1a7f37;
-      --tx-amber: #9a6700;
-      --tx-blue: #0969da;
-      --tx-purple: #8250df;
-      --tx-codex: #0e8a6b;
-      --tx-claude: #a8502f;
-      --pri-bg: #0969da;
-      --pri-line: #0969da;
-      --pri-fg: #ffffff;
-      --ws-mix: #000000;
-      --ws-base: transparent;
-    }
-  }
+  /* FR-119 item 6: warm gray light theme (pen T48R, T54, T56), dimmed on purpose so it doesn't glare; sidebar darker than
+     the panes. One block only: "system" is resolved to data-theme in the script, so there is no media-query copy to drift */
   :global(:root[data-theme="light"]) {
-    --bg: #eff1f5;
-    --fg: #4c4f69;
-    --muted: #5c5f77;
-    --line: #d5d9e2;
-    --card: #f7f8fb;
-    --side: #dce0e8;
-    --dim: rgba(239, 241, 245, 0.25);
-    --tx-red: #cf222e;
-    --tx-green: #1a7f37;
-    --tx-amber: #9a6700;
-    --tx-blue: #0969da;
-    --tx-purple: #8250df;
-    --tx-codex: #0e8a6b;
-    --tx-claude: #a8502f;
-    --pri-bg: #0969da;
-    --pri-line: #0969da;
+    --bg: #e6e4e1;
+    --fg: #38373b;
+    --muted: #535055;
+    --line: #c8c5c0;
+    --card: #f4f2f0;
+    --side: #dad8d4;
+    --dim: rgba(230, 228, 225, 0.25);
+    --tx-red: #98232d;
+    --tx-green: #205a2b;
+    --tx-amber: #694700;
+    --tx-blue: #1d5290;
+    --tx-purple: #593d9b;
+    --tx-codex: #0b5543;
+    --tx-claude: #7c3c1f;
+    --tx-commandcode: #694c00;
+    --tx-gemini: #1d4f9e;
+    --tx-agy: #54399b;
+    --dot-amber: #a85a08;
+    --dot-idle: #76737a;
+    --field: #e6e4e1;
+    --on: #f4f2f0;
+    --rail: #c0bdb7;
+    --need-bg: #f0e1bf;
+    --need-btn: #e8b23e;
+    --need-fg: #1a1204;
+    --accent: #2f6db8;
+    --pri-bg: #1d5290;
+    --pri-line: #1d5290;
     --pri-fg: #ffffff;
-    --ws-mix: #000000;
-    --ws-base: transparent;
+    --diff-add-bg: #cfe0cc;
+    --diff-del-bg: #ecd0cc;
   }
   :global(html, body) {
     margin: 0;
@@ -4862,13 +5118,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .rpane[hidden] {
     display: none;
   }
-  .tab.rtab {
-    cursor: pointer;
-  }
-  /* the muted caption fails 4.5:1 on the blue selected row in the light theme */
-  .tab.rtab.on .rst {
-    color: var(--fg);
-  }
   .empty {
     position: absolute;
     inset: 0;
@@ -4880,41 +5129,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     color: var(--muted);
     font: 13px system-ui, -apple-system, sans-serif;
   }
-  .sidegrip {
-    position: fixed;
-    top: 0;
-    bottom: 0;
-    width: 7px;
-    z-index: 4;
-    cursor: col-resize;
-  }
-  /* FR-52: vertical tabs per workspace; calm, only what helps the work (memory: clean Warp-style UI) */
-  .side {
-    position: fixed;
-    inset: 0 auto 0 0;
-    width: 220px;
-    box-sizing: border-box;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 40px 8px 10px; /* top: macOS window buttons (transparent title bar) */
-    border-right: 1px solid var(--line);
-    background: var(--side); /* dark: slightly lighter than the terminal (like Warp); light: darker than the panes */
-    overflow-y: auto;
-    font: 13px system-ui, -apple-system, sans-serif;
-    color: var(--fg);
-  }
   .drag {
     position: absolute;
     inset: 0 0 auto 0;
     height: 36px;
-  }
-  .side.full {
-    padding-top: 10px;
-  }
-  /* the line under the window-button strip, continuing the rail's (Rail.svelte) */
-  .side:not(.full) {
-    background: linear-gradient(transparent 34px, var(--line) 34px 35px, transparent 35px) no-repeat, var(--side);
   }
   .drag.top {
     position: fixed;
@@ -4944,24 +5162,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   :global(::-webkit-scrollbar-thumb:hover) {
     background: var(--muted) padding-box;
   }
-  .tab,
-  .add,
   .opt,
   .chip,
-  .hb,
-  .ws {
+  .hb {
     transition: background-color 120ms, color 120ms;
   }
-  .tab:hover:not(.on) {
-    background: color-mix(in srgb, var(--line) 55%, transparent);
-  }
   @media (prefers-reduced-motion: reduce) {
-    .tab,
-    .add,
     .opt,
     .chip,
-    .hb,
-    .ws {
+    .hb {
       transition: none;
     }
   }
@@ -4976,85 +5185,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     font: inherit;
     outline: none;
   }
-  .ws {
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-    margin-top: 8px;
-    padding: 2px 8px;
-    color: var(--muted);
-    font-size: 12px;
-  }
-  .wsname {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--fg);
-    font-weight: 600;
-  }
-  .ws {
-    cursor: pointer;
-    border-radius: 4px;
-  }
-  .ws:hover {
-    color: var(--fg);
-  }
-  .wsadd {
-    margin-left: auto;
-    padding: 0 6px;
-    border: 0;
-    border-radius: 4px;
-    background: none;
-    color: var(--muted);
-    font: 15px/1.2 system-ui, -apple-system, sans-serif;
-    visibility: hidden;
-    cursor: pointer;
-  }
-  .ws:hover .wsadd,
-  .wsadd:focus-visible {
-    visibility: visible;
-  }
-  .wsadd:hover {
-    background: var(--line);
-    color: var(--fg);
-  }
-  .empty-ws {
-    margin-left: 4px;
-  }
-  .chev {
-    width: 12px;
-    margin-left: -6px;
-    color: var(--muted);
-    font-size: 10px;
-  }
-  /* pen 02: summary sits right after the name; the + button keeps the right edge */
-  .wsum {
-    flex-shrink: 0; /* long names get cut, the summary stays on one line */
-    white-space: nowrap;
-  }
-  .x {
-    border: 0;
-    background: none;
-    color: var(--muted);
-    visibility: hidden;
-    cursor: pointer;
-  }
-  /* tab/workspace drag (pen screen 09): source faded in place, copy follows the cursor, blue insertion line; no animation */
-  .lift {
-    opacity: 0.4;
-  }
-  .ws.target {
-    background: color-mix(in srgb, #3b82f6 14%, transparent);
-  }
-  .dropline {
-    position: fixed;
-    z-index: 5;
-    height: 2px;
-    border-radius: 1px;
-    background: #3b82f6;
-    pointer-events: none;
-  }
   /* FR-37 pane drag: blue drop zone with the target label, a copy of the pane name follows the cursor */
   .dropzone {
     position: fixed;
@@ -5062,15 +5192,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     box-sizing: border-box;
     display: grid;
     place-items: center;
-    border: 2px solid #3b82f6;
+    border: 2px solid var(--accent);
     border-radius: 6px;
-    background: color-mix(in srgb, #3b82f6 22%, transparent);
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
     pointer-events: none;
   }
   .dropzone span {
     padding: 3px 8px;
     border-radius: 4px;
-    background: #3b82f6;
+    background: var(--accent);
     color: #fff;
     font: 12px system-ui, -apple-system, sans-serif;
   }
@@ -5083,7 +5213,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     position: fixed;
     z-index: 50;
     box-sizing: border-box;
-    border: 1px solid #3b82f6;
+    border: 1px solid var(--accent);
     border-radius: 6px;
     background: var(--side);
     box-shadow: 0 6px 16px rgb(0 0 0 / 0.35);
@@ -5098,132 +5228,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   :global(.dragghost > * > *) {
     margin-top: 0 !important;
-  }
-  /* the hand cursor stays visible over any row while dragging */
-  .side.dragging,
-  .side.dragging * {
-    cursor: grabbing !important;
-  }
-  /* sidebar = app chrome: dragging tabs/workspaces doesn't select text; inputs can still be selected */
-  .side {
-    -webkit-user-select: none;
-    user-select: none;
-  }
-  .side input {
-    -webkit-user-select: text;
-    user-select: text;
-  }
-  .tab .x {
-    display: none;
-  }
-  .tab:hover .x {
-    display: inline;
-    visibility: visible;
-  }
-  .tab:hover .k {
-    display: none;
-  }
-  .tab {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    gap: 0 6px;
-    padding: 6px 8px;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--fg);
-    font: inherit;
-    text-align: left;
-    cursor: default;
-  }
-  .tab.on {
-    background: var(--line);
-  }
-  .tab.helper {
-    margin-left: 16px;
-    border-left: 1px solid var(--line);
-  }
-  /* FR-101 item 1: a helper hangs under the split pane that opened it. The pane (.spine) and its helper rows (.nested) share one
-     blue line down the left edge and a faint tint; the helper content steps in instead of the box. */
-  .tab.helper.nested {
-    margin-left: 16px;
-    padding-left: 22px;
-  }
-  .helper-summary.nested {
-    margin-left: 16px;
-    padding-left: 26px;
-  }
-  .helper-rest.nested {
-    margin-left: 16px;
-    padding-left: 34px;
-  }
-  .tab.helper.spine,
-  .tab.helper.nested,
-  .helper-summary.nested,
-  .helper-rest.nested {
-    border-left: 2px solid color-mix(in srgb, var(--tx-blue, #3b82f6) 60%, transparent);
-    border-radius: 0 4px 4px 0;
-    background-image: linear-gradient(90deg, color-mix(in srgb, var(--tx-blue, #3b82f6) 9%, transparent), transparent 80%);
-  }
-  /* the .wsg column has a 2px gap: pull the next member up so the line has no break */
-  :is(.tab.helper.spine, .tab.helper.nested, .helper-summary.nested, .helper-rest.nested) + :is(.tab.helper.nested, .helper-summary.nested, .helper-rest.nested) {
-    margin-top: -2px;
-  }
-  /* the corner arrow says "belongs to the pane above": on the single helper row and on the "N helpers" summary */
-  .tab.helper.arrow .tt::before,
-  .helper-summary.nested::before {
-    content: "↳";
-    color: var(--muted);
-    margin-right: 6px;
-  }
-  .helper-summary.nested .chev {
-    margin-left: 4px;
-  }
-  /* "helper" tag: a helper row looks like a split pane row otherwise */
-  .htag {
-    flex: none;
-    margin-left: 6px;
-    padding: 0 4px;
-    border: 1px solid var(--line);
-    border-radius: 4px;
-    color: var(--muted);
-    font-size: 10px;
-    letter-spacing: 0.03em;
-  }
-  /* the name gives way first on a thin row (full name in the tooltip): on a narrow sidebar the tag and the status left it
-     no room at all, so the tag goes before the name does */
-  .tab.helper {
-    container-type: inline-size;
-  }
-  @container (max-width: 280px) {
-    .htag {
-      display: none;
-    }
-  }
-  .helper-summary, .helper-fold {
-    border: 0;
-    background: transparent;
-    color: var(--muted);
-    font: inherit;
-    text-align: left;
-    padding: 2px 8px 4px 24px;
-    cursor: pointer;
-    font-size: 11px;
-  }
-  .helper-fold {
-    padding-left: 34px;
-  }
-  .helper-tip {
-    margin: 3px 8px 5px 24px;
-    padding: 8px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    font-size: 11px;
-  }
-  .helper-tip-actions {
-    display: flex;
-    gap: 6px;
-    margin-top: 6px;
   }
   .helper-head {
     position: absolute;
@@ -5269,7 +5273,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     color: var(--fg);
   }
   .gchip.blocked {
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
   }
   /* × only where it can be meant: the hovered or open chip */
   .gchip .gx {
@@ -5292,7 +5296,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     bottom: -2px;
     width: 3px;
     border-radius: 2px;
-    background: #3b82f6;
+    background: var(--accent);
   }
   .gchip.dropl::before {
     left: -5px;
@@ -5311,7 +5315,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   .gwaitl {
     font-size: 11px;
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
     font-weight: 600;
   }
   .helper-head > .gcount {
@@ -5331,7 +5335,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     color: var(--fg);
   }
   .tile.gfocus {
-    outline: 2px solid #3b82f6;
+    outline: 2px solid var(--accent);
     outline-offset: -2px;
   }
   .tile.gwait::after {
@@ -5339,17 +5343,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     position: absolute;
     inset: 0 0 auto;
     height: 2px;
-    background: #d97706;
+    background: var(--dot-amber);
     z-index: 3;
     pointer-events: none;
   }
   .jbtn {
     width: auto;
     padding: 0 8px;
-  }
-  .gico {
-    margin-right: 4px;
-    color: var(--muted);
   }
   .jback {
     position: fixed;
@@ -5396,11 +5396,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     box-sizing: border-box;
     display: grid;
     place-items: center;
-    border: 1px solid #3b82f6;
+    border: 1px solid var(--accent);
     font: 11px system-ui, sans-serif;
     font-style: normal;
     color: var(--muted);
-    background: color-mix(in srgb, #3b82f6 12%, transparent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
   }
   .jacts {
     display: flex;
@@ -5408,89 +5408,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     gap: 6px;
   }
   .dropzone.bad {
-    border-color: #dc2626;
-    background: color-mix(in srgb, #dc2626 22%, transparent);
+    border-color: var(--tx-red);
+    background: color-mix(in srgb, var(--tx-red) 22%, transparent);
   }
   .dropzone.bad span {
-    background: #dc2626;
-  }
-  .hdots {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    margin-left: 6px;
-  }
-  .hico {
-    position: relative;
-    display: inline-block;
-    padding: 1px 2px;
-    border-radius: 4px;
-  }
-  .hico.ingrid {
-    box-shadow: 0 0 0 1px #3b82f6;
-  }
-  .hico .aico {
-    margin: 0;
-  }
-  .hico .dot {
-    position: absolute;
-    right: -2px;
-    bottom: -1px;
-    width: 6px;
-    height: 6px;
-    margin: 0;
-  }
-  .hmore,
-  .helper-rest {
-    font-size: 11px;
-    color: var(--muted);
-  }
-  .helper-rest {
-    padding: 2px 8px 4px 34px;
-    background: none;
-    border: 0;
-    font-family: inherit;
-    text-align: left;
-    cursor: pointer;
-  }
-  .helper-rest:hover {
-    color: var(--fg);
-  }
-  .cst {
-    margin-left: 8px;
-    font-size: 11px;
-  }
-  .tab.helper .tt {
-    display: flex;
-    align-items: center;
-    white-space: nowrap;
-  }
-  .tab.helper .cname {
-    flex: 0 1 auto; /* the name gives way (full name in the tooltip): dot and status are what tells a helper is working */
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .tab.helper .cst,
-  .tab.helper .tt .dot {
-    flex: none;
-  }
-  .tab.helper .hopen {
-    flex: none;
-  }
-  .tab.helper .tt .dot {
-    margin-right: 4px;
-  }
-  .tab.helper .tt .aico {
-    margin-right: 1px;
-  }
-  .hopen {
-    margin-left: 4px;
-    padding: 0 4px;
-    border: 1px solid var(--tx-amber, #d97706);
-    border-radius: 8px;
-    font-size: 10px;
-    color: var(--tx-amber, #d97706);
+    background: var(--tx-red);
+    color: var(--bg);
   }
   .helper-head > span {
     flex: 1;
@@ -5498,75 +5421,21 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .wsum.needsum {
-    color: var(--tx-amber, #d97706);
+  /* FR-76: the bell panel stands beside the rail while the sidebar is folded */
+  .notes.narrow {
+    left: 56px;
+    bottom: 12px;
+    max-width: calc(100vw - 64px);
   }
-  /* FR-82: update notice remains visible below the sidebar's workspace list. */
-  .updbtn {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    align-self: flex-end;
-    margin-top: 4px;
-    padding: 2px 8px;
-    border: 1px solid #14532d;
-    border-radius: 999px;
-    background: #052e16;
-    color: #86efac;
-    font: 11px system-ui, -apple-system, sans-serif;
-    white-space: nowrap;
-  }
-  .updbtn i {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: #22c55e;
-  }
-  .updcard {
-    position: fixed;
-    left: 52px;
-    bottom: 40px;
-    z-index: 7;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    width: 340px;
-    max-width: calc(100vw - 16px);
-    padding: 12px 14px;
-    border: 1px solid #14532d;
-    border-radius: 8px;
-    background: var(--card);
-    color: var(--fg);
-    font: 13px system-ui, -apple-system, sans-serif;
-    box-shadow: 0 8px 24px #0008;
-  }
-  .updcard small {
-    color: var(--muted);
-    font-size: 11px;
-  }
-  .updcard ul {
-    margin: 4px 0;
-    padding-left: 16px;
-    font-size: 12px;
-  }
-  .updcmd {
-    margin: 4px 0;
-    padding: 6px 8px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    background: var(--bg);
-    font: 12px "SF Mono", Menlo, monospace;
-  }
-  /* FR-76: bell panel stays beside the rail when the sidebar is hidden. */
   .notes {
     position: fixed;
-    left: 52px;
-    bottom: 40px;
+    left: 8px;
+    bottom: 46px;
     z-index: 7;
     display: flex;
     flex-direction: column;
     width: 380px;
-    max-width: calc(100vw - 60px);
+    max-width: calc(100vw - 16px);
     max-height: min(560px, calc(100vh - 80px));
     border: 1px solid var(--line);
     border-radius: 8px;
@@ -5586,7 +5455,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     padding: 0;
     border: 0;
     background: none;
-    color: var(--tx-blue, #60a5fa);
+    color: var(--tx-blue);
     font: inherit;
     font-size: 12px;
   }
@@ -5678,31 +5547,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     padding: 8px 12px;
     border-top: 1px solid var(--line);
   }
-  /* FR-52: needs permission stands out most */
-  .tab.blocked {
-    background: rgba(217, 119, 6, 0.14);
-  }
-  /* FR-65: a card waiting for your OK, violet like its bell dot (FR-87) */
-  .tab.approve {
-    background: rgba(168, 85, 247, 0.12);
-  }
-  /* FR-52: warna tab = garis tipis kiri */
-  .tab.red { box-shadow: inset 3px 0 0 #ef4444; }
-  .tab.orange { box-shadow: inset 3px 0 0 #f97316; }
-  .tab.yellow { box-shadow: inset 3px 0 0 #eab308; }
-  .tab.green { box-shadow: inset 3px 0 0 #22c55e; }
-  .tab.blue { box-shadow: inset 3px 0 0 #3b82f6; }
-  .tab.purple { box-shadow: inset 3px 0 0 #a855f7; }
-  .tab.pink { box-shadow: inset 3px 0 0 #ec4899; }
-  .tab.cyan { box-shadow: inset 3px 0 0 #06b6d4; }
-  .tab.brown { box-shadow: inset 3px 0 0 #a16207; }
-  /* FR-44 (mockup-warna-tab variant D, Gembala.pen 02): thin card tinted with the workspace color, no left line;
-     tanpa warna = polos seperti dulu */
-  .wsg {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
   /* FR-114 mockup 45: card over a host pane whose ssh is down */
   .hostcut {
     position: absolute;
@@ -5736,101 +5580,36 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     display: block;
     margin: 10px 0 0 auto;
     padding: 5px 12px;
-    border: 1px solid #3b82f6;
+    border: 1px solid var(--accent);
     border-radius: 5px;
     background: none;
     color: var(--fg);
     font: inherit;
     cursor: pointer;
   }
-  /* FR-114: host header above its workspaces (mockup 42) */
-  .hostg {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin: 10px 2px 2px;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--fg);
-  }
-  .hostg .hico {
-    color: var(--muted);
-  }
-  .hostg .hname {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .hostg .hst {
-    margin-left: auto;
-    border: 0;
-    background: none;
-    padding: 0;
-    font: inherit;
-    font-size: 11px;
-    font-weight: 400;
-    color: var(--muted);
-    white-space: nowrap;
-  }
-  .hostg .hst::before {
-    content: "●";
-    margin-right: 4px;
-    color: #f59e0b;
-  }
-  .hostg .hst.ok::before {
-    color: #22c55e;
-  }
-  .hostg .hst.connecting::before {
-    color: var(--muted);
-  }
-  .hostg.cut .hst {
-    cursor: pointer;
-  }
-  .hostg .hadd {
-    border: 0;
-    background: none;
-    padding: 0 2px;
-    font: inherit;
-    color: var(--muted);
-    cursor: pointer;
-  }
-  .hostg .hadd:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-  .wsg.red { --c: #ef4444; }
-  .wsg.orange { --c: #f97316; }
-  .wsg.yellow { --c: #eab308; }
-  .wsg.green { --c: #22c55e; }
-  .wsg.blue { --c: #3b82f6; }
-  .wsg.purple { --c: #a855f7; }
-  .wsg.pink { --c: #ec4899; }
-  .wsg.cyan { --c: #06b6d4; }
-  .wsg.brown { --c: #a16207; }
-  .wsg:is(.red, .orange, .yellow, .green, .blue, .purple, .pink, .cyan, .brown) {
-    margin-top: 6px;
-    padding: 0 0 4px;
-    border-radius: 6px;
-    /* dark: based on the pane color, not the sidebar, so the block is darker than the sidebar (user feedback 4 Nov);
-       terang: tint di atas sidebar (--ws-base transparent), karena sidebar terang sudah lebih gelap dari pane */
-    background: color-mix(in srgb, var(--c) 5%, var(--ws-base, var(--bg)));
-  }
-  .wsg:is(.red, .orange, .yellow, .green, .blue, .purple, .pink, .cyan, .brown) > .ws {
-    margin-top: 4px;
-    color: color-mix(in srgb, var(--c) 70%, var(--ws-mix, #fff));
-  }
-  /* Gembala.pen 02: workspace name bold in the workspace color */
-  .wsg:is(.red, .orange, .yellow, .green, .blue, .purple, .pink, .cyan, .brown) > .ws .wsname {
-    color: inherit;
-  }
-  /* active/hover tab in a colored block: tint of the block color, not a gray box */
-  .wsg:is(.red, .orange, .yellow, .green, .blue, .purple, .pink, .cyan, .brown) > .tab:hover:not(.on) {
-    background: color-mix(in srgb, var(--c) 12%, transparent);
-  }
-  .wsg:is(.red, .orange, .yellow, .green, .blue, .purple, .pink, .cyan, .brown) > .tab.on {
-    background: color-mix(in srgb, var(--c) 24%, transparent);
-  }
   /* FR-59: pemilih folder */
+  .dirs .dqw {
+    position: relative;
+    display: flex;
+  }
+  .dirs .dqw input {
+    flex: 1;
+  }
+  .dirs .dqw small {
+    position: absolute;
+    top: 50%;
+    right: 10px;
+    color: var(--muted);
+    transform: translateY(-50%);
+    pointer-events: none;
+  }
+  .dirs .opt.up,
+  .dirs .opt.finder {
+    border-top: 1px solid var(--line);
+  }
+  .dirs .opt.finder {
+    color: var(--muted);
+  }
   .dirs .dq {
     margin: 2px 2px 4px;
     padding: 6px 8px;
@@ -5842,7 +5621,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     outline: none;
   }
   .dirs .dq:focus {
-    border-color: #3b82f6;
+    border-color: var(--accent);
   }
   .dirs .opt {
     align-items: center;
@@ -5864,32 +5643,22 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .dot.permission,
   .dot.answer,
   .dot.password {
-    background: #d97706;
+    background: var(--dot-amber);
   }
   /* FR-87 bell kinds: waiting for your OK, failed / hit a limit */
   .dot.approve {
-    background: #a855f7;
+    background: var(--tx-purple);
   }
   .dot.failed,
   .dot.limit {
-    background: #dc2626;
+    background: var(--tx-red);
   }
   .dot.done {
-    background: #16a34a;
+    background: var(--tx-green);
   }
   .dot.working {
-    background: #3b82f6;
+    background: var(--tx-blue);
     animation: pulse 1.4s ease-in-out infinite; /* FR-52: working = pulsing */
-  }
-  /* FR-52: tab with several panes = one small dot per pane; idle pane = ring */
-  /* not .mini: that name is already used by small buttons (padding + border) */
-  .dot.pdot {
-    width: 6px;
-    height: 6px;
-    margin-right: 3px;
-  }
-  .dot.pdot:last-of-type {
-    margin-right: 7px;
   }
   .dot.idle {
     background: transparent;
@@ -5914,38 +5683,37 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     text-align: center;
   }
   .aico.claude {
-    color: var(--tx-claude, #d97757);
+    color: var(--tx-claude);
   }
   .aico.omp {
-    color: var(--tx-purple, #a855f7);
+    color: var(--tx-purple);
   }
   .aico.codex {
-    color: var(--tx-codex, #10a37f);
+    color: var(--tx-codex);
   }
   .aico.opencode {
-    color: var(--tx-blue, #3b82f6);
+    color: var(--tx-blue);
   }
   .aico.commandcode {
-    color: var(--tx-commandcode, #ca8a04);
+    color: var(--tx-commandcode);
   }
   .aico.gemini {
-    color: var(--tx-gemini, #4285f4);
+    color: var(--tx-gemini);
   }
-.aico.agy { color: #a78bfa; }
+.aico.agy { color: var(--tx-agy); }
   .st.blocked {
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
     font-weight: 600;
   }
-  .st.approve,
-  .queue .tab .kind.appr {
-    color: #a855f7;
+  .st.approve {
+    color: var(--tx-purple);
     font-weight: 600;
   }
   .st.done {
-    color: var(--tx-green, #16a34a);
+    color: var(--tx-green);
   }
   .st.working {
-    color: var(--tx-blue, #60a5fa);
+    color: var(--tx-blue);
   }
   .n {
     color: var(--muted);
@@ -5958,43 +5726,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     white-space: nowrap;
     color: var(--muted);
     font-size: 11px;
-  }
-  .add {
-    display: flex;
-    justify-content: space-between;
-    padding: 5px 8px;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--muted);
-    font: inherit;
-    text-align: left;
-  }
-  .add:hover {
-    color: var(--fg);
-  }
-  /* door to the ⌘P palette, shaped like a search box so it's easy to find; Gembala.pen 02: "+ Workspace" the same box */
-  .add.find,
-  .add.ask {
-    border: 1px solid var(--line);
-  }
-  .add.ask {
-    display: flex;
-    justify-content: space-between;
-    color: var(--fg);
-  }
-  .add.ask .n {
-    color: var(--muted);
-  }
-  /* a search icon + border lighting up on hover, so the box reads as a button that opens the palette */
-  .add.find .fl {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .add.find:hover,
-  .add.ask:hover {
-    border-color: var(--muted);
   }
   .body {
     position: absolute;
@@ -6076,7 +5807,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     cursor: pointer;
   }
   .pbar .opt:hover {
-    border-color: #d97706;
+    border-color: var(--tx-amber);
   }
   .pbar .opt .num {
     min-width: 12px;
@@ -6100,7 +5831,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   .pbar .berr {
     margin-top: 6px;
-    color: var(--tx-red, #ef4444);
+    color: var(--tx-red);
     font-size: 11.5px;
   }
   .hb.msgbox {
@@ -6109,7 +5840,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     font-size: 11px;
   }
   .hb.msgbox .n {
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
     font-weight: 600;
   }
   .body.withbar {
@@ -6140,7 +5871,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     border-color: rgba(59, 130, 246, 0.7);
   }
   .ebox .ps {
-    color: var(--tx-blue, #3b82f6);
+    color: var(--tx-blue);
     font: 13px/1.5 "SF Mono", Menlo, monospace;
   }
   .ebox .ghostwrap {
@@ -6305,8 +6036,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     z-index: 70;
     padding: 1px 8px;
     border-radius: 999px;
-    background: #d97706;
-    color: #fff;
+    background: var(--tx-amber);
+    color: var(--bg);
     font: 600 11px system-ui, -apple-system, sans-serif;
     pointer-events: none;
   }
@@ -6367,7 +6098,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     font: 12px system-ui, -apple-system, sans-serif;
   }
   .complist.acct .ico.claude {
-    color: var(--tx-claude, #d97757);
+    color: var(--tx-claude);
     font-weight: 700;
   }
   .complist.acct .two {
@@ -6416,7 +6147,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     padding: 0 4px;
     border: 1px solid var(--line);
     border-radius: 3px;
-    color: var(--accent, #3b82f6);
+    color: var(--tx-blue);
     font-size: 10px;
     line-height: 2;
   }
@@ -6575,7 +6306,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /* FR-61: pane account name */
   .chip.acc {
     border: 1px solid rgba(59, 130, 246, 0.5);
-    color: var(--tx-blue, #93c5fd);
+    color: var(--tx-blue);
   }
   /* outlined chips + icons like Warp's agent CLI toolbar */
   .chip.box {
@@ -6600,13 +6331,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     color: var(--fg);
   }
   .chip.changed {
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
   }
   .chip.pname {
     color: var(--fg);
     font-weight: 600;
   }
-  .chip.lim { background: #3b0d0d; color: #fca5a5; }
+  .chip.lim { background: var(--card); color: var(--tx-red); }
   .chip.pcode {
     flex-shrink: 0;
     color: var(--muted);
@@ -6624,10 +6355,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     flex: 1;
   }
   .plus {
-    color: var(--tx-green, #16a34a);
+    color: var(--tx-green);
   }
   .minus {
-    color: var(--tx-red, #dc2626);
+    color: var(--tx-red);
   }
   .rich {
     position: absolute;
@@ -6670,7 +6401,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     outline: none;
   }
   .rich textarea:focus {
-    border-color: var(--tx-blue, #3b82f6);
+    border-color: var(--tx-blue);
   }
   .rfiles {
     display: flex;
@@ -6706,7 +6437,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   .rerr {
     padding: 0 12px 6px;
-    color: var(--tx-red, #f87171);
+    color: var(--tx-red);
     font-size: 12px;
   }
   .rhint {
@@ -6737,13 +6468,19 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     color: var(--fg);
     font: inherit;
   }
+  /* FR-119 Saran: the main button is solid blue, radius 8, no tint (same values as the recipe builder) */
   .mini.pri {
-    border-color: #1d4ed8;
-    background: rgba(59, 130, 246, 0.15);
+    border-color: var(--pri-line);
+    border-radius: 8px;
+    background: var(--pri-line);
+    color: #fff;
+  }
+  .mini.pri:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--pri-line) 88%, #fff);
   }
   .mini.danger {
     border-color: rgba(220, 38, 38, 0.5);
-    color: var(--tx-red, #ef4444);
+    color: var(--tx-red);
   }
   .mini .keys {
     margin-left: 4px;
@@ -6768,17 +6505,77 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     flex-direction: column;
     gap: 6px;
     padding: 10px 12px;
-    border: 1px solid #d97706;
+    border: 1px solid var(--tx-amber);
     border-radius: 6px;
     background: var(--card);
     color: var(--fg);
     font: 13px system-ui, -apple-system, sans-serif;
   }
-  .card.limit { border-color: #3f1d1d; background: #170c0c; }
-  .card.login { border-color: #3a2e0b; background: #16120a; }
-  .card select.mini { max-width: 160px; }
+  .card.limit { border-color: var(--dot-amber); background: color-mix(in srgb, var(--tx-amber) 5%, var(--card)); }
+  .card.limit .chead { display: flex; align-items: center; gap: 8px; }
+  .card.limit > small { color: var(--muted); }
+  .card.limit .lheld { margin-top: 6px; font-size: 13px; }
+  .card.limit .lmsgs { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .card.limit .lmsgs > span { padding: 7px 10px; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card.limit .lmsgs > span + span { border-top: 1px solid var(--line); }
+  .card.limit .lmsgs small { color: var(--muted); margin-right: 6px; }
+  .card.limit .lopts { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin-top: 6px; }
+  .card.limit .lopt { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
+  .card.limit .lopt.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--bg)); }
+  .card.limit .lopt small { color: var(--muted); }
+  .card.limit .lgo { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+  .card.limit .lopt select { max-width: 100%; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; }
+  .card.login { border-color: var(--dot-amber); background: color-mix(in srgb, var(--tx-amber) 5%, var(--card)); }
+  .card.login .chead { display: flex; align-items: center; gap: 8px; }
+  .card.login > small { color: var(--muted); }
+  .card.login .lcmd { display: flex; align-items: center; gap: 8px; margin-top: 6px; padding: 6px 6px 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+  .card.login .lcmd code { flex: 1; font: 12.5px "SF Mono", Menlo, monospace; }
+  /* FR-119 pen 74/78: a card that waits for the user's OK is amber, with a headline */
+  .card.need {
+    border-color: var(--dot-amber);
+  }
+  .card.need .chead {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .card.need .chead b {
+    font-size: 14px;
+  }
+  .card.need > small {
+    color: var(--muted);
+  }
+  .card.need blockquote {
+    margin: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+    font: 13px/1.5 "SF Mono", Menlo, monospace;
+  }
+  .card.need .mini.pri {
+    border-color: var(--need-btn);
+    background: var(--need-btn);
+    color: var(--need-fg);
+  }
   .card.offer {
-    border-color: var(--blue, #3b82f6);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    border-color: var(--accent);
+  }
+  .card.offer .otxt {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .card.offer .otxt small {
+    overflow: hidden;
+    color: var(--muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   /* FR-99 P2: the front card is whole, the rest fold under it (the message text is quoted, like any card's body) */
   .cards .cnt {
@@ -6789,7 +6586,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     padding: 4px 8px;
     border-radius: 5px;
     background: var(--card);
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
     font: 600 11.5px system-ui, -apple-system, sans-serif;
     font-weight: 600;
   }
@@ -6844,10 +6641,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     transform: translateX(-50%);
     z-index: 6;
     padding: 4px 12px;
-    border: 1px solid #d97706;
+    border: 1px solid var(--tx-amber);
     border-radius: 999px;
     background: var(--card);
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
     font: 12px system-ui, -apple-system, sans-serif;
   }
   .paused.reconn {
@@ -6880,7 +6677,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     min-width: 260px;
   }
   .mention .opt {
-    grid-template-columns: 10px 1fr auto;
+    grid-template-columns: 18px 1fr auto;
+  }
+  .mention .mhead {
+    padding: 6px 8px 2px;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .mention .mname small {
+    color: var(--muted);
   }
   .lempar {
     right: 10px;
@@ -6933,6 +6739,102 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .tpltask textarea {
     resize: vertical;
   }
+  .wfiles {
+    display: flex;
+    flex-direction: column;
+    max-height: 240px;
+    overflow: auto;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+  .wfiles > * {
+    padding: 8px 12px;
+    font-size: 12px;
+  }
+  .wfiles > * + * {
+    border-top: 1px solid var(--line);
+  }
+  .wf {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+  .wf code {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .wst {
+    width: 12px;
+    font: 600 12px ui-monospace, monospace;
+    color: var(--tx-amber);
+  }
+  .wst.st-A {
+    color: var(--tx-green);
+  }
+  .wst.st-D {
+    color: var(--tx-red);
+  }
+  .wadd,
+  .wdel {
+    font: 12px ui-monospace, monospace;
+    font-style: normal;
+  }
+  .wadd {
+    color: var(--tx-green);
+  }
+  .wdel {
+    color: var(--tx-red);
+  }
+  .wkeep {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .handdlg .hrow {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 10px;
+  }
+  .handdlg .hbox {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 52px;
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--field);
+    color: var(--fg);
+    font: inherit;
+  }
+  .handdlg select.hbox {
+    border-color: var(--accent);
+  }
+  .handdlg .two {
+    display: flex;
+    flex-direction: column;
+  }
+  .handdlg .two small {
+    color: var(--muted);
+  }
+  .briefdlg .bnote {
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .briefdlg .bwords {
+    margin-right: auto;
+  }
   .briefdlg {
     width: min(560px, 92%);
   }
@@ -6960,37 +6862,63 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     cursor: pointer;
   }
   .tplc.on {
-    border-color: #3b82f6;
-    background: rgba(59, 130, 246, 0.1);
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, var(--bg));
   }
   .roles {
     border: 1px solid var(--line);
-    border-radius: 6px;
+    border-radius: 10px;
     overflow: hidden;
+  }
+  .rhead {
+    font-size: 13px;
   }
   .rrow {
     display: grid;
-    grid-template-columns: 90px 190px 1fr 110px;
+    grid-template-columns: 18px 1fr 180px;
     align-items: center;
-    gap: 10px;
-    padding: 6px 10px;
+    gap: 12px;
+    padding: 10px 14px;
     border-top: 1px solid var(--line);
-    font-size: 12px;
   }
-  .rrow.rh {
+  .rrow:first-child {
     border-top: 0;
-    background: rgba(255, 255, 255, 0.03);
+  }
+  .rrow .rwho {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .rrow .rtop {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .rrow .rname {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
     color: var(--muted);
+    font: 12px "SF Mono", Menlo, monospace;
+    outline: none;
+  }
+  .rrow .rname:focus {
+    color: var(--fg);
   }
   .rrow .edit {
     min-width: 0;
     font-size: 12px;
   }
+  .rrow .lim {
+    font-size: 12px;
+  }
   .lim.lock {
-    color: var(--tx-green, #16a34a);
+    color: var(--tx-green);
   }
   .lim.warn {
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
   }
   .lim.edit {
     color: var(--muted);
@@ -7012,7 +6940,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     font-size: 11px;
   }
   .chip.rwarn {
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
   }
   .wtdlg {
     top: 35%;
@@ -7037,7 +6965,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     font-size: 11px;
   }
   .wtdlg .err {
-    color: var(--tx-red, #f87171);
+    color: var(--tx-red);
     font-size: 12px;
   }
   .wtdlg .files {
@@ -7110,15 +7038,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     border-radius: 0;
   }
   .palette .opt.on {
-    background: var(--pri-bg, #2563eb);
-    color: #ffffff;
+    background: var(--pri-bg);
+    color: var(--pri-fg);
   }
-  .palette .opt.on .keys,
-  .palette .opt.on .pico {
-    color: rgba(255, 255, 255, 0.85);
-  }
-  .palette .opt.on .aico {
-    color: #ffffff;
+  .palette .opt.on :is(.keys, .pico, .aico) {
+    color: inherit;
   }
   .pico {
     display: flex;
@@ -7159,7 +7083,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     font-size: 12px;
   }
   .err {
-    color: var(--tx-red, #dc2626);
+    color: var(--tx-red);
     font-size: 12px;
   }
   /* pen 01: welcome card, also used inside the Start panel (.wcard) */
@@ -7197,7 +7121,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     font: 11px "SF Mono", Menlo, monospace;
   }
   .wver.untested {
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
   }
   /* FR-99 P1: title + close, agent buttons (first one lit), install rows */
   .whead {
@@ -7220,16 +7144,165 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   .wopen:hover,
   .wopen.pri {
-    border-color: var(--blue, #3b82f6);
+    border-color: var(--accent);
   }
   .wopen small {
     display: block;
     color: var(--muted);
   }
-  .modeq .wopen {
+  /* FR-119 pen 94 */
+  .modeq {
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    display: flex;
     flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    background: var(--bg);
+    color: var(--fg);
+    padding: 24px;
+  }
+  /* FR-119 pen 95 */
+  .wacc {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .winst {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 10px 12px;
+    border-top: 1px solid var(--line);
+  }
+  .winst:first-child {
+    border-top: 0;
+  }
+  .winst.open {
+    background: var(--card);
+  }
+  .winst small {
+    display: block;
+    color: var(--muted);
+  }
+  .wcmdrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+  }
+  .wcmdrow .wcmd {
+    flex: 1;
+    color: var(--fg);
+    font-size: 12px;
+  }
+  .wnote {
+    color: var(--muted);
+  }
+  .wfoot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .wlink {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--muted);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .wlink:hover {
+    color: var(--fg);
+  }
+  .modeq h1 {
+    margin: 0;
+    font-size: 28px;
+    font-weight: 600;
+  }
+  .modeq .msub {
+    margin: 0;
+    color: var(--muted);
+    font-size: 14px;
+  }
+  .mcards {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 420px));
+    gap: 20px;
+    margin: 22px 0 18px;
+  }
+  .mcard {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 18px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--card);
+  }
+  .mcard > b {
+    margin-top: 10px;
+    font-size: 17px;
+  }
+  .mcard > small {
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .mpv {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-height: 196px;
+    padding: 14px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--bg);
+  }
+  .mpv.term {
+    font: 12px "SF Mono", Menlo, monospace;
+  }
+  .mpv .ok { color: var(--tx-green); }
+  .mpv .dim { color: var(--muted); }
+  .mpv .cc { color: var(--tx-claude); }
+  .mpv.easy small {
+    color: var(--muted);
+    margin-bottom: 4px;
+  }
+  .pvb {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--field);
+    font-size: 13px;
+  }
+  .mbtn {
+    margin-top: 14px;
+    padding: 9px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--field);
+    color: var(--fg);
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .mbtn:hover {
+    border-color: var(--accent);
+  }
+  @media (max-width: 760px) {
+    .mcards { grid-template-columns: minmax(0, 420px); }
   }
   .scol.gone {
     display: none;
@@ -7298,9 +7371,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .divider.col:hover {
     background: linear-gradient(to bottom, transparent 3px, var(--muted) 3px, var(--muted) 4px, transparent 4px);
   }
-  .sidegrip:hover {
-    background: linear-gradient(to right, transparent 3px, var(--muted) 3px, var(--muted) 4px, transparent 4px);
-  }
   .confirm {
     position: absolute;
     left: 50%;
@@ -7308,14 +7378,22 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     transform: translate(-50%, -50%);
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 12px 16px;
+    gap: 10px;
+    padding: 20px 24px;
     border: 1px solid var(--line);
-    border-radius: 6px;
+    border-radius: 12px;
     background: var(--card);
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
     color: var(--fg);
     font: 13px system-ui, -apple-system, sans-serif;
     z-index: 8; /* dialogs and palette above the pane dividers (4) and side panels (5) */
+  }
+  /* FR-119 pen 73/76/93/107/108: every dialog has a larger rounded box and a 17px question title */
+  .confirm > b:first-child,
+  .confirm .thd > b,
+  .confirm .ctitle {
+    font-size: 17px;
+    font-weight: 600;
   }
   .confirm.over {
     z-index: 11;
@@ -7371,7 +7449,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .confirm.warn {
     top: 48px;
     transform: translateX(-50%);
-    border-color: var(--tx-amber, #d97706);
+    border-color: var(--tx-amber);
   }
   .picker {
     min-width: 320px;
@@ -7415,7 +7493,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     z-index: 3;
   }
   .error {
-    color: var(--tx-red, #f87171);
+    color: var(--tx-red);
     font: 13px Menlo, monospace;
     padding: 8px 12px;
   }

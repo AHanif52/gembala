@@ -529,9 +529,15 @@
   .btn:hover {
     background: var(--line);
   }
+  /* FR-119 Saran: the main button is solid blue, radius 8, no tint (same values as the recipe builder) */
   .btn.pri {
-    border-color: #1d4ed8;
-    background: rgba(59, 130, 246, 0.15);
+    border-color: var(--pri-line);
+    border-radius: 8px;
+    background: var(--pri-line);
+    color: #fff;
+  }
+  .btn.pri:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--pri-line) 88%, #fff);
   }
   .btn:disabled {
     opacity: 0.5;
@@ -540,7 +546,7 @@
   .btn:focus-visible,
   select:focus-visible,
   summary:focus-visible {
-    outline: 2px solid var(--tx-blue, #93c5fd);
+    outline: 2px solid var(--tx-blue);
     outline-offset: 2px;
   }
   .access {
@@ -549,14 +555,14 @@
     display: flex;
     gap: 12px;
     align-items: center;
-    border: 1px solid #2c405c;
+    border: 1px solid color-mix(in srgb, var(--tx-blue) 35%, transparent);
     border-radius: 6px;
-    color: var(--tx-blue, #b8d7fa);
+    color: var(--tx-blue);
   }
   .access.wide {
-    border-color: #5b471a;
+    border-color: color-mix(in srgb, var(--tx-amber) 35%, transparent);
     background: rgba(252, 211, 77, 0.06);
-    color: var(--tx-amber, #fcd34d);
+    color: var(--tx-amber);
   }
   .gate {
     max-width: 520px;
@@ -608,7 +614,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    border: 1px solid var(--tx-amber, #fcd34d);
+    border: 1px solid var(--tx-amber);
     border-radius: 6px;
     background: rgba(252, 211, 77, 0.06);
   }
@@ -643,7 +649,7 @@
     display: flex;
     gap: 12px;
     align-items: center;
-    border: 1px solid #335479;
+    border: 1px solid color-mix(in srgb, var(--tx-blue) 45%, transparent);
     border-radius: 6px;
   }
   .resume.bad {
@@ -697,11 +703,19 @@
     font-size: 11px;
     color: var(--muted);
   }
+  /* FR-119 pen 97/98: the user's line is a bubble on the right; who-said-what labels are left out, the layout already says it */
   .user {
+    width: fit-content;
+    max-width: 75%;
+    margin: 0 0 20px auto;
     padding: 10px 14px;
     background: var(--card);
-    border-radius: 8px;
-    margin-bottom: 20px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+  }
+  .user .who,
+  .agent > .who {
+    display: none;
   }
   .agent {
     padding-bottom: 20px;
@@ -723,7 +737,7 @@
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: var(--tx-blue, #93c5fd);
+    background: var(--tx-blue);
     margin-right: 7px;
     animation: breathe 1.8s ease-in-out infinite;
   }
@@ -764,24 +778,34 @@
     color: var(--muted);
   }
   .st {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     margin-left: auto;
-    font-size: 11px;
+    font-size: 12px;
     color: var(--muted);
   }
+  .st::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+  }
   .st.done {
-    color: var(--tx-green, #86efac);
+    color: var(--tx-green);
   }
   .st.running,
   .st.queued {
-    color: var(--tx-blue, #93c5fd);
+    color: var(--tx-blue);
   }
   .st.error,
   .st.denied,
   .st.blocked {
-    color: var(--tx-red, #fca5a5);
+    color: var(--tx-red);
   }
   .st.unknown {
-    color: var(--tx-amber, #fcd34d);
+    color: var(--tx-amber);
   }
   .diff {
     border-top: 1px solid var(--line);
@@ -806,11 +830,11 @@
   }
   .minus {
     background: rgba(220, 38, 38, 0.15);
-    color: var(--tx-red, #f4b4b4);
+    color: var(--tx-red);
   }
   .plus {
     background: rgba(34, 197, 94, 0.12);
-    color: var(--tx-green, #b1e3be);
+    color: var(--tx-green);
   }
   .notice {
     font-size: 12px;
@@ -818,11 +842,11 @@
     margin: 6px 0;
   }
   .notice.warn {
-    color: var(--tx-amber, #fcd34d);
+    color: var(--tx-amber);
   }
   .notice.error,
   .err {
-    color: var(--tx-red, #fca5a5);
+    color: var(--tx-red);
   }
   .errtext {
     color: var(--muted);
@@ -835,17 +859,16 @@
     font-variant-numeric: tabular-nums;
   }
   .composer {
-    padding: 10px 14px 0;
-    border-top: 1px solid var(--line);
+    padding: 10px max(16px, calc((100% - 820px) / 2)) 0;
   }
   .frame {
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: 12px;
     padding: 8px 10px;
     background: var(--card);
   }
   .frame:focus-within {
-    border-color: #709bcf;
+    border-color: var(--tx-blue);
   }
   textarea {
     display: block;
