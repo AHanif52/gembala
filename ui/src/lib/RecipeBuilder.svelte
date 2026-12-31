@@ -811,14 +811,16 @@
   .seg button {
     padding: 4px 8px;
     border: 1px solid var(--line);
-    border-radius: 4px;
+    border-radius: 8px;
     background: var(--bg);
     color: var(--fg);
     font: inherit;
   }
+  /* Saran style (BRD FR-119, 31 Dec evening): the main button is solid blue, no tint */
   .mini.pri {
-    border-color: var(--accent);
-    color: var(--tx-blue);
+    border-color: var(--pri-line);
+    background: var(--pri-line); /* #1d4ed8 dark / #1d5290 light: white text stays above 4.5:1 */
+    color: #fff;
   }
   .mini.danger,
   .danger {
@@ -1215,9 +1217,8 @@
   .rule {
     margin: 0;
     color: var(--muted);
-    font: 10.5px "SF Mono", Menlo, monospace;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 12.5px;
+    text-align: center;
   }
   .errmsg,
   .warn,
@@ -1248,9 +1249,7 @@
   /* fallback chain editor: under its card, over the panels below (Gembala.pen 24) */
   .lbl {
     color: var(--muted);
-    font: 10px "SF Mono", Menlo, monospace;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 12px;
   }
   .crow {
     display: grid;
@@ -1631,9 +1630,7 @@
   }
   .rh {
     color: var(--muted);
-    font: 10px "SF Mono", Menlo, monospace;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 12px;
     border-bottom: 1px solid var(--line);
   }
   .rr + .rr {
