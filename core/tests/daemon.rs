@@ -4308,6 +4308,17 @@ fn fr123_phone_pairs_answers_and_is_revoked() {
     assert_eq!(p.call("answer", json!({"pane": agent, "key": "1", "seq": seq + 9}))["result"]["reason"], "changed");
     assert_eq!(p.call("answer", json!({"pane": agent, "key": "1", "seq": seq}))["result"]["sent"], true);
 
+    // FR-123 (8): a new agent only in a known workspace, with this machine's own folder and permission mode
+    std::fs::write(d.dir.join("cfg/layout.json"), json!({"workspaces": [{"id": "w1", "name": "gembala", "root": d.dir, "tabs": []}]}).to_string()).unwrap();
+    assert_eq!(p.call("options", json!({}))["result"]["workspaces"][0]["name"], "gembala");
+    for extra in ["cwd", "cmd", "args", "env", "permission", "account"] {
+        assert_eq!(p.call("start", json!({"ws": "w1", "agent": "codex", "text": "halo", extra: "x"}))["error"], "not_allowed", "{extra}");
+    }
+    assert_eq!(p.call("start", json!({"ws": "lain", "agent": "codex", "text": "halo"}))["error"], "no_such_ws");
+    assert_eq!(p.call("start", json!({"ws": "w1", "agent": "sh", "text": "halo"}))["error"], "no_such_profile");
+    ui.call("mobile.write", json!({"on": false}));
+    assert_eq!(p.call("start", json!({"ws": "w1", "agent": "codex", "text": "halo"}))["error"], "view_only");
+
     // revoked: the open connection ends now and the key is worth nothing
     let id = ui.call("mobile.status", json!({}))["result"]["phones"][0]["id"].clone();
     ui.call("mobile.remove", json!({"id": id}));

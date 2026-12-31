@@ -634,11 +634,15 @@ fn request(st: &Arc<State>, phone: &str, m: &str, p: &Value) -> Res {
         "turns" => return ui("git.turns", json!({"pane": id})),
         "turn_diff" => return ui("git.turn_diff", json!({"pane": id, "i": p["i"]})),
         "turn_preview" => return ui("git.turn_preview", json!({"pane": id, "i": p["i"]})),
-        "send" | "key" | "answer" | "turn_restore" => {}
+        "options" => return options(st),
+        "send" | "key" | "answer" | "turn_restore" | "start" => {}
         _ => return Err("not_allowed"),
     }
     if !st.mobile.lock().unwrap().write {
         return Err("view_only");
+    }
+    if m == "start" {
+        return start(st, phone, p);
     }
     let pane = st.pane(p)?;
     if st.harness.lock().unwrap().is_locked(id) {
@@ -695,6 +699,58 @@ fn request(st: &Arc<State>, phone: &str, m: &str, p: &Value) -> Res {
             Ok(r)
         }
     }
+}
+
+fn layout() -> Value {
+    fs::read_to_string(config::layout_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// Installed agents that have their own built-in profile (`claude`, `codex`, …)
+fn agents(st: &Arc<State>) -> Vec<(String, String, String)> {
+    let found = ui_method(st, 0, "agents.detect", &json!({})).unwrap_or_default();
+    let profs = st.profiles.lock().unwrap();
+    found.as_array().into_iter().flatten().filter(|a| a["installed"] == true).filter_map(|a| {
+        let pr = profs.iter().find(|x| a["agent"] == x.id.as_str() && x.agent == x.id)?;
+        Some((pr.id.clone(), a["name"].as_str()?.to_string(), pr.permission.clone()))
+    }).collect()
+}
+
+/// FR-123 (8): what "Obrolan baru" may pick from. Workspaces of an SSH host belong to that host's own daemon.
+fn options(st: &Arc<State>) -> Res {
+    let l = layout();
+    let ws: Vec<Value> = l["workspaces"].as_array().into_iter().flatten().filter(|w| w["host"].is_null()).map(|w| json!({"id": w["id"], "name": w["name"], "color": w["color"]})).collect();
+    Ok(json!({"workspaces": ws, "agents": agents(st).into_iter().map(|(id, name, perm)| json!({"id": id, "name": name, "permission": perm})).collect::<Vec<_>>()}))
+}
+
+/// SEC-45 (5): the phone names a workspace, an agent, and the first message. Folder, command, account, and permission
+/// mode are this machine's own; a request carrying anything else is refused, not trimmed.
+fn start(st: &Arc<State>, phone: &str, p: &Value) -> Res {
+    if p.as_object().is_none_or(|o| o.keys().any(|k| !["ws", "agent", "text"].contains(&k.as_str()))) {
+        return Err("not_allowed");
+    }
+    let (ws, agent) = (p["ws"].as_str().ok_or("bad_params")?, p["agent"].as_str().ok_or("bad_params")?);
+    let text = msg::sanitize(p["text"].as_str().ok_or("bad_params")?)?;
+    if text.trim().is_empty() || text.chars().count() > 4000 {
+        return Err("bad_text");
+    }
+    let l = layout();
+    let w = l["workspaces"].as_array().into_iter().flatten().find(|w| w["id"] == ws && w["host"].is_null()).ok_or("no_such_ws")?;
+    if !agents(st).iter().any(|a| a.0 == agent) {
+        return Err("no_such_profile");
+    }
+    // the same launch as the app's own new tab (`createPane` in +page.svelte): Claude gets its session id from outside
+    let session = (agent == "claude").then(new_secret).transpose().map_err(|_| "io")?
+        .map(|h| format!("{}-{}-4{}-a{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32]));
+    let root = w["root"].as_str().filter(|r| r.starts_with(['/', '~'])).unwrap_or("~");
+    let r = create_pane(st, &json!({"profile": agent, "workspace": ws, "cwd": root, "account": w["accounts"][agent], "brief": w["brief"], "session": session}), &[])?;
+    let id = r["pane"].as_u64().ok_or("io")?;
+    let pane = st.pane(&json!({"pane": id}))?;
+    queue_user(st, id, &pane, text.trim().to_string())?;
+    st.mobile.lock().unwrap().note(id, "me", text.trim());
+    audit(st, phone, &pane, "mobile_start", text.trim());
+    // the app gives it a tab; with no window open it finds the pane in `pane.list` at its next start
+    ui_broadcast(st, &line(json!({"event": "mobile.opened", "params": {"pane": id, "workspace": ws, "agent": agent, "name": r["name"], "hist": r["hist"], "session": session, "account": w["accounts"][agent]}})));
+    Ok(json!({"pane": id}))
 }
 
 /// Check and write under the status lock: a permission dialog that comes up in between never gets the Enter
