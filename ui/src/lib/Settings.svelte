@@ -350,10 +350,13 @@
   let sec = $state<Section>(SECTIONS.find((s) => s === start) ?? "umum");
   /// page inside a section: "more" = Lanjutan; agent also has "akun", "addon" and "prof:<agent>"
   let sub = $state("");
+  /// pen 178: an existing profile's Advanced page (same form, same Save)
+  let profMore = $state(false);
   let q = $state("");
   let body = $state<HTMLElement>();
   function go(s: Section, page = "") {
     [sec, sub, form, mcpEdit, ai, review] = [s, page, null, null, null, null];
+    profMore = false;
     if (page.startsWith("prof:")) follow();
     if (body) body.scrollTop = 0;
   }
@@ -373,8 +376,8 @@
     void profs;
     untrack(() => profAgent && follow());
   });
-  const subTitle = $derived(sub === "more" ? t(sec === "keamanan" ? "set.sec.inOut" : sec === "umum" ? "set.nav.kabar" : "set.more") : sub ? (profAgent ? nameOf(profAgent) : t(`set.nav.${sub}` as "set.nav.akun")) : "");
-  const subDesc = $derived(profAgent ? t("set.desc.prof") : tOr(`set.desc.${sec}.${sub}`, t("set.desc.more")));
+  const subTitle = $derived(sub === "more" ? t(sec === "keamanan" ? "set.sec.inOut" : sec === "umum" ? "set.nav.kabar" : "set.more") : sub ? (profAgent ? (profMore && form ? `${nameOf(profAgent)}, ${form.name}` : nameOf(profAgent)) : t(`set.nav.${sub}` as "set.nav.akun")) : "");
+  const subDesc = $derived(profAgent ? t(profMore ? "set.desc.profMore" : "set.desc.prof") : tOr(`set.desc.${sec}.${sub}`, t("set.desc.more")));
   let failed = $state("");
   let keys = $state<[string, string, string][]>([]);
   let keyErrors = $state<string[]>([]);
@@ -645,9 +648,13 @@
 {#snippet editor()}
   {#if form}
     {@const claude = runsClaude(form)}
-    <!-- FR-29 + SEC-5: open profile card, Gembala.pen 30 row style -->
-    <h4>{t("set.prof.how")}</h4>
-    <section>
+    <!-- a new profile shows every field on one page; an existing one keeps the rare ones on its Advanced page (pen 115, 178) -->
+    {@const all = form.isNew}
+    {#if all || !profMore}
+      <!-- FR-29 + SEC-5: open profile card -->
+      <h4>{t("set.prof.how")}</h4>
+      <section>
+        {#if all}
       <div class="row">
         <span class="grow">{t("set.prof.name")}</span>
         <input class="tin" bind:value={form.name} aria-label={t("set.prof.nameAria")} />
@@ -658,17 +665,14 @@
           <input class="tin mono" bind:value={form.id} spellcheck="false" aria-label={t("set.prof.idAria")} />
         </div>
       {/if}
-      <div class="row">
-        <span class="grow">{t("set.prof.command")}</span>
-        <input class="tin mono" bind:value={form.command} placeholder={t("set.prof.commandPh")} spellcheck="false" aria-label={t("set.prof.command")} />
-      </div>
       <div class="row col">
         <span>{t("set.prof.args")}<small>{t("set.prof.argsSub")}</small></span>
         <textarea class="tin mono" bind:value={form.args} rows="2" spellcheck="false" aria-label={t("set.prof.args")}></textarea>
       </div>
+        {/if}
       <div class="row">
-        <span class="grow">{t("set.prof.folder")}<small>{t("set.prof.folderSub")}</small></span>
-        <input class="tin mono" bind:value={form.cwd} placeholder={t("set.prof.folderSub")} spellcheck="false" aria-label={t("set.prof.folder")} />
+        <span class="grow">{t("set.prof.command")}</span>
+        <input class="tin mono" bind:value={form.command} placeholder={t("set.prof.commandPh")} spellcheck="false" aria-label={t("set.prof.command")} />
       </div>
       {#if claude && cfg.values.accounts?.length}
         <div class="row">
@@ -678,6 +682,10 @@
           >
         </div>
       {/if}
+      <div class="row">
+        <span class="grow">{t("set.prof.folder")}<small>{t("set.prof.folderSub")}</small></span>
+        <input class="tin mono" bind:value={form.cwd} placeholder={t("set.prof.folderSub")} spellcheck="false" aria-label={t("set.prof.folder")} />
+      </div>
       <div class="row col">
         <span>Env<small>{t("set.prof.envSub")}</small></span>
         {#each form.env as e, i (i)}
@@ -693,17 +701,9 @@
         <span>{t("set.prof.secret")}<small><code>{t("set.prof.envNamePh")}=op://vault/item/field</code> {t("common.or")} <code>{t("set.prof.envNamePh")}=keychain:service/{t("set.prof.secretAcct")}</code></small></span>
         <textarea class="tin mono" bind:value={form.secret} rows="2" spellcheck="false" aria-label={t("set.prof.secret")}></textarea>
       </div>
-    </section>
-    <h4>{t("set.prof.running")}</h4>
-    <section>
-      <div class="row">
-        <span class="grow">{t("set.prof.policy")}<small>{t("set.prof.policySub")}</small></span>
-        <span class="seg" role="group" aria-label={t("set.prof.policy")}>
-          {#each ["auto", "confirm", "deny"] as const as v}
-            <button class:on={form.policy === v} onclick={() => form && (form.policy = v)}>{t(`policy.${v}`)}</button>
-          {/each}
-        </span>
-      </div>
+      </section>
+      <h4>{t("set.prof.running")}{#if !all}<button class="lnk" onclick={() => (profMore = true)}>{t("set.more")}<Icon name="right" size={12} /></button>{/if}</h4>
+      <section>
       <div class="row">
         <span class="grow">{t("set.prof.perm")}<small>{t("set.prof.permSub")}</small></span>
         <span class="seg" role="group" aria-label={t("set.prof.permAria")}>
@@ -713,8 +713,12 @@
         </span>
       </div>
       <div class="row">
-        <span class="grow">{t("set.prof.summarize")}</span>
-        <input type="checkbox" role="switch" bind:checked={form.summarize} aria-label={t("set.prof.summarize")} />
+        <span class="grow">{t("set.prof.policy")}<small>{t("set.prof.policySub")}</small></span>
+        <span class="seg" role="group" aria-label={t("set.prof.policy")}>
+          {#each ["auto", "confirm", "deny"] as const as v}
+            <button class:on={form.policy === v} onclick={() => form && (form.policy = v)}>{t(`policy.${v}`)}</button>
+          {/each}
+        </span>
       </div>
       {#if form.agent !== "shell"}
         <div class="row">
@@ -727,18 +731,67 @@
         </div>
       {/if}
       <div class="row">
+        <span class="grow">{t("set.prof.checkpoints")}<small>{t("set.prof.checkpointsSub")}</small></span>
+        <input type="checkbox" role="switch" bind:checked={form.checkpoints} aria-label={t("set.prof.checkpoints")} />
+      </div>
+        {#if all}
+      <div class="row">
+        <span class="grow">{t("set.prof.summarize")}</span>
+        <input type="checkbox" role="switch" bind:checked={form.summarize} aria-label={t("set.prof.summarize")} />
+      </div>
+      <div class="row">
         <span class="grow">{t("set.prof.notify")}</span>
         <input type="checkbox" role="switch" bind:checked={form.notify} aria-label={t("set.prof.notify")} />
       </div>
+        {/if}
+      </section>
+    {:else}
+      <h4>{t("set.prof.profileH")}</h4>
+      <section>
+      <div class="row">
+        <span class="grow">{t("set.prof.name")}</span>
+        <input class="tin" bind:value={form.name} aria-label={t("set.prof.nameAria")} />
+      </div>
+        <div class="row"><span class="grow">Id<small>{t("set.prof.idSub")}</small></span><span class="m mono">{form.id}</span></div>
+      <div class="row col">
+        <span>{t("set.prof.args")}<small>{t("set.prof.argsSub")}</small></span>
+        <textarea class="tin mono" bind:value={form.args} rows="2" spellcheck="false" aria-label={t("set.prof.args")}></textarea>
+      </div>
+      </section>
+      <h4>{t("set.prof.running")}</h4>
+      <section>
       <div class="row">
         <span class="grow">{t("set.prof.checkpoints")}<small>{t("set.prof.checkpointsSub")}</small></span>
         <input type="checkbox" role="switch" bind:checked={form.checkpoints} aria-label={t("set.prof.checkpoints")} />
       </div>
-    </section>
-    <div class="foot">
-      {#if !form.isNew}
-        <button class="link" onclick={() => form && resetProfile(form.id)}>{BUILTIN.includes(form.id) ? t("set.prof.reset") : t("set.prof.delete")}</button>
+      {#if form.agent !== "shell"}
+        <div class="row">
+          <span class="grow">{t("set.prof.saver")}<small>{t("set.prof.saverSub")}</small></span>
+          <span class="seg" role="group" aria-label={t("set.prof.saver")}>
+            {#each ["", "on", "off"] as const as v}
+              <button class:on={form.saver === v} onclick={() => form && (form.saver = v)}>{t(`set.prof.saver.${v || "follow"}`)}</button>
+            {/each}
+          </span>
+        </div>
       {/if}
+      <div class="row">
+        <span class="grow">{t("set.prof.summarize")}</span>
+        <input type="checkbox" role="switch" bind:checked={form.summarize} aria-label={t("set.prof.summarize")} />
+      </div>
+      <div class="row">
+        <span class="grow">{t("set.prof.notify")}</span>
+        <input type="checkbox" role="switch" bind:checked={form.notify} aria-label={t("set.prof.notify")} />
+      </div>
+      </section>
+      <h4>{t("set.prof.dangerH")}</h4>
+      <section>
+        <div class="row">
+          <span class="grow">{BUILTIN.includes(form.id) ? t("set.prof.reset") : t("set.prof.delete")}<small>{BUILTIN.includes(form.id) ? t("set.prof.resetSub") : t("set.prof.deleteSub")}</small></span>
+          <button class="mini" class:danger={!BUILTIN.includes(form.id)} onclick={() => form && resetProfile(form.id)}>{BUILTIN.includes(form.id) ? t("set.prof.resetBtn") : t("set.prof.deleteBtn")}</button>
+        </div>
+      </section>
+    {/if}
+    <div class="foot">
       <span class="acts">
         <button class="mini" onclick={() => ((form = null), follow())}>{t("common.cancel")}</button>
         <button class="mini pri" onclick={saveForm}>{t("common.save")}</button>
@@ -784,7 +837,7 @@
     </nav>
     <div class="body" bind:this={body}>
       <header>
-        {#if sub}<button class="sq" aria-label={t("set.back")} onclick={() => go(sec)}><Icon name="left" size={14} /></button>{/if}
+        {#if sub}<button class="sq" aria-label={t("set.back")} onclick={() => (profMore ? (profMore = false) : go(sec))}><Icon name="left" size={14} /></button>{/if}
         <span class="ttl">
           <h3>{#if sub}<button class="crumb" onclick={() => go(sec)}>{t(`set.nav.${sec}`)}</button><Icon name="right" size={15} />{/if}{sub ? subTitle : t(`set.nav.${sec}`)}</h3>
           <p>{sub ? subDesc : t(`set.desc.${sec}`)}</p>
@@ -1201,6 +1254,7 @@
           <p class="warnbox">⚠ {t("set.addon.warn")}</p>
         {:else if profAgent}
           <!-- pen 115: one agent's profiles, one open at a time -->
+          {#if !profMore}
           <div class="profs">
             {#if profs.length > 1}
               <span class="seg" role="group" aria-label={t("set.prof.title")}>
@@ -1212,6 +1266,7 @@
               <button class="mini" onclick={blank}>{t("set.prof.add")}</button>
             </span>
           </div>
+          {/if}
           {@render editor()}
           {#if ui.mode !== "simple"}<p class="note">
             {t("set.prof.note1")} <code>[[profile]]</code>{t("set.prof.note2")} <code>op://…</code> {t("common.or")}
