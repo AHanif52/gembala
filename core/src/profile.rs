@@ -1210,7 +1210,7 @@ mod tests {
         let p = Profile { command: "gembala-tidak-ada-xyz".into(), ..builtin()[1].clone() };
         let out = Command::new("/bin/sh").env("SHELL", "/usr/bin/true").arg("-c").arg(launch(&p, None, None, false).unwrap()).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(text.contains("Claude Code isn't in the login shell PATH") && text.contains("brew install"), "{text}");
+        assert!(text.contains("Claude Code isn't in the login shell PATH") && text.contains(install_of("claude").unwrap()), "{text}");
     }
 
     #[test]
