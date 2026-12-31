@@ -4335,7 +4335,8 @@ fn claude_saved(home: &std::path::Path, id: &str) -> bool {
 }
 
 const COALESCE_WINDOW: Duration = Duration::from_millis(16);
-const COALESCE_MAX: usize = 256 << 10;
+// 32 KiB keeps the per-client queue bound (QUEUE events) at 8 MiB per pane, 2x what one 16 KiB read per event gave
+const COALESCE_MAX: usize = 32 << 10;
 
 /// `poll(2)` with no wait: is there already output on the PTY master (or has the slave closed)?
 fn readable_now(f: &std::fs::File) -> bool {
@@ -4358,7 +4359,7 @@ fn pump(st: Arc<State>, id: u64, pane: Arc<Pane>, mut pty: Pty, mut marks: mark:
         // SEC-40: markers without this pane's nonce are neutralized here, the rest of the daemon only sees real ones
         let mut data = marks.feed(&buf[..n]);
         let mut v = terminal.view.lock().unwrap();
-        // jalur1 item 3: output that is already waiting joins this read (<=16 ms, <=256 KiB, same lock hold so an attach
+        // jalur1 item 3: output that is already waiting joins this read (<=16 ms, <=32 KiB, same lock hold so an attach
         // never sees half a batch): the grid and the subscribers get one `pane.output` per burst instead of one per read.
         // A quiet pane never waits: `poll` with 0 ms says nothing is pending and the batch goes out at once.
         let t0 = std::time::Instant::now();
