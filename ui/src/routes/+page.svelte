@@ -973,7 +973,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const dirItems = $derived.by(() => {
     if (!dirs) return [];
     const q = dirs.q.toLowerCase();
-    return [...(q ? [] : [".."]), ...dirs.all.filter((n) => n.toLowerCase().includes(q))];
+    // FR-119 pen 80: going up sits last, under the matches
+    return [...dirs.all.filter((n) => n.toLowerCase().includes(q)), ...(q ? [] : [".."])];
   });
   async function openDirs(pane: number) {
     const dir = meta[pane]?.cwd ?? homePath;
@@ -1002,6 +1003,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       dirs.sel = (dirs.sel + (e.key === "ArrowDown" ? 1 : n - 1)) % Math.max(1, n);
       tick().then(() => document.querySelector(".dirs .opt.on")?.scrollIntoView({ block: "nearest" }));
     } else if (e.key === "Enter") (e.preventDefault(), cdTo(dirItems[dirs.sel]));
+    else if (e.key === "Backspace" && !dirs.q) (e.preventDefault(), cdTo("..")); // pen 80: ⌫ on an empty search goes up
     else if (e.key === "Escape") (e.preventDefault(), (dirs = null));
   }
   /// FR-61 variant C: `cl…` in the input = one suggestion per Claude account; first selected = the workspace default account
@@ -4122,13 +4124,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 {#if dirs?.pane === pane}
                   <div class="mention complist acct dirs" role="listbox" aria-label={tt("ed.pickFolder")}>
                     <!-- svelte-ignore a11y_autofocus -->
-                    <input class="dq" placeholder={tt("ed.findFolder")} bind:value={dirs.q} autofocus spellcheck="false" autocapitalize="off"
-                      onkeydown={dirsKey} oninput={dirsInput} onblur={() => (dirs = null)} />
+                    <span class="dqw"><input class="dq" placeholder={tt("ed.findFolder")} bind:value={dirs.q} autofocus spellcheck="false" autocapitalize="off"
+                      onkeydown={dirsKey} oninput={dirsInput} onblur={() => (dirs = null)} /><small>{tt("ed.inDir", { dir: short(dirs.dir) })}</small></span>
                     {#each dirItems as n, i (n)}
-                      <button class="opt" class:on={i === dirs.sel} role="option" aria-selected={i === dirs.sel}
+                      <button class="opt" class:on={i === dirs.sel} class:up={n === ".."} role="option" aria-selected={i === dirs.sel}
                         onpointerdown={(e) => e.preventDefault()} onclick={() => cdTo(n)}>
                         <span class="ico" aria-hidden="true">{#if n === ".."}↑{:else}{@render icon("folder")}{/if}</span>
-                        <span>{n === ".." ? `.. (${tt("ed.parent")})` : n}</span><span></span>
+                        <span>{n === ".." ? tt("ed.upTo", { name: dirs.dir.split("/").slice(-2, -1)[0] || "/" }) : n}</span><span class="keys">{i === dirs.sel ? tt("ed.cdHint") : ""}</span>
                       </button>
                     {/each}
                     {#if !dirItems.length}<span class="keys">{tt("ed.noFolder")}</span>{/if}
@@ -5537,6 +5539,24 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     cursor: pointer;
   }
   /* FR-59: pemilih folder */
+  .dirs .dqw {
+    position: relative;
+    display: flex;
+  }
+  .dirs .dqw input {
+    flex: 1;
+  }
+  .dirs .dqw small {
+    position: absolute;
+    top: 50%;
+    right: 10px;
+    color: var(--muted);
+    transform: translateY(-50%);
+    pointer-events: none;
+  }
+  .dirs .opt.up {
+    border-top: 1px solid var(--line);
+  }
   .dirs .dq {
     margin: 2px 2px 4px;
     padding: 6px 8px;
