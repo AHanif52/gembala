@@ -38,8 +38,8 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -yq zsh vim netcat-openbsd
           zsh -c 'autoload -U compaudit; compaudit' | xargs -r sudo chmod go-w
-      - run: cargo clippy -q -p gembala --all-targets -- -D warnings
-      - run: cargo test -q -p gembala
+      - run: cargo clippy -q -p gembala -p gembala-link --all-targets -- -D warnings
+      - run: cargo test -q -p gembala -p gembala-link
   audit:
     # TECH 18: known-vulnerable or wrongly licensed crates fail the build (deny.toml). A new advisory can turn main red
     # without a code change; that is the point, fix by updating the crate or an `ignore` with its reason in deny.toml.
@@ -64,6 +64,8 @@ jobs:
           node-version: 24
       - working-directory: ui
         run: npm ci --ignore-scripts && npm run check && npm test && npm audit --omit=dev --audit-level=high
+      - working-directory: mobile
+        run: npm ci --ignore-scripts && npm run check && npm test && npm run build && npm audit --omit=dev --audit-level=high
   bundle-linux:
     # FR-98 stage 2: the bundle has to build on both architectures. Ubuntu 22.04 keeps the glibc old enough to run on
     # newer distros. Artifacts only; the release matrix is stage 6.

@@ -1,0 +1,289 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { openUrl } from "@tauri-apps/plugin-opener";
+  import { cancel, Format, requestPermissions, scan } from "@tauri-apps/plugin-barcode-scanner";
+  import Icon from "./Icon.svelte";
+  import PaneView from "./PaneView.svelte";
+  import { call, cancelPair, confirm, forget, net, open, pair, start, type Pane } from "./net.svelte";
+  import { ago, clock, err, t } from "./text";
+
+  // the hash is the route, so Android's back button (webview history) walks the screens
+  let route = $state(location.hash.slice(1));
+  let now = $state(Date.now());
+  let toast = $state("");
+  let link = $state("");
+  let scanning = $state(false);
+  let dialing = $state(false);
+  let sure = $state(false);
+  let timer = 0;
+
+  const go = (r: string, swap = false) => (swap ? location.replace(`#${r}`) : (location.hash = r));
+  const say = (s: string) => ((toast = s), clearTimeout(timer), (timer = setTimeout(() => (toast = ""), 3500) as unknown as number));
+
+  onMount(() => {
+    start();
+    addEventListener("hashchange", () => ((route = location.hash.slice(1)), (sure = false)));
+    const i = setInterval(() => (now = Date.now()), 1000);
+    return () => clearInterval(i);
+  });
+
+  const st = $derived(net.state);
+  const cur = $derived(net.machines.find((m) => m.id === net.cur));
+  const part = $derived(route.split("/"));
+  const pane = $derived(part[0] === "pane" ? st?.panes.find((p) => p.id === +part[1]) : undefined);
+  const ORDER = ["blocked", "working", "done", "idle"];
+  const rank = (p: Pane) => (ORDER.includes(p.status) ? p.status : p.status === "unknown" ? "working" : "idle");
+  const need = $derived((st?.panes ?? []).filter((p) => p.status === "blocked").sort((a, b) => a.at - b.at));
+  const groups = $derived.by(() => {
+    const g = new Map<string, Pane[]>();
+    for (const p of st?.panes ?? []) if (p.status !== "blocked") g.set(p.ws, [...(g.get(p.ws) ?? []), p]);
+    return [...g].map(([ws, panes]) => ({ name: st?.names[ws] ?? "", panes }));
+  });
+  const count = (k: string) => (st?.panes ?? []).filter((p) => rank(p) === k).length;
+  const adding = $derived(route === "add" || (net.ready && !net.machines.length));
+
+  async function dial(url: string) {
+    dialing = true;
+    await pair(url.trim());
+    dialing = false;
+    if (net.words) link = "";
+  }
+  async function look() {
+    net.pairErr = "";
+    try {
+      if ((await requestPermissions()) !== "granted") return say(t("err.no_camera"));
+      scanning = true;
+      document.documentElement.classList.add("scan");
+      const r = await scan({ windowed: true, formats: [Format.QRCode] });
+      done();
+      await dial(r.content);
+    } catch {
+      if (scanning) say(t("err.no_camera"));
+      done();
+    }
+  }
+  function done() {
+    scanning = false;
+    document.documentElement.classList.remove("scan");
+  }
+  // a fresh pairing lands on the list
+  let was = 0;
+  $effect(() => {
+    if (net.machines.length > was && was + 1 === net.machines.length && route === "add") go("", true);
+    was = net.machines.length;
+  });
+
+  // "Obrolan baru" (A168)
+  let opts = $state<{ workspaces: { id: string; name: string }[]; agents: { id: string; name: string; permission: string }[] } | null>(null);
+  let ws = $state("");
+  let agent = $state("");
+  let first = $state("");
+  let starting = $state(false);
+  $effect(() => {
+    if (route !== "new" || !net.up) return;
+    call("options").then((o) => {
+      opts = o;
+      if (!o.workspaces.some((w: any) => w.id === ws)) ws = o.workspaces[0]?.id ?? "";
+      if (!o.agents.some((a: any) => a.id === agent)) agent = o.agents[0]?.id ?? "";
+    }).catch((e) => say(err(e)));
+  });
+  async function begin() {
+    if (starting || !first.trim()) return;
+    starting = true;
+    try {
+      const r = await call("start", { ws, agent, text: first.trim() });
+      first = "";
+      go(`pane/${r.pane}/chat`, true);
+    } catch (e) {
+      say(err(e));
+    } finally {
+      starting = false;
+    }
+  }
+  const ICON: Record<string, string> = { claude: "✳", codex: "◎", omp: "π", opencode: "▣", gemini: "✦", agy: "△", commandcode: "⌘" };
+</script>
+
+{#snippet item(p: Pane)}
+  <button class="row" onclick={() => go(`pane/${p.id}/${p.agent ? "chat" : "term"}`)}>
+    <span class="ag">{p.agent ? (ICON[p.agent] ?? "◇") : ">_"}</span>
+    <span class="grow"><span class="b cut block">{p.title}</span><span class="mute cut block">{p.last ?? p.name}</span></span>
+    <span class="right {rank(p)}"><span class="block small"><span class="dot"></span>{t(`st.${p.status}`)}</span><span class="mute block">{ago(p.at, now)}</span></span>
+  </button>
+{/snippet}
+
+{#if scanning}
+  <div class="screen aim">
+    <div class="frame"></div>
+    <p>{t("add.aim")}</p>
+    <button class="btn" onclick={() => (done(), void cancel())}>{t("cancel")}</button>
+  </div>
+{:else if net.words}
+  <div class="screen">
+    <header class="head"><button class="icon" aria-label={t("back")} onclick={() => cancelPair().then(() => open())}><Icon n="back" /></button><b>{t("pair.title")}</b></header>
+    <div class="scroll stack">
+      <div class="card pad stack">
+        <div><b>{net.words.name}</b><div class="mute">{t("pair.via")}</div></div>
+        <div>{t("pair.same")}</div>
+        <div class="words">{#each net.words.words as w}<span class="mono">{w}</span>{/each}</div>
+      </div>
+    </div>
+    <div class="stack foot">
+      <button class="btn pri" disabled={net.words.sent} onclick={confirm}>{t(net.words.sent ? "pair.wait" : "pair.ok")}</button>
+      <button class="btn" onclick={() => cancelPair().then(() => open())}>{t("pair.no")}</button>
+    </div>
+  </div>
+{:else if adding}
+  <div class="screen">
+    {#if net.machines.length}<header class="head"><button class="icon" aria-label={t("back")} onclick={() => history.back()}><Icon n="back" /></button></header>{/if}
+    <div class="scroll stack">
+      <div><h1>{t("add.title")}</h1><p class="mute">{t("add.sub")}</p></div>
+      {#if net.pairErr}
+        <div class="card pad" role="alert"><b>{t(net.pairErr === "bad_code" ? "old.title" : "pair.title")}</b><div class="mute">{net.pairErr === "bad_code" ? t("old.sub") : err(net.pairErr)}</div></div>
+      {/if}
+      <div class="card">
+        <div class="row"><span class="num">1</span><span class="grow"><b>{t("add.s1")}</b><span class="mute block">{t("add.s1s")}</span></span></div>
+        <div class="row"><span class="num">2</span><span class="grow"><b>{t("add.s2")}</b><span class="mute block">{t("add.s2s")}</span></span></div>
+      </div>
+      <button class="btn pri" disabled={dialing} onclick={look}>{t(dialing ? "add.connecting" : "add.scan")}</button>
+      <button class="btn" onclick={() => openUrl("https://play.google.com/store/apps/details?id=com.tailscale.ipn").catch(() => {})}>{t("add.ts")}</button>
+      <form class="stack" onsubmit={(e) => (e.preventDefault(), void dial(link))}>
+        <input class="field" bind:value={link} placeholder={t("add.paste")} aria-label={t("add.paste")} autocapitalize="off" autocomplete="off" spellcheck="false" />
+        {#if link.trim()}<button class="btn" disabled={dialing}>{t("add.go")}</button>{/if}
+      </form>
+    </div>
+  </div>
+{:else if pane}
+  {#key pane.id}
+    <PaneView {pane} tab={part[2] ?? "chat"} ontab={(k) => go(`pane/${pane.id}/${k}`, true)} onback={() => (history.length > 1 ? history.back() : go("", true))} {say} {now} />
+  {/key}
+{:else if part[0] === "pane" && net.up}
+  <div class="screen"><header class="head"><button class="icon" aria-label={t("back")} onclick={() => go("", true)}><Icon n="back" /></button></header><div class="scroll mute">{t("pane.gone")}</div></div>
+{:else if route === "new"}
+  <div class="screen">
+    <header class="head"><button class="icon" aria-label={t("back")} onclick={() => history.back()}><Icon n="back" /></button><div><b>{t("home.new")}</b><div class="mute">{st?.machine}</div></div></header>
+    <div class="scroll">
+      {#if opts}
+        <h2>{t("new.ws")}</h2>
+        <div class="card" role="radiogroup" aria-label={t("new.ws")}>{#each opts.workspaces as w (w.id)}<button class="row" role="radio" aria-checked={ws === w.id} class:sel={ws === w.id} onclick={() => (ws = w.id)}><span class="grow">{w.name}</span>{#if ws === w.id}<Icon n="ok" />{/if}</button>{/each}</div>
+        <h2>{t("new.agent")}</h2>
+        <div class="card" role="radiogroup" aria-label={t("new.agent")}>{#each opts.agents as a (a.id)}<button class="row" role="radio" aria-checked={agent === a.id} class:sel={agent === a.id} onclick={() => (agent = a.id)}><span class="ag">{ICON[a.id] ?? "◇"}</span><span class="grow">{a.name}</span>{#if agent === a.id}<Icon n="ok" />{/if}</button>{:else}<div class="row mute">{t("new.none")}</div>{/each}</div>
+        {#if agent}<div class="card perm"><div class="row"><Icon n="lock" /><span class="grow">{t("new.perm", { p: opts.agents.find((a) => a.id === agent)?.permission || "default" })}<span class="mute block">{t("new.permsub")}</span></span></div></div>{/if}
+      {/if}
+    </div>
+    <form class="write" onsubmit={(e) => (e.preventDefault(), void begin())}>
+      <textarea class="field" rows="2" bind:value={first} placeholder={t("new.what")} aria-label={t("new.what")}></textarea>
+      <button class="icon" aria-label={t("pane.send")} disabled={!net.up || starting || !ws || !agent || !first.trim()}><Icon n="up" /></button>
+    </form>
+  </div>
+{:else if net.ready}
+  <div class="screen">
+    <div class="scroll">
+      {#if net.revoked && route !== "machines"}
+        <h1>{t("tab.agent")}</h1>
+        <div class="card pad stack gap" role="alert">
+          <b>{t("gone.title", { m: cur?.name ?? "" })}</b><span class="mute">{t("gone.sub")}</span>
+          <button class="btn pri" onclick={() => go("add")}>{t("gone.again")}</button>
+          <button class="btn" onclick={() => forget(net.revoked)}>{t("gone.drop")}</button>
+        </div>
+      {:else if route === "machines"}
+        <h1>{t("tab.machine")}</h1>
+        <div class="stack gap">
+          {#each net.machines as m (m.id)}
+            <button class="card row" onclick={() => (void open(m.id), go("", true))}>
+              <Icon n="machine" />
+              <span class="grow"><b>{m.name}</b><span class="mute block">{m.id !== net.cur ? t("m.tap") : net.up ? t("m.now", { n: net.ms }) : t("m.off")}</span></span>
+              {#if m.id === net.cur && st}<span class="mute">{t("m.agents", { n: st.panes.filter((p) => p.agent).length })}</span>{/if}
+            </button>
+          {/each}
+          <button class="btn" onclick={() => ((net.pairErr = ""), go("add"))}>{t("m.add")}</button>
+        </div>
+      {:else if route === "settings"}
+        <h1>{t("tab.set")}</h1>
+        <h2>{t("set.phone")}</h2>
+        <div class="card">
+          <div class="row"><span class="grow">{t("set.lock")}</span><span class="done">{t("set.always")}</span></div>
+          <div class="row"><span class="grow">{t("set.theme")}</span><span class="mute">{t("set.follow")}</span></div>
+        </div>
+        <p class="mute">{t("set.tg")}</p>
+        {#if st}
+          <h2>{t("set.may")}</h2>
+          <div class="card">{#each ["answer", "start", "type"] as k}<div class="row"><span class="grow">{t(`set.${k}`)}</span><span class={st.write ? "done" : "mute"}>{t(st.write ? "set.yes" : "set.no")}</span></div>{/each}</div>
+          <p class="mute">{t("set.mac", { m: st.machine })}</p>
+        {/if}
+        {#if cur}
+          <button class="btn no" onclick={() => (sure ? forget(cur.id).then(() => go("", true)) : (sure = true))}>{sure ? t("set.dropsure") : t("set.drop", { m: cur.name })}</button>
+          <p class="mute">{t("set.dropsub")}</p>
+        {/if}
+      {:else}
+        <h1>{t("tab.agent")}</h1>
+        <div class="mute"><span class="dot" style:color={net.up ? "var(--green)" : "var(--red)"}></span>{cur?.name}{net.up ? "" : `, ${t("m.off")}`}</div>
+        {#if !net.up && (net.retry || net.fatal)}
+          <div class="card pad stack gap">
+            <b>{t("off.title", { m: cur?.name ?? "" })}</b>
+            <span class="mute">{net.fatal ? err(net.fatal) : `${net.seen ? t("off.last", { t: clock(net.seen / 1000) }) : ""} ${t("off.sub")}`}</span>
+            {#if !net.fatal}<ul class="mute"><li>{t("off.ts")}</li><li>{t("off.sleep")}</li></ul>{/if}
+            <button class="btn pri" onclick={() => open()}>{t("off.retry")}</button>
+            {#if net.retry}<div class="mute center">{t("off.auto", { n: net.retry })}</div>{/if}
+          </div>
+          {#if st}<h2>{t("off.state", { t: clock(net.seen / 1000) })}</h2>{/if}
+        {:else if st?.panes.length}
+          <div class="bar">{#each ORDER as k}{#each { length: count(k) }}<i class={k}></i>{/each}{/each}</div>
+          <div class="sum"><span class="blocked">{t("home.need", { n: count("blocked") })}</span><span class="working">{t("home.work", { n: count("working") })}</span><span class="done">{t("home.done", { n: count("done") })}</span><span class="mute">{t("home.idle", { n: count("idle") })}</span></div>
+        {/if}
+        <div class:dim={!net.up}>
+          {#each need as p (p.id)}
+            <div class="card need">
+              <div class="top"><span class="ag">{ICON[p.agent ?? ""] ?? "◇"}</span><span class="grow"><span class="b block cut">{p.title}</span><span class="mute">{[st?.names[p.ws], t(p.dialog?.question && !p.dialog.ask ? "home.asks" : "home.wants")].filter(Boolean).join(", ")}</span></span><span class="blocked small">{ago(p.at, now)}</span></div>
+              {#if p.dialog?.ask || p.dialog?.question}<div class="mono code">{p.dialog.ask || p.dialog.question}</div>{/if}
+              <button class="btn warn" onclick={() => go(`pane/${p.id}/chat`)}>{t("home.see")}</button>
+            </div>
+          {/each}
+          {#each groups as g}
+            <h2>{g.name || "—"}</h2>
+            <div class="card">{#each g.panes as p (p.id)}{@render item(p)}{/each}</div>
+          {/each}
+          {#if net.up && st && !st.panes.length}<p class="mute">{t("home.none", { m: cur?.name ?? "" })}</p>{/if}
+        </div>
+      {/if}
+    </div>
+    {#if route === "" && net.up && st?.write}<button class="fab" onclick={() => go("new")}><Icon n="plus" />{t("home.new")}</button>{/if}
+    <nav>
+      {#each [["", "agent"], ["machines", "machine"], ["settings", "set"]] as [r, k]}
+        <button class:on={route === r} aria-current={route === r ? "page" : undefined} onclick={() => go(r, true)}><span><Icon n={k} /></span>{t(`tab.${k}`)}</button>
+      {/each}
+    </nav>
+  </div>
+{/if}
+{#if toast}<div class="toast" role="status">{toast}</div>{/if}
+
+<style>
+  .block { display: block; }
+  .small { font-size: 13px; }
+  .center { text-align: center; }
+  .pad { padding: 16px; }
+  .gap { margin-top: 14px; }
+  .dim { opacity: 0.55; pointer-events: none; }
+  .foot { padding: 8px 16px 16px; }
+  .ag { display: grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: 8px; background: var(--chip); font-size: 15px; }
+  .num { display: grid; flex: none; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--chip); font-size: 13px; }
+  .words { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .words span { padding: 12px; border-radius: 12px; background: var(--chip); font-size: 18px; font-weight: 600; text-align: center; }
+  .bar { display: flex; gap: 4px; margin: 14px 0 6px; }
+  .bar i { flex: 1; height: 8px; border-radius: 4px; background: currentColor; }
+  .sum { display: flex; justify-content: space-between; font-size: 13px; }
+  .need { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; padding: 14px; border-color: var(--yellow-line); background: var(--yellow-bg); }
+  .top { display: flex; align-items: center; gap: 12px; }
+  .code { padding: 10px 12px; border-radius: 10px; background: var(--term); font-size: 14px; }
+  .sel { background: color-mix(in srgb, var(--pri) 18%, transparent); }
+  .perm { margin-top: 16px; color: var(--mute); }
+  ul { margin: 0; padding-left: 20px; }
+  nav { display: flex; border-top: 1px solid var(--line); background: var(--card); }
+  nav button { display: flex; flex: 1; flex-direction: column; align-items: center; gap: 4px; padding: 10px 0; color: var(--mute); font-size: 12px; }
+  nav span { display: grid; place-items: center; width: 60px; height: 30px; border-radius: 15px; }
+  nav .on { color: var(--fg); font-weight: 600; }
+  nav .on span { background: color-mix(in srgb, var(--pri) 30%, transparent); color: var(--blue); }
+  .fab { position: fixed; right: 16px; bottom: calc(92px + env(safe-area-inset-bottom)); display: flex; align-items: center; gap: 10px; height: 56px; padding: 0 20px; border-radius: 16px; background: var(--pri); color: #fff; font-weight: 600; box-shadow: 0 4px 16px #0006; }
+  .aim { align-items: center; justify-content: center; gap: 20px; padding: 24px; }
+  .aim p { padding: 8px 14px; border-radius: 10px; background: #000a; color: #fff; }
+  .frame { width: 240px; height: 240px; border: 3px solid #fff; border-radius: 24px; }
+</style>
