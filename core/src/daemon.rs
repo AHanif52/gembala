@@ -4334,6 +4334,16 @@ fn claude_saved(home: &std::path::Path, id: &str) -> bool {
         .any(|p| p.path().join(format!("{id}.jsonl")).is_file())
 }
 
+const COALESCE_WINDOW: Duration = Duration::from_millis(16);
+const COALESCE_MAX: usize = 256 << 10;
+
+/// `poll(2)` with no wait: is there already output on the PTY master (or has the slave closed)?
+fn readable_now(f: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut p = libc::pollfd { fd: f.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    unsafe { libc::poll(&mut p, 1, 0) > 0 }
+}
+
 /// PTY output → grid + every subscriber. Ends when the pane shell exits.
 fn pump(st: Arc<State>, id: u64, pane: Arc<Pane>, mut pty: Pty, mut marks: mark::MarkFilter) {
     let Ok(terminal) = pane.terminal() else { return };
@@ -4346,8 +4356,27 @@ fn pump(st: Arc<State>, id: u64, pane: Arc<Pane>, mut pty: Pty, mut marks: mark:
             Err(_) => break, // EIO: slave tertutup
         };
         // SEC-40: markers without this pane's nonce are neutralized here, the rest of the daemon only sees real ones
-        let data = marks.feed(&buf[..n]);
+        let mut data = marks.feed(&buf[..n]);
         let mut v = terminal.view.lock().unwrap();
+        // jalur1 item 3: output that is already waiting joins this read (<=16 ms, <=256 KiB, same lock hold so an attach
+        // never sees half a batch): the grid and the subscribers get one `pane.output` per burst instead of one per read.
+        // A quiet pane never waits: `poll` with 0 ms says nothing is pending and the batch goes out at once.
+        let t0 = std::time::Instant::now();
+        let mut eof = false;
+        while data.len() < COALESCE_MAX && t0.elapsed() < COALESCE_WINDOW && readable_now(&pty.master) {
+            match (&pty.master).read(&mut buf) {
+                Ok(0) => {
+                    eof = true;
+                    break;
+                }
+                Ok(n) => data.extend_from_slice(&marks.feed(&buf[..n])),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    eof = true;
+                    break;
+                }
+            }
+        }
         // FR-56: manual agent has exited = summary block first, then the shell output (prompt) shows below it
         // ponytail: the agent's last output read together with the prompt in one read doesn't reach the session log
         if pane.manual.lock().unwrap().is_some() && pty::busy(&terminal.master, terminal.sid).is_none() {
@@ -4362,6 +4391,9 @@ fn pump(st: Arc<State>, id: u64, pane: Arc<Pane>, mut pty: Pty, mut marks: mark:
             rest = &rest[pos + len..];
         }
         emit(&mut v, &pane, id, rest);
+        if eof {
+            break;
+        }
     }
     let code = pty.child.wait().ok().and_then(|s| s.code());
     st.panes.lock().unwrap().remove(&id);
