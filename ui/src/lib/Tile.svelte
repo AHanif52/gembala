@@ -2,14 +2,13 @@
   // One pane = one xterm attached to the daemon (FR-1, FR-2), plus FR-34 to 36, 41.
   import { onMount, tick } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
-  import { listen } from "@tauri-apps/api/event";
   import { Terminal, type IMarker, type ITheme } from "@xterm/xterm";
   import { FitAddon } from "@xterm/addon-fit";
   import { SearchAddon } from "@xterm/addon-search";
   import { WebLinksAddon } from "@xterm/addon-web-links";
   import { Unicode11Addon } from "@xterm/addon-unicode11";
   import "@xterm/xterm/css/xterm.css";
-  import { call, b64, unb64 } from "./daemon";
+  import { call, b64, unb64, onPane } from "./daemon";
   import { errText, i18n, t, tn } from "./i18n/state.svelte";
   import { safeResume } from "./resume";
   import { encodeKey, onCsi } from "./kitty";
@@ -670,8 +669,7 @@
       if (e.event === "pane.lag") void doAttach();
       if (e.event === "pane.exit") onexit(pane);
     };
-    const unlisten = listen<any>("daemon", ({ payload }) => {
-      if (payload.params?.pane !== pane) return;
+    const unlisten = onPane(pane, (payload) => {
       if (payload.event === "pane.attached") return void ((synced = true), early.splice(0));
       if (attached && synced) onEvent(payload);
       else early.push(payload);
