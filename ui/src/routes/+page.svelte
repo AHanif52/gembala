@@ -16,6 +16,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import type { IconName } from "$lib/Icon.svelte";
   import Changes from "$lib/Changes.svelte";
   import MdPanel from "$lib/MdPanel.svelte";
+  import FolderPanel from "$lib/FolderPanel.svelte";
   import { canSwitch, fileKind } from "$lib/md";
   import { placeMd } from "$lib/finder";
   import OutputView from "$lib/OutputView.svelte";
@@ -244,6 +245,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let rich = $state<{ pane: number; text: string; files?: string[]; error?: string; args?: any } | null>(null); // FR-14; files = attachment chips (pen 04)
   let changes = $state<{ pane: number; diff: any; turns?: any[]; turn?: number | null; ask?: any; act?: any } | null>(null); // FR-22, FR-70, FR-23
   let mdPanel = $state<{ pane: number; path: string } | null>(null);
+  /// FR-126: Panel Folder of a pane; `dir` null = the pane's folder now. A file opened from it shows in the md panel
+  /// on top, and closing that comes back to the list.
+  let folderPanel = $state<{ pane: number; dir: string | null } | null>(null);
   let mdRaw = $state(false);
   let mdDirty = $state(false);
   let mdEditing = $state(false);
@@ -859,6 +863,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const m: MItem[] = [[tt("chip.attach"), async () => attach(pane, await invoke<string[]>("pick_files"), true)]];
     if (g?.repo && g.files) m.push([`${tt("chip.diffTip", { key: combo("pane.diff.toggle") })} · ${g.files}`, () => openChanges(pane)]);
     m.push([`${tt("toolbar.chip.rich_input")} ${combo("pane.input.rich")}`, () => openRich(pane)]);
+    m.push([tt("folder.toggle"), () => toggleFolder(pane)]);
     if (meta[pane]?.cwd) m.push([`${tt("chip.copyCwd")} · ${short(meta[pane].cwd)}`, () => copy(meta[pane]?.cwd ?? "")]);
     if (g?.repo && g.branch) m.push([`${tt("chip.branch")} ${g.branch}`, () => copy(g.branch)]);
     m.push([tt("set.title"), () => (settingsOpen = true)]);
@@ -1344,7 +1349,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
 
   async function openChanges(pane: number) {
-    mdPanel = null;
+    mdPanel = null; folderPanel = null;
     if (changes) return void (changes = null);
     loadChanges(pane);
   }
@@ -1359,6 +1364,14 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     panelW = Math.min(innerWidth * 0.7, Math.max(panelW, 620));
     changes = null; drawer = false; mdRaw = false;
     mdPanel = { pane, path };
+  }
+
+  function toggleFolder(pane: number) {
+    if (folderPanel?.pane === pane && !mdPanel) return void (folderPanel = null);
+    if (mdPanel && !canSwitch(mdDirty)) return; // unsaved Markdown stays in front; its own question handles leaving
+    panelW = Math.min(innerWidth * 0.7, Math.max(panelW, 560));
+    changes = null; drawer = false; mdPanel = null; mdRaw = false; mdEditing = false;
+    folderPanel = { pane, dir: null };
   }
 
   /// FR-112: .md files from Finder (Open With, Dock drop) wait in Rust until the layout is restored. The panel is
@@ -1478,7 +1491,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   // FR-99 P2: the message drawer is a column, not a layer over the pane (it used to cover the cards' buttons, A2 no 7).
   // The grid narrows by its width like it does for the changes panel, so every card stays clickable.
   const drawerW = 360;
-  const rightPad = $derived((changes ? panelW : mdPanel ? (mdEditing ? Math.min(innerWidth * 0.7, 900) : panelW) : 0) + (drawer ? drawerW : 0));
+  const rightPad = $derived((changes ? panelW : mdPanel ? (mdEditing ? Math.min(innerWidth * 0.7, 900) : panelW) : folderPanel ? panelW : 0) + (drawer ? drawerW : 0));
   $effect(() => {
     const f = tab?.focus;
     if (changes && f !== undefined && f !== changes.pane && !dead[f]) loadChanges(f);
@@ -3736,7 +3749,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   {:else if c === "rich_input"}
     <button class="chip box c-rich" onclick={() => openRich(pane)}>{@render icon("rich")}{tt("chip.rich")} <span class="n">{combo("pane.input.rich")}</span></button>
   {:else if c === "cwd"}
-    <span class="chip box quiet c-cwd" title={meta[pane]?.cwd ?? ""}>{@render icon("folder")}{short(meta[pane]?.cwd) || "~"}</span>
+    <button class="chip box quiet c-cwd" class:on={folderPanel?.pane === pane} title="{meta[pane]?.cwd ?? ""} · {tt("folder.toggle")}" aria-pressed={folderPanel?.pane === pane} onclick={() => toggleFolder(pane)}>{@render icon("folder")}{short(meta[pane]?.cwd) || "~"}</button>
   {:else if c === "branch" && g?.repo && g.branch}
     <!-- the branch isn't cut; the folder gives way (TECH 19 #9) -->
     <span class="chip box c-branch">{@render icon("branch")}{g.branch}{g.ahead ? ` ↑${g.ahead}` : ""}{g.behind ? ` ↓${g.behind}` : ""}</span>
@@ -4525,6 +4538,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   {/if}
   {#if mdPanel}
     <MdPanel pane={mdPanel.pane} path={mdPanel.path} width={mdEditing ? Math.min(innerWidth * 0.7, 900) : panelW} raw={mdRaw} switchAsk={mdSwitchAsk} onswitch={(choice: "save" | "discard" | "cancel", save: () => Promise<boolean>, discard: () => void) => resolveMdSwitch(choice, save, discard)} onmode={(edit: boolean) => (mdEditing = edit)} onraw={() => (mdRaw = !mdRaw)} ondirty={(dirty: boolean) => (mdDirty = dirty)} onopen={(path: string) => openMd(mdPanel!.pane, path)} onclose={() => ((mdPanel = null), (mdRaw = false), (mdEditing = false))} />
+  {:else if folderPanel && !dead[folderPanel.pane]}
+    {@const fp = folderPanel}
+    <FolderPanel pane={fp.pane} host={hostOf(fp.pane)?.name ?? null} cwd={meta[fp.pane]?.cwd ?? ""} dir={fp.dir} width={panelW}
+      onnav={(dir: string | null) => (folderPanel = { pane: fp.pane, dir })} onopen={(path: string) => openMd(fp.pane, path)}
+      onsend={(path: string) => attach(fp.pane, [path], true)} onclose={() => (folderPanel = null)} />
   {/if}
   {#if mdPicker && tab}<div class="md-picker-backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && (mdPicker = false)}><div class="md-picker-dialog" role="dialog" aria-modal="true" aria-label={tt("md.open")}><form class="md-picker" onsubmit={(e) => { e.preventDefault(); const path = mdPickerPath.trim(); mdPicker = false; if (path) openMd(tab!.focus, path); }}><label for="md-picker-path">{tt("md.pathAsk")}</label><input id="md-picker-path" bind:value={mdPickerPath} onkeydown={(e) => e.key === "Escape" && (mdPicker = false)} /><div><button type="button" onclick={() => (mdPicker = false)}>{tt("common.cancel")}</button><button type="submit">{tt("md.open")}</button></div></form></div></div>{/if}
   {#if cfg?.errors.length && cfgSeen !== JSON.stringify(cfg.errors)}
@@ -6139,6 +6157,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   .chip.box.quiet {
     max-width: 40%;
+  }
+  .chip.box.c-cwd.on {
+    border-color: var(--accent);
   }
   .ic {
     flex: none;
