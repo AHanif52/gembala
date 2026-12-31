@@ -2483,7 +2483,9 @@ fn group_scan(st: &State) {
     if LAP.with(|l| { l.set(l.get() + 1); l.get() % 5 != 0 }) {
         return;
     }
-    let alive: HashMap<u64, bool> = st.panes.lock().unwrap().iter().map(|(id, p)| (*id, p.agent_name().is_some())).collect();
+    // a closing pane loses its agent a moment before it is gone itself: the reason is that it was closed
+    let alive: HashMap<u64, bool> =
+        st.panes.lock().unwrap().iter().filter(|(_, p)| !p.closing.load(Ordering::Relaxed)).map(|(id, p)| (*id, p.agent_name().is_some())).collect();
     let flushes = {
         let mut eng = st.engine.lock().unwrap();
         let mut out = eng.fail_where(|m| match alive.get(&m.to) {
