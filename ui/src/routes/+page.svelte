@@ -4810,9 +4810,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   {/if}
   {#if wtDel}
     <div class="confirm wtdlg" role="alertdialog" aria-label={tt("wtdel.aria")}>
-      <b>{tt("wtdel.title", { dir: home(wtDel.dir) })}</b>
-      <span class="m">{tt("wtdel.sub")}</span>
-      <pre class="files">{wtDel.files.slice(0, 30).join("\n")}{wtDel.files.length > 30 ? `\n${ttn("chg.more", wtDel.files.length - 30)}` : ""}</pre>
+      <!-- FR-119 pen 107: question title, one row per lost file, what stays -->
+      <b title={home(wtDel.dir)}>{tt("wtdel.title", { dir: wtDel.dir.split("/").pop() ?? "" })}</b>
+      <span class="m">{ttn("wtdel.sub", wtDel.files.length)}</span>
+      <div class="wfiles">{#each wtDel.files.slice(0, 30) as f (f)}<code>{f}</code>{/each}{#if wtDel.files.length > 30}<span class="m">{ttn("chg.more", wtDel.files.length - 30)}</span>{/if}</div>
+      <span class="wkeep">{@render icon("branch")} {tt("wtdel.keep")}</span>
       <span class="acts">
         <button class="mini" onclick={() => (wtDel = null)}>{tt("common.cancel")}</button>
         <button class="mini danger" onclick={() => ((wtDel = null), wtForce())}>{tt("wtdel.go")}</button>
@@ -6641,6 +6643,31 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   .tpltask textarea {
     resize: vertical;
+  }
+  .wfiles {
+    display: flex;
+    flex-direction: column;
+    max-height: 240px;
+    overflow: auto;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+  .wfiles > * {
+    padding: 8px 12px;
+    font-size: 12px;
+  }
+  .wfiles > * + * {
+    border-top: 1px solid var(--line);
+  }
+  .wkeep {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    color: var(--muted);
+    font-size: 12px;
   }
   .handdlg .hrow {
     display: grid;
