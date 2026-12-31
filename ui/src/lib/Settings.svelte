@@ -1759,7 +1759,7 @@
     width: 220px;
   }
   .krow kbd.custom {
-    border-color: #3b82f6;
+    border-color: var(--accent);
   }
   .kacts {
     display: flex;

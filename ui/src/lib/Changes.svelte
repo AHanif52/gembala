@@ -373,7 +373,7 @@
     background: #4a4a4a;
   }
   .trow.on .tdot {
-    background: #3b82f6;
+    background: var(--accent);
   }
   .ttl {
     overflow: hidden;

@@ -119,7 +119,7 @@
     border-radius: 50%;
     background: var(--line);
   }
-  .need .dot.blocked, .need .dot.permission, .need .dot.answer, .need .dot.password { background: var(--tx-amber); }
+  .need .dot.blocked, .need .dot.permission, .need .dot.answer, .need .dot.password { background: var(--dot-amber); }
   .need .dot.approve { background: var(--tx-purple); }
   .aico {
     display: inline-block;

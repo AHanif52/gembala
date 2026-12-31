@@ -41,8 +41,15 @@ for (const [name, t] of Object.entries(themes)) {
     const low = pairs.map(([a, b]) => ({ a, b, r: contrast(t[a], t[b]) })).filter((p) => p.r < 4.5);
     assert.deepEqual(low, []);
   });
-  test(`${name}: accent lines reach 3:1`, () => {
-    for (const s of ["--bg", "--side", "--card"]) assert.ok(contrast(t["--accent"], t[s]) >= 3, s);
+  test(`${name}: accent lines and status dots reach 3:1`, () => {
+    for (const k of ["--accent", "--dot-amber"]) for (const s of ["--bg", "--side", "--card"]) assert.ok(contrast(t[k], t[s]) >= 3, `${k} on ${s}`);
+  });
+  test(`${name}: the terminal uses the theme's background and its colors are readable`, () => {
+    const tile = readFileSync(new URL("lib/Tile.svelte", src), "utf8");
+    const body = tile.slice(tile.indexOf(`const ${name.toUpperCase()}: ITheme`)).split("};")[0];
+    const c = Object.fromEntries([...body.matchAll(/(\w+): "(#[0-9a-f]{6})"/g)].map((m) => [m[1], m[2]]));
+    assert.equal(c.background, t["--bg"]);
+    assert.deepEqual(Object.entries(c).filter(([k, v]) => !/background|cursor|black$/i.test(k) && contrast(v, c.background) < 4.5), []);
   });
 }
 
@@ -50,7 +57,7 @@ test("theme tokens are used without a fallback and exist", () => {
   const files = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".svelte"));
   assert.ok(files.length > 10);
   const bad = files.flatMap((f) =>
-    [...readFileSync(new URL(f, src), "utf8").matchAll(/var\(\s*(--(?:tx|pri|ws|diff)-[\w-]+|--(?:accent|pri|warn|blue))\s*([,)])/g)]
+    [...readFileSync(new URL(f, src), "utf8").matchAll(/var\(\s*(--(?:tx|dot|pri|ws|diff)-[\w-]+|--(?:accent|pri|warn|blue))\s*([,)])/g)]
       .filter((m) => m[2] === "," || !(m[1] in themes.dark))
       .map((m) => `${f}: ${m[0]}`),
   );

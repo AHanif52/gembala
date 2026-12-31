@@ -4858,7 +4858,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   /* keyboard focus always visible; inputs with their own marker (classed outline: none) aren't affected */
   :global(:focus-visible) {
-    outline: 1px solid #3b82f6;
+    outline: 1px solid var(--accent);
     outline-offset: 1px;
   }
   /* press feedback: any button dims briefly when clicked (TECH 19 Responsive) */
@@ -4885,6 +4885,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     --tx-commandcode: #ca8a04;
     --tx-gemini: #4285f4;
     --tx-agy: #a78bfa;
+    --dot-amber: #fbbf24; /* dots and fills that mean "needs you": 3:1 is enough there, so light keeps them orange, not brown */
     --accent: #3b82f6; /* borders, switches, selection; text uses --tx-blue */
     --pri-bg: #1e3a8a;
     --pri-line: #1d4ed8;
@@ -4894,34 +4895,35 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     --diff-add-bg: #165b35;
     --diff-del-bg: #782c36;
   }
-  /* FR-34 light theme = Latte palette (TECH, Gembala.pen T01–T38): not plain white, sidebar darker than the panes.
-     One block only: "system" is resolved to data-theme in the script, so there is no media-query copy to drift */
+  /* FR-119 item 6: warm gray light theme (pen T48R, T54, T56), dimmed on purpose so it doesn't glare; sidebar darker than
+     the panes. One block only: "system" is resolved to data-theme in the script, so there is no media-query copy to drift */
   :global(:root[data-theme="light"]) {
-    --bg: #eff1f5;
-    --fg: #4c4f69;
-    --muted: #5c5f77;
-    --line: #d5d9e2;
-    --card: #f7f8fb;
-    --side: #dce0e8;
-    --dim: rgba(239, 241, 245, 0.25);
-    --tx-red: #be1f2a;
-    --tx-green: #177130;
-    --tx-amber: #855900;
-    --tx-blue: #085ec4;
-    --tx-purple: #7347c6;
-    --tx-codex: #0b6f56;
-    --tx-claude: #9c4a2b;
-    --tx-commandcode: #7d5c00;
-    --tx-gemini: #1f5fc0;
-    --tx-agy: #6a4bc4;
-    --accent: #0969da;
-    --pri-bg: #0969da;
-    --pri-line: #0969da;
+    --bg: #e6e4e1;
+    --fg: #38373b;
+    --muted: #535055;
+    --line: #c8c5c0;
+    --card: #f4f2f0;
+    --side: #dad8d4;
+    --dim: rgba(230, 228, 225, 0.25);
+    --tx-red: #98232d;
+    --tx-green: #205a2b;
+    --tx-amber: #694700;
+    --tx-blue: #1d5290;
+    --tx-purple: #593d9b;
+    --tx-codex: #0b5543;
+    --tx-claude: #7c3c1f;
+    --tx-commandcode: #694c00;
+    --tx-gemini: #1d4f9e;
+    --tx-agy: #54399b;
+    --dot-amber: #a85a08;
+    --accent: #2f6db8;
+    --pri-bg: #1d5290;
+    --pri-line: #1d5290;
     --pri-fg: #ffffff;
     --ws-mix: #000000;
     --ws-base: transparent;
-    --diff-add-bg: #c9ead2;
-    --diff-del-bg: #f6d0d4;
+    --diff-add-bg: #cfe0cc;
+    --diff-del-bg: #ecd0cc;
   }
   :global(html, body) {
     margin: 0;
@@ -5125,14 +5127,14 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     opacity: 0.4;
   }
   .ws.target {
-    background: color-mix(in srgb, #3b82f6 14%, transparent);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
   }
   .dropline {
     position: fixed;
     z-index: 5;
     height: 2px;
     border-radius: 1px;
-    background: #3b82f6;
+    background: var(--accent);
     pointer-events: none;
   }
   /* FR-37 pane drag: blue drop zone with the target label, a copy of the pane name follows the cursor */
@@ -5142,15 +5144,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     box-sizing: border-box;
     display: grid;
     place-items: center;
-    border: 2px solid #3b82f6;
+    border: 2px solid var(--accent);
     border-radius: 6px;
-    background: color-mix(in srgb, #3b82f6 22%, transparent);
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
     pointer-events: none;
   }
   .dropzone span {
     padding: 3px 8px;
     border-radius: 4px;
-    background: #3b82f6;
+    background: var(--accent);
     color: #fff;
     font: 12px system-ui, -apple-system, sans-serif;
   }
@@ -5163,7 +5165,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     position: fixed;
     z-index: 50;
     box-sizing: border-box;
-    border: 1px solid #3b82f6;
+    border: 1px solid var(--accent);
     border-radius: 6px;
     background: var(--side);
     box-shadow: 0 6px 16px rgb(0 0 0 / 0.35);
@@ -5450,7 +5452,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     bottom: -2px;
     width: 3px;
     border-radius: 2px;
-    background: #3b82f6;
+    background: var(--accent);
   }
   .gchip.dropl::before {
     left: -5px;
@@ -5489,7 +5491,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     color: var(--fg);
   }
   .tile.gfocus {
-    outline: 2px solid #3b82f6;
+    outline: 2px solid var(--accent);
     outline-offset: -2px;
   }
   .tile.gwait::after {
@@ -5497,7 +5499,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     position: absolute;
     inset: 0 0 auto;
     height: 2px;
-    background: var(--tx-amber);
+    background: var(--dot-amber);
     z-index: 3;
     pointer-events: none;
   }
@@ -5554,11 +5556,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     box-sizing: border-box;
     display: grid;
     place-items: center;
-    border: 1px solid #3b82f6;
+    border: 1px solid var(--accent);
     font: 11px system-ui, sans-serif;
     font-style: normal;
     color: var(--muted);
-    background: color-mix(in srgb, #3b82f6 12%, transparent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
   }
   .jacts {
     display: flex;
@@ -5833,7 +5835,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     display: block;
     margin: 10px 0 0 auto;
     padding: 5px 12px;
-    border: 1px solid #3b82f6;
+    border: 1px solid var(--accent);
     border-radius: 5px;
     background: none;
     color: var(--fg);
@@ -5940,7 +5942,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     outline: none;
   }
   .dirs .dq:focus {
-    border-color: #3b82f6;
+    border-color: var(--accent);
   }
   .dirs .opt {
     align-items: center;
@@ -5962,7 +5964,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .dot.permission,
   .dot.answer,
   .dot.password {
-    background: var(--tx-amber);
+    background: var(--dot-amber);
   }
   /* FR-87 bell kinds: waiting for your OK, failed / hit a limit */
   .dot.approve {
@@ -7058,7 +7060,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     cursor: pointer;
   }
   .tplc.on {
-    border-color: #3b82f6;
+    border-color: var(--accent);
     background: rgba(59, 130, 246, 0.1);
   }
   .roles {

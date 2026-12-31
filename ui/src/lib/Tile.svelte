@@ -60,12 +60,12 @@
     black: "#616161", red: "#ff8272", green: "#b4fa72", yellow: "#fefdc2", blue: "#a5d5fe", magenta: "#ff8ffd", cyan: "#d0d1fe", white: "#f1f1f1",
     brightBlack: "#8e8e8e", brightRed: "#ffc4bd", brightGreen: "#d6fcb9", brightYellow: "#fefdd5", brightBlue: "#c1e3fe", brightMagenta: "#ffb1fe", brightCyan: "#e5e6fe", brightWhite: "#feffff",
   };
-  // ANSI palette for light backgrounds (GitHub Light): xterm's built-in colors are too bright and unreadable on light;
-  // background/text = Latte palette (FR-34), same as the light theme's --bg/--fg
+  // ANSI palette for light backgrounds: xterm's built-in colors are too bright and unreadable on light; background/text and
+  // the base hues = the warm light theme's --bg/--fg/--tx-* (FR-119). theme.test.ts checks both palettes
   const LIGHT: ITheme = {
-    background: "#eff1f5", foreground: "#4c4f69", cursor: "#4c4f69", selectionBackground: "#ccd0da",
-    black: "#24292f", red: "#cf222e", green: "#116329", yellow: "#7d4e00", blue: "#0969da", magenta: "#8250df", cyan: "#1b7c83", white: "#6e7781",
-    brightBlack: "#57606a", brightRed: "#a40e26", brightGreen: "#1a7f37", brightYellow: "#633c01", brightBlue: "#218bff", brightMagenta: "#a475f9", brightCyan: "#3192aa", brightWhite: "#8c959f",
+    background: "#e6e4e1", foreground: "#38373b", cursor: "#38373b", selectionBackground: "#c8c5c0",
+    black: "#242326", red: "#98232d", green: "#205a2b", yellow: "#694700", blue: "#1d5290", magenta: "#593d9b", cyan: "#0d5a60", white: "#5f5c62",
+    brightBlack: "#605d63", brightRed: "#ad2934", brightGreen: "#2a6e37", brightYellow: "#7a5400", brightBlue: "#2662a6", brightMagenta: "#6e50b5", brightCyan: "#196a72", brightWhite: "#66636a",
   };
   const MATCH = {
     matchBackground: "#854d0e",
