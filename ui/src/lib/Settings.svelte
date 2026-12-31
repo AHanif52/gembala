@@ -15,6 +15,7 @@
   import AgentBox from "./AgentBox.svelte";
   import Icon from "./Icon.svelte";
   import { FULL_ONLY, GROUPS as NAV, SECTIONS, find, type Section } from "./settings";
+  import appIcon from "../../src-tauri/icons/128x128.png";
   import PhoneSettings from "./PhoneSettings.svelte";
   import type { AiAsk, AiDraft } from "./harness";
   import { errText, loc, t, tn, tOr } from "./i18n/state.svelte";
@@ -1728,6 +1729,39 @@
           {#if tgErr || tg.error}<span class="m err" role="alert">{tgErr || errText(tg.error)}</span>{/if}
           <p class="warnbox">⚠ {t("set.tg.risk")}</p>
         {/if}
+      {:else if sec === "apps"}
+        <!-- FR-121 pen 155, TECH 75 (user's pick B): Gembala Chat isn't built yet (FR-122), so its switch and the "Chat"
+             choice are locked and Terminal stays on; flip CHAT_BUILT when the second app ships -->
+        {@const CHAT_BUILT = false}
+        <h4>{t("set.apps.shown")}</h4>
+        <section>
+          {#each [["chat_app", "chat", "message"], ["terminal_app", "terminal", "terminal"]] as const as [key, name, badge]}
+            {@const on = CHAT_BUILT ? ui[key] : key === "terminal_app"}
+            <div class="row lead">
+              <span class="appico"><img src={appIcon} alt="" /><i><Icon name={badge} size={9} /></i></span>
+              <span class="grow">{t(`set.apps.${name}`)}<small>{!CHAT_BUILT && key === "chat_app" ? t("set.apps.notYet") : t(`set.apps.${name}Sub`)}</small></span>
+              <!-- at least one stays on -->
+              <input type="checkbox" role="switch" aria-label={t(`set.apps.${name}`)} checked={on}
+                disabled={!CHAT_BUILT || (on && !ui[key === "chat_app" ? "terminal_app" : "chat_app"])} onchange={(e) => set(key, e.currentTarget.checked)} />
+            </div>
+          {/each}
+        </section>
+        <h4>{t("set.apps.opens")}</h4>
+        <section>
+          <div class="row">
+            <span class="grow">{t("set.apps.notif")}<small>{t("set.apps.notifSub")}</small></span>
+            <span class="seg" role="group" aria-label={t("set.apps.notif")}>
+              {#each ["last", "chat", "terminal"] as const as v}
+                <button class:on={ui.notify_opens === v} disabled={!CHAT_BUILT && v === "chat"} onclick={() => set("notify_opens", v)}>{t(`set.apps.open.${v}`)}</button>
+              {/each}
+            </span>
+          </div>
+          <div class="row">
+            <span class="grow">{t("set.apps.shell")}<small>{t("set.apps.shellSub")}</small></span>
+            <small>{t("set.apps.always")}</small>
+          </div>
+        </section>
+        <p class="note">{t("set.apps.note")}</p>
       {:else if sec === "mobile" || sec === "tailscale"}
         <PhoneSettings page={sec} onpage={(p) => (sec = p)} ontelegram={() => (sec = "telegram")} />
       {:else if sec === "host"}
@@ -2863,6 +2897,29 @@
   }
   /* Gembala.pen 28/30: bold group title above the card, gray note continuing to its right,
      aksi grup (+ Profil, Periksa ulang) menempel di ujung kanan */
+  .appico {
+    position: relative;
+    flex: none;
+    width: 32px;
+    height: 32px;
+  }
+  .appico img {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+  }
+  .appico i {
+    position: absolute;
+    right: -3px;
+    bottom: -3px;
+    display: grid;
+    place-items: center;
+    width: 14px;
+    height: 14px;
+    border-radius: 4px;
+    background: var(--accent);
+    color: #fff;
+  }
   h4 {
     display: flex;
     align-items: center;
