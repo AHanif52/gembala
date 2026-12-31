@@ -47,7 +47,7 @@ const SCROLLBACK: usize = 0;
 /// between the old 1 MiB and 8 MiB. Dozens of panes live at once, so this stays a budget and never follows the setting
 /// upwards without a ceiling.
 fn ring_cap(st: &State) -> usize {
-    let lines = st.config.lock().unwrap()["values"]["ui"]["scrollback_lines"].as_u64().unwrap_or(2_000) as usize;
+    let lines = st.config.lock().unwrap()["values"]["ui"]["scrollback_lines"].as_u64().unwrap_or(1_000) as usize;
     (lines * 200).clamp(RING_MAX, 8 << 20)
 }
 /// FR-62 / SEC-13: main screen log on disk = last 1,000 rows (user decision 3 Nov 2026)
