@@ -1186,7 +1186,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "men.noMatch": "Nggak ada agent yang cocok dengan \"{q}\"",
   "men.none": "Belum ada agent lain di proyek ini · agent di proyek lain nggak bisa dikirimin",
   "men.hintMore": "Tab/Enter tambah agent · ↑↓ pilih · Esc selesai",
-  "men.hintInline": "Tab/Enter lengkapi nama · ↑↓ pilih · Esc tutup",
+  "men.hintInline": "Tab/Enter sisipkan nama, agent yang ngirim · ⌥Enter kirim sendiri · Esc tutup",
   "men.hint": "Tab/Enter pilih · ↑↓ pilih · Esc tutup",
   "men.msgAria": "Pesan ke {name}",
   "men.msgPh": "Pesan · Enter kirim · Shift+Enter baris baru · Esc batal",

@@ -1107,6 +1107,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   function onMentionKey(pane: number, key: string): boolean {
     if (!mention || mention.pane !== pane || !mentionItems.length) return false;
     const n = mentionItems.length;
+    // FR-118: only before the first pick; after it the `@@…` is already replaced, so there is nothing to erase
+    if (key === "Alt+Enter") return mention.inline && !mention.picked ? (chooseMention(mention.sel, true), true) : false;
     if (key === "ArrowDown") mention.sel = (mention.sel + 1) % n;
     else if (key === "ArrowUp") mention.sel = (mention.sel + n - 1) % n;
     else if (key === "Tab" || key === "Enter") chooseMention(mention.sel);
@@ -1122,7 +1124,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (!(comp?.pane === pane && comp.auto)) accountSuggest(pane);
     } else if (comp?.pane === pane && comp.auto) comp = null;
   }
-  function chooseMention(i: number) {
+  function chooseMention(i: number, bar = false) {
     const r = mentionItems[i];
     if (!mention || !r) return;
     const { pane, q } = mention;
@@ -1132,7 +1134,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       mention = null;
       return;
     }
-    if (mention.inline) {
+    if (mention.inline && !bar) {
       // mid-sentence in an agent prompt: `@…` replaced by the full pane name; the agent uses `gembala send` (FR-9 hint)
       // `@@q` → `@name ` (one `@` left); the next pick from the same list = `@name2 ` after it
       const picked = mention.picked ?? [];

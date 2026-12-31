@@ -725,6 +725,11 @@
       // baris yang dilacak di sini (sinkron): state Svelte (mention) update-nya
       // async, jadi Tab cepat sesudah "@@" tidak boleh jatuh ke picker milik
       // agent (mis. daftar file/agent omp) sebelum daftar pane sempat kebuka.
+      // FR-118: Option+Enter on the @@ list = open the send bar instead of completing the name
+      if (e.type === "keydown" && e.key === "Enter" && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey && onkey("Alt+Enter")) {
+        e.preventDefault();
+        return false;
+      }
       if (e.type === "keydown" && ["Tab", "Enter", "ArrowUp", "ArrowDown", "Escape"].includes(e.key) && !mod(e) && !e.shiftKey) {
         if (onkey(e.key)) {
           e.preventDefault(); // WebKit's default Tab moves focus out of the terminal; agents hide the cursor when focus is lost
