@@ -697,6 +697,7 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
                                     *pane.owner.lock().unwrap() = (known && owner != cur).then_some(owner);
                                 }
                                 *pane.session.lock().unwrap() = Some(id.to_string());
+                                reroute_replies(&st, me, &pane);
                             }
                             if p["agent"].as_str().is_some_and(|a| a != "codex") {
                                 pane.hooked.store(true, Ordering::Relaxed);
@@ -2856,6 +2857,37 @@ fn spool(st: Arc<State>, dir: std::path::PathBuf) {
 }
 
 /// FR-5: send decision for a new message (from an agent, or after a human approved it).
+/// FR-106 (10): `pane` just got its session. Replies stored because the asking pane was gone follow that session here
+/// (a reply that came between the resume and the resumed agent's first hook)
+fn reroute_replies(st: &State, id: u64, pane: &Pane) {
+    let Some(alias) = pane.session_alias() else { return };
+    let name = pane.name.lock().unwrap().clone();
+    let moved: Vec<bus::Msg> = {
+        let mut eng = st.engine.lock().unwrap();
+        let hits: Vec<String> = eng.orphan_replies.iter()
+            .filter(|o| eng.find(o).and_then(|m| m.tag.from_session.as_deref()).is_some_and(|a| alias_hit(Some(&alias), a)))
+            .cloned().collect();
+        let mut moved = Vec::new();
+        for o in hits {
+            eng.orphan_replies.remove(&o);
+            if let Some(r) = eng.replies.get_mut(&o) {
+                r.to = id;
+                r.to_name = name.clone();
+                let r = r.clone();
+                eng.undelivered_replies.insert(r.id.clone(), r.clone());
+                moved.push(r);
+            }
+        }
+        moved
+    };
+    for r in moved {
+        let res = try_send(st, r.clone(), true, true);
+        if !matches!(res["result"].as_str(), Some("queued")) {
+            st.engine.lock().unwrap().undelivered_replies.remove(&r.id);
+        }
+    }
+}
+
 fn try_send(st: &State, m: bus::Msg, want_queue: bool, approved: bool) -> Value {
     // two separate statements: the `panes` lock must not still be held when workspace_of locks it again
     let to = st.panes.lock().unwrap().get(&m.to).cloned();
@@ -3513,6 +3545,9 @@ fn pane_method_connected(st: &Arc<State>, me: u64, method: &str, p: &Value, conn
                 _ => None,
             };
             let mut result = if let Some(reason) = reason {
+                if reason == "target_gone" && orig.tag.from_session.is_some() {
+                    st.engine.lock().unwrap().orphan_replies.insert(orig.id.clone());
+                }
                 record(st, "stored", &r, Some(reason));
                 json!({"result": "stored", "reason": reason, "id": r.id})
             } else {

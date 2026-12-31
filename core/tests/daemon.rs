@@ -1715,6 +1715,62 @@ fn wait_reply_while_working() {
 
 /// FR-106: authenticated pane clients exercise the real reply/queue/wait paths without personal sessions.
 #[test]
+fn fr106_balasan_ikut_sesi_yang_baru_dilanjutkan() {
+    // FR-106 (10): the asker closes, the helper replies (stored target_gone), then the asker's session is resumed in a new
+    // pane: its first hook brings the stored reply there
+    let d = start("reply106s");
+    let mut ui = Cli::ui(&d);
+    let dir = d.dir.display().to_string();
+    let g = env!("CARGO_BIN_EXE_gembala");
+    let cfg = d.dir.join("cfg");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::set_permissions(&cfg, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let claude = cfg.join("claude-test.sh");
+    std::fs::write(&claude, format!("#!/bin/sh\nstty -echo; n=$(ls '{dir}'/tok-* 2>/dev/null | wc -l | tr -d ' '); '{g}' token > '{dir}'/tok-$n; cat\n")).unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let b = format!("stty -echo; '{g}' token > '{dir}/b.token'; while IFS= read -r line; do :; done");
+    profiles(&d, &mut ui, &(format!("[[profile]]\nid = \"claude\"\ncommand = {}\n", json!(claude)) + &sh_profile("hasil", &b)), "b.token");
+    let client = |file: &str| {
+        let path = d.dir.join(file);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let token = loop {
+            if let Ok(t) = std::fs::read_to_string(&path) && !t.trim().is_empty() { break t; }
+            assert!(Instant::now() < deadline, "token missing: {file}");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let mut c = Cli::connect(&d, "pane.sock");
+        assert_eq!(c.call("hello", json!({"proto":1,"client":"cli","token":token.trim()}))["result"]["proto"], 1);
+        c
+    };
+    let session = "4f2a9c1e-77aa-4b1c-9d00-123456789abc";
+    let hook = |c: &mut Cli, s: &str| { assert!(c.call("hook", json!({"agent":"claude","status":s,"session":session})).get("result").is_some()); };
+    let a = ui.call("pane.create", json!({"profile":"claude", "workspace":"w"}))["result"]["pane"].as_u64().unwrap();
+    let mut ca = client("tok-0");
+    ui.call("pane.create", json!({"profile":"hasil", "workspace":"w"}));
+    let mut cb = client("b.token");
+    hook(&mut ca, "start");
+    hook(&mut ca, "idle");
+    assert!(cb.call("hook", json!({"agent":"omp","status":"idle"})).get("result").is_some());
+    std::thread::sleep(Duration::from_millis(600));
+    let r = ca.call("send", json!({"to":"hasil-1","body":"task","queue":true}));
+    let id = r["result"]["id"].as_str().unwrap().to_string();
+    ui.call("pane.close", json!({"pane":a}));
+    let t0 = Instant::now();
+    while ui.call("pane.info", json!({"pane":a})).get("result").is_some() {
+        assert!(t0.elapsed() < Duration::from_secs(10), "pane not closed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let r = cb.call("reply", json!({"msg_id":id,"body":"RESULT-RESUMED"}));
+    assert_eq!((r["result"]["result"].as_str(), r["result"]["reason"].as_str()), (Some("stored"), Some("target_gone")), "{r}");
+    let c = ui.call("pane.create", json!({"profile":"claude", "workspace":"w"}))["result"]["pane"].as_u64().unwrap();
+    let mut cc = client("tok-1");
+    hook(&mut cc, "start");
+    hook(&mut cc, "idle");
+    let output = ui.attach_until(c, &["RESULT-RESUMED"]);
+    assert!(output.contains(&format!("[Gembala · reply from hasil-1 · {id}]")), "{output}");
+}
+
+#[test]
 fn fr106_balasan_tanpa_wait_dan_dengan_wait() {
     let d = start("reply106");
     let mut ui = Cli::ui(&d);

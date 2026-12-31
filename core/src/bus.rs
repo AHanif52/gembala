@@ -253,6 +253,8 @@ pub struct Engine {
     pub replies: HashMap<String, Msg>,
     pub waiting: HashSet<String>,
     pub undelivered_replies: HashMap<String, Msg>,
+    /// FR-106 (10): asking request ids whose reply was stored because the asker's pane was gone (follows its session later)
+    pub orphan_replies: HashSet<String>,
     pub reply_alerted: HashSet<String>,
     /// FR-95 + TECH 18 lead 7: ids typed into a pane (only these can be replied to) / ids that ended another way (answered, rejected, cancelled): a request still open
     /// for its recipient is delivered and not closed. Kept in step with `known`.
