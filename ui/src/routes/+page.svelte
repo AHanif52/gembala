@@ -48,7 +48,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { resolveLang, waitingReasonKey } from "$lib/i18n";
   import { errText, i18n, loc, t as tt, tn as ttn, tOr } from "$lib/i18n/state.svelte";
   import type { Key } from "$lib/i18n";
-  import { cleanHosts, nextSlot, retryIn, slotOf, type Host, type HostState } from "$lib/remote";
+  import { cleanHosts, cleanSleepers, nextSlot, placeSleepers, retryIn, slotOf, type Host, type HostState, type Sleeper } from "$lib/remote";
 
   type Tab = { id: string; title: string; tree: Node; focus: number; color?: string; parent?: string; opener?: number; helpersOpen?: boolean; restOpen?: boolean; shellsOpen?: boolean; grid?: string[]; gridRows?: boolean; gridRatio?: { x: number; y: number } };
   type Ws = { id: string; name: string; root: string; tabs: Tab[]; collapsed?: boolean; accounts?: Record<string, string>; color?: string | null; brief?: string; host?: string }; // FR-61: default account per agent; FR-44: block color; FR-13: brief; FR-114: on an SSH host
@@ -152,6 +152,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let hostAsk = $state(false); // FR-114 mockup 43: add-host dialog
   let hostTry = $state<Record<string, { n: number; at: number; why: string }>>({}); // reconnect try count, next try (ms), last ssh error
   const hostOf = (p: number) => (slotOf(p) ? hosts.find((h) => h.slot === slotOf(p)) : undefined);
+  // FR-125: panes a host still knows about but no longer runs (its daemon or the machine restarted); also `dead`,
+  // so nothing polls or types into them. Never saved: every connect asks the host again.
+  let asleep = $state<Record<number, Sleeper>>({});
+  let waking = $state<Record<number, string>>({}); // "" = starting, else why it failed
   /// the pane lives on a host this window can't reach now: its screen stays as last seen (mockup 45)
   const paneCut = (p: number) => { const h = hostOf(p); return !!h && hostState[h.name] !== "ok"; };
   let at = $state({ ws: 0, tab: 0 });
@@ -1542,6 +1546,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       throw e;
     });
   async function askClose(pane: number) {
+    if (asleep[pane]) return forgetSleeper(pane);
     if (dead[pane]) return onexit(pane);
     const info = await paneInfo(pane);
     if (!info) return onexit(pane);
@@ -2794,18 +2799,65 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       hostState[h.name] = "ok";
       delete hostTry[h.name];
       const mine = wss.flatMap((w) => w.tabs.flatMap((t) => panes(t.tree))).filter((p) => slotOf(p) === h.slot);
-      for (const p of mine) ids.includes(p) ? tiles[p]?.reattach() : onexit(p);
+      // FR-125: a host older than this answers unknown_method: then it has no sleepers
+      const sleepers = cleanSleepers((await call("host.panes", {}, h.name).catch(() => null))?.asleep);
+      const placed = placeSleepers(h.slot, mine.map((p) => ({ pane: p, hist: meta[p]?.hist })), ids, sleepers);
+      for (const p of mine) {
+        if (!ids.includes(p)) continue;
+        if (asleep[p]) delete asleep[p], delete dead[p];
+        tiles[p]?.reattach();
+      }
+      for (const p of placed.gone) delete asleep[p], onexit(p);
       const extra = ids.filter((p) => !mine.includes(p));
-      if (!extra.length) return;
+      if (!extra.length && !placed.keep.length && !placed.extra.length) return;
       let w = wss.find((x) => x.host === h.name);
       if (!w) wss.push((w = { id: uid(), name: h.name, root: "~", tabs: [], color: nextColor(wss), host: h.name }));
       for (const p of extra) w.tabs.push({ id: uid(), title: "", tree: { pane: p }, focus: p });
+      for (const { pane, rec } of [...placed.keep, ...placed.extra]) {
+        meta[pane] = { ...(meta[pane] ?? {}), profile: rec.profile, agent: rec.agent, name: rec.name, cwd: rec.cwd, session: rec.session, hist: rec.key, status: undefined };
+        asleep[pane] = rec;
+        dead[pane] = true;
+      }
+      for (const { pane } of placed.extra) w.tabs.push({ id: uid(), title: "", tree: { pane }, focus: pane });
     } catch (e) {
       const why = errText(e);
       hostState[h.name] = why.includes("host_outdated") ? "outdated" : "lost";
       const n = (hostTry[h.name]?.n ?? -1) + 1;
       hostTry[h.name] = { n, at: Date.now() + retryIn(n) * 1000, why };
     }
+  }
+
+  /// FR-125: start a sleeping host pane again: same history, name, folder and agent session, in the same tab.
+  /// `fresh` = the host has no session id for its agent and the user chose a new session.
+  async function wakePane(old: number, fresh = false) {
+    const [rec, h] = [asleep[old], hostOf(old)];
+    if (!rec || !h || waking[old] === "") return;
+    waking[old] = "";
+    try {
+      const r = await call("host.wake", { key: rec.key, fresh }, h.name);
+      meta[r.pane] = { ...meta[old], name: r.name, aliases: r.aliases, hist: r.hist, saver: r.saver === true, sig: sig(rec.profile) };
+      for (const w of wss)
+        for (const t of w.tabs)
+          if (panes(t.tree).includes(old)) {
+            t.tree = replace(t.tree, old, r.pane);
+            if (t.focus === old) t.focus = r.pane;
+          }
+      delete meta[old];
+      delete asleep[old];
+      delete dead[old];
+      delete waking[old];
+    } catch (e) {
+      waking[old] = errText(e);
+    }
+  }
+
+  /// FR-125: drop a sleeping pane from the host's list too, or it would come back at the next connect
+  async function forgetSleeper(pane: number) {
+    const [rec, h] = [asleep[pane], hostOf(pane)];
+    if (rec && h) await call("host.forget", { key: rec.key }, h.name).catch(() => {});
+    delete asleep[pane];
+    delete waking[pane];
+    onexit(pane);
   }
 
   /// FR-114: ssh dropped. The panes keep running on the host; tries again by itself (poll), or now from the card.
@@ -2835,7 +2887,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (!hosts.some((x) => x.name === name)) return;
     await invoke("host_forget", { name }).catch(() => {});
     await invoke("host_disconnect", { name }).catch(() => {});
-    for (const w of wss) if (w.host === name) for (const t of [...w.tabs]) for (const p of panes(t.tree)) onexit(p);
+    for (const w of wss) if (w.host === name) for (const t of [...w.tabs]) for (const p of panes(t.tree)) delete asleep[p], onexit(p);
     wss = wss.filter((w) => w.host !== name || w.tabs.length);
     hosts = hosts.filter((x) => x.name !== name);
     delete hostState[name];
@@ -3943,6 +3995,20 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                   onexit(pane);
                 }}
                 resume={meta[pane].ccResume ?? ""} onresumed={() => meta[pane] && delete meta[pane].ccResume} />
+              {:else if asleep[pane]}
+                {@const h = hostOf(pane)}
+                <!-- FR-125: the host knows this pane but runs nothing for it; it starts only when asked -->
+                <div class="hostcut" role="status">
+                  <b>{tt(asleep[pane].state === "keputus" ? "host.cutTurnTitle" : "host.asleepTitle", { pane: asleep[pane].name })}</b>
+                  <p>{tt(asleep[pane].state === "keputus" ? "host.cutTurnBody" : "host.asleepBody", { host: h?.name ?? "" })}</p>
+                  {#if asleep[pane].cwd}<code>{asleep[pane].cwd}</code>{/if}
+                  {#if waking[pane]}<code>{waking[pane].includes("no_session") ? tt("host.noSession") : waking[pane].split("\n")[0].slice(0, 160)}</code>{/if}
+                  {#if waking[pane]?.includes("no_session")}
+                    <button onclick={() => wakePane(pane, true)}>{tt("host.wakeFresh")}</button>
+                  {:else}
+                    <button disabled={waking[pane] === "" || !h || hostState[h.name] !== "ok"} onclick={() => wakePane(pane)}>{tt("host.wake")}</button>
+                  {/if}
+                </div>
               {:else if active}
               <Tile bind:this={tiles[pane]} {pane} codexPane={agentOf(pane) === "codex"} focused={at.ws === wi && at.tab === ti && pane === t.focus && lempar?.pane !== pane && rich?.pane !== pane && !ed} {ui} zoom={zoom + (meta[pane]?.zoom ?? 0)} {onexit} onlink={(url: string) => onlink(pane, url)}
                 onpasted={(path: string) => meta[pane] && (meta[pane].pastes = [...(meta[pane].pastes ?? []), path])}
@@ -3970,7 +4036,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                   return true;
                 }} />
               {/if}
-              {#if paneCut(pane)}
+              {#if paneCut(pane) && !asleep[pane]}
                 {@const h = hostOf(pane)!}
                 <!-- FR-114 mockup 45: the host keeps the pane running; this is the last screen seen -->
                 <div class="hostcut" role="alert">
