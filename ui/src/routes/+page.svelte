@@ -1458,8 +1458,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const pane = changes.pane;
     const r = await call("git.file_preview", { pane, paths }).catch((e) => ({ error: String(e) }));
     if (r.error) return say(errText(r.error));
-    if (changes?.pane === pane) changes.act = { op, ...r, message: "" };
+    // FR-120: the harness worker's commit draft, carried here by "Buka perubahan" on the Ship card, fills the box once
+    const draft = op === "commit" && commitDraft?.pane === pane ? commitDraft.text : "";
+    if (changes?.pane === pane) changes.act = { op, ...r, message: draft };
   }
+  let commitDraft = $state<{ pane: number; text: string } | null>(null);
   async function doFiles() {
     const c = changes;
     const a = c?.act;
@@ -1471,6 +1474,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     ).catch((e) => ({ error: String(e) }));
     if (r.error) return void ((a.error = r.error), (a.args = r.args)); // card stays: e.g. a hook said why
     c.act = null;
+    if (a.op === "commit") commitDraft = null;
     say(a.op === "restore" ? tt("chg.restored", { file: paths[0] }) : tt("chg.committed", { commit: r.commit }));
     loadChanges(c.pane);
   }
@@ -4459,7 +4463,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     <div class="paused" role="status">{tt("main.paused", { key: combo("msg.stop") })}</div>
   {/if}
   {#if flow && ws && runs[ws.id]}
-    <HarnessFlow snap={runs[ws.id]} has={(p: number) => !!meta[p]} onchange={(s: Snap) => onRun(s)} onjump={jumpTo} onchanges={(p: number) => ((flow = false), showChanges(p))} onrecipe={(id: string) => ((flow = false), openRecipeTab(id))} onclose={() => (flow = false)} {simple} {agentName} />
+    <HarnessFlow snap={runs[ws.id]} has={(p: number) => !!meta[p]} onchange={(s: Snap) => onRun(s)} onjump={jumpTo} onchanges={(p: number, draft?: string) => ((flow = false), (commitDraft = draft ? { pane: p, text: draft } : null), showChanges(p))} onrecipe={(id: string) => ((flow = false), openRecipeTab(id))} onclose={() => (flow = false)} {simple} {agentName} />
   {/if}
   {#if newTask && ws}
     <NewTask

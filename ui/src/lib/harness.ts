@@ -15,8 +15,10 @@ export type Snap = {
   panes?: number[];
   /// FR-94: the task's criteria and what proves each (daemon-computed)
   criteria?: Criterion[];
+  /// FR-120: back at the gate after a revision with the same file; stages let through unpassed, and the code changed since
+  plan_unchanged?: boolean; accepted?: string[]; accepted_stale?: boolean;
 };
-export type View = "done" | "now" | "gate" | "failed" | "todo";
+export type View = "done" | "now" | "gate" | "failed" | "todo" | "skipped";
 
 /// FR-73 / P4: the test command is the `Test:` line of the workspace brief; the brief stays the single source
 export function testCommand(brief?: string | null): string {
@@ -28,6 +30,8 @@ export const live = (s?: Snap | null) => !!s && s.state !== "done" && s.state !=
 
 /// where each stage stands on the flow view
 export function stepView(s: Snap, i: number): View {
+  // FR-120: let through by the user, never shown as passed
+  if (s.accepted?.includes(s.steps[i]?.id)) return "skipped";
   if (s.state === "done") return "done";
   if (s.state === "gate") return i < (s.gate ?? 0) ? "done" : i === s.gate ? "gate" : "todo";
   if (s.state === "halted") {
@@ -85,3 +89,44 @@ export function withCriteria(task: string, criteria: string[]): string {
 export type Criterion = { text: string; proof: string[]; status: "proven" | "failed" | "untested" };
 /// counts for the report header: "1 proven · 1 failed · 2 untested"
 export const criteriaCount = (c: Criterion[]) => ({ proven: c.filter((x) => x.status === "proven").length, failed: c.filter((x) => x.status === "failed").length, untested: c.filter((x) => x.status === "untested").length });
+
+/// FR-120 (TECH 68 butir 1): plan.md split into its steps so each can carry a note: a top-level numbered list, else
+/// `##`/`###` headings. Fewer than two = `null`, and the screen shows the plan as text with one general note.
+export type PlanStep = { n: number; title: string; body: string };
+export function planSteps(text: string): PlanStep[] | null {
+  const lines = text.split("\n");
+  const split = (re: RegExp) => {
+    const out: PlanStep[] = [];
+    for (const l of lines) {
+      const m = re.exec(l);
+      if (m) out.push({ n: out.length + 1, title: m[1].trim(), body: "" });
+      else if (out.length && !/^#\s/.test(l)) out[out.length - 1].body += (out[out.length - 1].body ? "\n" : "") + l;
+    }
+    out.forEach((x) => (x.body = x.body.trim()));
+    return out.length >= 2 ? out : null;
+  };
+  return split(/^ {0,3}\d{1,3}[.)]\s+(\S.*)$/) ?? split(/^#{2,3}\s+(\S.*)$/);
+}
+
+/// FR-120 (3): "Lanjut walau belum lulus" only for a check that ran out of fix rounds or had nobody to fix it, and not the
+/// last stage. The daemon checks the same from its own record; this only decides whether the button shows.
+export function acceptable(s: Snap): boolean {
+  if (s.state !== "halted") return false;
+  const i = stuckStep(s);
+  if (i == null || i + 1 >= s.steps.length) return false;
+  return s.halt === "max_rounds" || (s.halt === "step_failed" && s.halt_step === i && s.steps[i]?.kind === "check");
+}
+
+/// FR-120 (2): "Coba sekali lagi" with `agent` leaves some check without anyone but that agent (BRD 8 rule 4) = the
+/// name of the first such stage, shown as the reason the button is off; `null` = fine
+export function noCheckerFor(s: Snap, agent: string): string | null {
+  const from = restartDefault(s);
+  const bad = s.steps.slice(from + 1).find((st) => st.kind === "check" && !st.shell && !s.accepted?.includes(st.id) && st.agents.length > 0 && st.agents.every((a) => a === agent));
+  return bad?.name ?? null;
+}
+
+/// agents a guided try can pick: every agent the recipe names, Execute's own first
+export function tryAgents(s: Snap): string[] {
+  const exec = s.steps[restartDefault(s)];
+  return [...new Set([...(exec?.pane_agent ? [exec.pane_agent] : []), ...(exec?.agents ?? []), ...s.steps.flatMap((st) => st.agents)])];
+}

@@ -5,9 +5,12 @@
   import { call } from "./daemon";
   import { clock, findingFile, live, restartDefault, restartStages, stagePanes, stepView, stuckStep, criteriaCount, type Snap } from "./harness";
   import { errText, t, tOr } from "./i18n/state.svelte";
+  import HarnessGate from "./HarnessGate.svelte";
+  import HarnessShip from "./HarnessShip.svelte";
+  import HarnessTry from "./HarnessTry.svelte";
 
   // `has`: the pane is still open (FR-86: a finished run's panes close, a stopped one's stay until the user closes them)
-  let { snap, has, onchange, onjump, onchanges, onrecipe = () => {}, onclose, simple = false, agentName = (a: string) => a }: { snap: Snap; has: (pane: number) => boolean; onchange: (s: Snap) => void; onjump: (pane: number) => void; onchanges: (pane: number) => void; onrecipe?: (id: string) => void; onclose: () => void; simple?: boolean; agentName?: (a: string) => string } = $props();
+  let { snap, has, onchange, onjump, onchanges, onrecipe = () => {}, onclose, simple = false, agentName = (a: string) => a }: { snap: Snap; has: (pane: number) => boolean; onchange: (s: Snap) => void; onjump: (pane: number) => void; onchanges: (pane: number, draft?: string) => void; onrecipe?: (id: string) => void; onclose: () => void; simple?: boolean; agentName?: (a: string) => string } = $props();
 
   /// FR-23/FR-26: the Ship card opens the changes panel for the run's work pane (all stage panes share the run folder)
   const lastPane = (s: Snap) => stagePanes(s).at(-1)?.pane ?? null;
@@ -69,11 +72,11 @@
       {#each snap.steps as s, i (s.id)}
         {@const v = stepView(snap, i)}
         <li class="s-{v}">
-          <span class="mark" aria-hidden="true">{v === "done" ? "✓" : v === "failed" ? "✕" : v === "gate" ? "⏸" : v === "now" ? "●" : "○"}</span>
+          <span class="mark" aria-hidden="true">{v === "done" ? "✓" : v === "failed" ? "✕" : v === "gate" ? "⏸" : v === "now" ? "●" : v === "skipped" ? "⤼" : "○"}</span>
           <span class="grow">
             <b>{s.name}</b>
             <small>
-              {#if s.human}{t("hn.ship")}{:else if s.shell}{t("hn.shellStage")}{:else}{s.pane_agent ? (simple ? agentName(s.pane_agent) : s.pane_agent) : chain(s.agents)}{/if}{s.gate && !s.human ? ` · ${t("hn.gate")}` : ""}{v === "now" && snap.round ? ` · ${t("hn.round", { n: snap.round, max: snap.max_rounds })}` : ""}
+              {#if s.human}{t("hn.ship")}{:else if s.shell}{t("hn.shellStage")}{:else}{s.pane_agent ? (simple ? agentName(s.pane_agent) : s.pane_agent) : chain(s.agents)}{/if}{s.gate && !s.human ? ` · ${t("hn.gate")}` : ""}{v === "now" && snap.round ? ` · ${t("hn.round", { n: snap.round, max: snap.max_rounds })}` : ""}{v === "skipped" ? ` · ${t("hn.skipped")}` : ""}
             </small>
           </span>
           {#if s.pane != null && has(s.pane)}<button class="mini" onclick={() => onjump(s.pane!)}>{t("hn.openPane")}</button>{/if}
@@ -97,22 +100,19 @@
       </section>
     {/if}
 
-    {#if snap.state === "gate"}
+    {#if snap.state === "gate" && gateStep?.human}
+      <!-- FR-120 pen 85: Ship, with the worker's commit message draft -->
+      <HarnessShip {snap} pane={lastPane(snap)} {onchange} onchanges={(p: number, draft: string) => { onchanges(p, draft); onclose(); }} />
+      <p class="hint">{t("hn.shipHint")}</p>
+    {:else if snap.state === "gate" && gateFile}
+      <!-- FR-120 pen 82: read the result, note per step, approve or send back -->
+      <HarnessGate {snap} {onchange} />
+    {:else if snap.state === "gate"}
       <div class="gate" role="status">
-        <span>{snap.steps[snap.gate ?? 0]?.human ? t("hn.shipAsk") : t("hn.gateAsk", { name: stepName(snap.gate) })}</span>
-        <div class="acts">
-          {#if snap.steps[snap.gate ?? 0]?.human}
-            {@const pane = lastPane(snap)}
-            <button class="mini go" disabled={pane == null} title={t("hn.openChangesTip")}
-              onclick={() => { if (pane != null) { onchanges(pane); onclose(); } }}>{t("hn.openChanges")}</button>
-          {/if}
-          {#if gateFile}
-            <button class="mini" onclick={() => readFile(gateFile, t(gateStep?.id === "plan" ? "hn.readTitle" : "hn.readTitleOther", { name: snap.name, step: gateStep?.name ?? "" }))}>{t(gateStep?.id === "plan" ? "hn.read" : "hn.readResult")}</button>
-          {/if}
-          <button class={snap.steps[snap.gate ?? 0]?.human ? "mini" : "mini go"} onclick={() => act("harness.gate")}>{snap.steps[snap.gate ?? 0]?.human ? t("hn.shipDone") : t("hn.gateGo")}</button>
-        </div>
+        <span>{t("hn.gateAsk", { name: stepName(snap.gate) })}</span>
+        <div class="acts"><button class="mini go" onclick={() => act("harness.gate")}>{t("hn.gateGo")}</button></div>
       </div>
-      {#if snap.steps[snap.gate ?? 0]?.human}<p class="hint">{t("hn.shipHint")}</p>{:else}<p class="hint">{t("hn.gateNote")}</p>{/if}
+      <p class="hint">{t("hn.gateNote")}</p>
     {/if}
 
     {#if snap.state === "waiting_reset"}
@@ -139,6 +139,10 @@
         {/if}
         <div class="row"><span class="grow"><b>{t("hn.do.rerun")}</b><small>{t("hn.do.rerunSub")}</small></span>
           <button class="mini" aria-expanded={again != null} onclick={() => (again = again == null ? restartDefault(snap) : null)}>{t("hn.do.rerunBtn")}</button></div>
+        {#if stuck != null && snap.steps[stuck]?.kind === "check"}
+          <!-- FR-120 pen 84: one guided try, or go on past the check -->
+          <HarnessTry {snap} {onchange} {agentName} />
+        {/if}
         {#if again != null}
           <div class="row again">
             <label class="grow">{t("hn.rerunFrom")}
