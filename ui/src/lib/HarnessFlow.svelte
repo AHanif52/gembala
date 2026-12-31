@@ -3,7 +3,7 @@
   // doing each, the fix loop, then what the user can do now on the left and the criteria and the trail on the right.
   // All through the UI channel (SEC-20); the daemon decides what each button means in the current state.
   import { call } from "./daemon";
-  import { findingFile, live, restartDefault, restartStages, stagePanes, stepSecs, stepView, stuckStep, criteriaCount, type Snap } from "./harness";
+  import { findingFile, live, restartDefault, restartStages, stagePanes, stepSecs, stepView, stuckStep, criteriaCount, type Snap, type View } from "./harness";
   import { errText, t, tOr } from "./i18n/state.svelte";
   import HarnessGate from "./HarnessGate.svelte";
   import HarnessShip from "./HarnessShip.svelte";
@@ -62,7 +62,7 @@
   const hm = (unix: number) => new Date(unix * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const mins = (secs: number | null) => (secs == null ? "" : t("hn.mins", { n: Math.max(1, Math.round(secs / 60)) }));
   /// a card's state word; a stage after a stop never ran, a Ship ahead waits for the user later
-  const label = (v: string, i: number) => (v === "todo" ? (snap.state === "halted" ? t("hn.card.never") : snap.steps[i].human ? t("hn.card.later") : t("hn.card.todo")) : t(`hn.card.${v}`));
+  const label = (v: View, i: number) => (v === "todo" ? (snap.state === "halted" ? t("hn.card.never") : snap.steps[i].human ? t("hn.card.later") : t("hn.card.todo")) : t(`hn.card.${v}`));
   const icon: Record<string, string> = { done: "✓", now: "◌", gate: "✋", failed: "✕", skipped: "⤼", todo: "○" };
   const pos = $derived((snap.current ?? snap.gate ?? snap.halt_step ?? 0) + 1);
   const hasCheck = $derived(snap.steps.some((s) => s.kind === "check"));
