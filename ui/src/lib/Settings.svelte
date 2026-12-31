@@ -8,6 +8,7 @@
   import { envRows, envPatch, type EnvRow } from "./env";
   import { pretty, type Account, type Agent, type Config, type Profile, type Ui } from "./config";
   import { newer, type Upd } from "./update";
+  import HostTelegram from "./HostTelegram.svelte";
   import { lineDiff } from "./diff";
   import { agentFits, agentMb, DISK_LOW, gb, ramLine, shortFp, type Consoles, type HostItem, type HostStats, type PairList } from "./hosts";
   import RecipeSummary from "./RecipeSummary.svelte";
@@ -41,6 +42,7 @@
     onRemoveHost = () => {},
     onReconnect = () => {},
     consoles = {},
+    tgHosts = {},
     hostsStart = true,
     onHostsStart = () => {},
     onHostOff = () => {},
@@ -77,6 +79,7 @@
     onRemoveHost?: (name: string) => void;
     onReconnect?: (name: string) => void;
     consoles?: Record<string, Consoles>;
+    tgHosts?: Record<string, any>; // `telegram.status` of each host
     hostsStart?: boolean;
     onHostsStart?: (on: boolean) => void;
     onHostOff?: (name: string, off: boolean) => void;
@@ -1623,6 +1626,11 @@
                 </div>
               {/each}
             </section>
+          {/if}
+          {#if tgHosts[h.name] && consoles[h.name]}
+            <!-- FR-125 (TECH 69.5): only a host new enough to know when the user is away -->
+            <h4>{t("set.hosttg.title", { host: h.label || h.name })}<span class="hint">{t("set.hosttg.sub")}</span></h4>
+            <section><HostTelegram host={h.name} label={h.label || h.name} tg={tgHosts[h.name]} macBot={tg?.name ? tg.bot : ""} /></section>
           {/if}
           {#if hs || au}
             <!-- FR-125: what the machine can carry, and whether its daemon comes back after a restart -->

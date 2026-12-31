@@ -271,6 +271,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let cfg = $state<Config | null>(null);
   let settingsOpen = $state(false);
   let settingsSec = $state("umum"); // section Settings opens on (the phone icon opens Telegram)
+  let tgHosts = $state<Record<string, any>>({}); // FR-125: each host's own bot
+  /// a host's bot stays quiet while the user is at this Mac; it can't see that itself
+  async function tellHere() {
+    const on = hosts.filter((h) => hostState[h.name] === "ok" && tgHosts[h.name]?.name);
+    if (!on.length || !(await call("user.here").catch(() => null))?.here) return;
+    for (const h of on) call("user.here", {}, h.name).catch(() => {});
+  }
   let tg = $state<any>({ state: "off" }); // FR-80: Telegram bot status from the daemon
   let usageRows = $state<UsageRow[]>([]); // FR-102: daemon-owned usage readings; old daemons return no rows
   let hintReset = $state(0);
@@ -2914,6 +2921,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       hostState[h.name] = "ok";
       delete hostTry[h.name];
       hostVer[h.name] = String((await call("daemon.info", {}, h.name).catch(() => null))?.daemon ?? "");
+      tgHosts[h.name] = await call("telegram.status", {}, h.name).catch(() => null);
+      void tellHere();
       setConsoles(h.name, await call("console.status", {}, h.name).catch(() => null));
       const mine = wss.flatMap((w) => w.tabs.flatMap((t) => panes(t.tree))).filter((p) => slotOf(p) === h.slot);
       // FR-125: a host older than this answers unknown_method: then it has no sleepers
@@ -3578,6 +3587,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     });
     const unlistenFinder = listen("finder-open", () => openFinder());
     const unlistenCfg = listen<any>("daemon", ({ payload }) => {
+      // a host has its own settings, usage and version: they must not replace this Mac's on screen
+      if (payload.host && payload.host !== "local" && ["config.changed", "usage.changed", "models.changed", "update.changed"].includes(payload.event)) return;
       if (payload.event === "config.changed") {
         cfg = payload.params;
         loadCombos();
@@ -3618,7 +3629,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (payload.event === "msg.event") (onMsgEvent(payload.params), refreshMsgs().then(sweep));
       if (payload.event === "harness.state") onRun(payload.params);
       if (payload.event === "harness.notice") runNotice(payload.params);
-      if (payload.event === "telegram.changed") tg = payload.params ?? { state: "off" };
+      if (payload.event === "telegram.changed") {
+        const s = payload.params ?? { state: "off" };
+        if (payload.host && payload.host !== "local") tgHosts[payload.host] = s;
+        else tg = s;
+      }
       // FR-93: the daemon verified a limit signal from the agent's own hook; the pane's buttons wait for a mockup
       if (payload.event === "pane.limit") {
         syncHold(payload.params.pane, payload.params.limit ?? null, meta[payload.params.pane]?.loginStep ?? null);
@@ -3647,6 +3662,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     call("update.status").then((r) => (upd = r)).catch(() => {});
     getVersion().then((v) => (appVer = v)).catch(() => {});
     const timer = setInterval(poll, 2000);
+    const hereTimer = setInterval(tellHere, 60_000);
     const onVisible = () => document.hidden || poll();
     document.addEventListener("visibilitychange", onVisible);
     // FR-15: dragging a file onto the window = quoted path pasted into the focused pane (bracketed paste, no Enter)
@@ -3688,6 +3704,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     })();
     return () => {
       clearInterval(timer);
+      clearInterval(hereTimer);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onBlur);
@@ -4974,7 +4991,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     oninstall={(a: Pick<Agent, "name" | "install">) => ((settingsOpen = false), installInTerminal(a))} onguide={(agent: string) => (GUIDE[agent] ? () => (linkAsk = GUIDE[agent]) : undefined)}
     onresetHints={() => { helperTip = true; hintReset += 1; try { localStorage.removeItem(TIP_KEY); } catch {} }} onwhatsnew={() => (settingsOpen = false, openWhatsNew())}
     hosts={hosts.map((h) => ({ name: h.name, bin: h.bin ?? "", state: hostShown(h.name), label: h.label }))} {hostsStart} onHostsStart={(on: boolean) => (hostsStart = on)} onHostOff={setHostOff} onHostRename={renameHost} onAddHost={() => ((settingsOpen = false), (hostAsk = true))}
-    {consoles} {appVer} {hostUpd} onHostUpdate={(n: string) => (hostUpdAsk = n)} onHostAgent={installOnHost} onHostLogin={(n: string) => ((settingsOpen = false), hostTerminal(`ssh ${n} true`))} onHostWaitEnd={(n: string) => delete hostUpd[n]} onRemoveHost={removeHost} onReconnect={(n: string) => { const h = hosts.find((x) => x.name === n); if (h) void connectHost(h); }} />
+    {consoles} {tgHosts} {appVer} {hostUpd} onHostUpdate={(n: string) => (hostUpdAsk = n)} onHostAgent={installOnHost} onHostLogin={(n: string) => ((settingsOpen = false), hostTerminal(`ssh ${n} true`))} onHostWaitEnd={(n: string) => delete hostUpd[n]} onRemoveHost={removeHost} onReconnect={(n: string) => { const h = hosts.find((x) => x.name === n); if (h) void connectHost(h); }} />
 {/if}
 {#if hostAsk}
   <HostDialog {appVer} known={hosts.map((h) => h.name)} onTerminal={hostTerminal} onClose={() => (hostAsk = false)}

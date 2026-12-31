@@ -342,6 +342,8 @@ struct State {
     host_panes_last: Mutex<String>,
     /// FR-125: minutes an agent on a host may sit quiet before it is put to sleep; 0 = never (hostpanes.rs)
     idle_sleep: AtomicU64,
+    /// FR-125: on a host, when the app last said the user is at the Mac (telegram.rs `here`)
+    here: Mutex<Option<std::time::Instant>>,
     /// FR-127: `gembala` in an ssh session on this host (console.rs)
     console: Mutex<console::Console>,
 }
@@ -444,6 +446,7 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
         outbox_last: Mutex::default(),
         asleep: Mutex::new(if headless { hostpanes::load() } else { Vec::new() }),
         host_panes_last: Mutex::default(),
+        here: Mutex::default(),
         idle_sleep: AtomicU64::new(if headless { hostpanes::load_idle() } else { 0 }),
         console: Mutex::new(if headless { console::load() } else { Default::default() }),
     });
@@ -1785,6 +1788,7 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
             Ok(json!({}))
         }
         "telegram.status" => Ok(telegram::status(st)),
+        "user.here" => Ok(telegram::here(st)),
         // FR-102: allowance left per agent login; new numbers arrive as `usage.changed`
         "usage.list" => {
             usage::claude_refresh(st);
