@@ -501,7 +501,7 @@ fn klien_lambat_diputus() {
 fn output_digabung_per_burst() {
     let d = start("gabung");
     let mut ui = Cli::ui(&d);
-    let pane = ui.call("pane.create", json!({"cmd": "sleep 1; i=0; while [ $i -lt 4000 ]; do echo baris-$i; i=$((i+1)); done; echo SELESAI-GABUNG; sleep 30", "rows": 24, "cols": 80}))["result"]["pane"].as_u64().unwrap();
+    let pane = ui.call("pane.create", json!({"cmd": "sleep 1; seq -f baris-%g 0 39999; echo SELESAI-GABUNG; sleep 30", "rows": 24, "cols": 80}))["result"]["pane"].as_u64().unwrap();
     ui.call("pane.attach", json!({"pane": pane}));
     let (mut out, mut events) = (Vec::new(), 0);
     let t0 = Instant::now();
@@ -515,12 +515,14 @@ fn output_digabung_per_burst() {
     }
     let text = String::from_utf8_lossy(&out);
     let lines: Vec<u32> = text.lines().filter_map(|l| l.trim().strip_prefix("baris-")?.parse().ok()).collect();
-    assert!(lines.windows(2).all(|w| w[1] == w[0] + 1) && lines.len() >= 3900, "urutan/isi rusak: {} baris", lines.len());
+    assert!(lines.windows(2).all(|w| w[1] == w[0] + 1) && lines.len() >= 39_000, "urutan/isi rusak: {} baris", lines.len());
     eprintln!("output_digabung_per_burst: {events} events untuk {} baris", lines.len());
-    // measured on macOS: 6 events merged, ~50 with COALESCE_WINDOW = 0. Only output already waiting joins a read, so the count
-    // follows the writer's speed: Linux CI runners gave 32-234 events from run to run, too noisy for a bound there
+    // A macOS PTY read gives at most 1 KiB, so without merging an event averages <= 1 KiB whatever the writer's speed (a
+    // count bound followed the writer: 31 events on a CI runner, 31 Dec 2026). `seq` writes fast, so output is waiting.
+    // Linux PTY reads are bigger and its runners slower; no bound there.
+    let avg = out.len() / events.max(1);
     if cfg!(target_os = "macos") {
-        assert!(events < 30, "{events} events untuk {} baris: tidak digabung", lines.len());
+        assert!(avg > 2048, "{events} events, rata-rata {avg} byte: tidak digabung");
     }
 }
 
@@ -913,6 +915,14 @@ fn md_write_of_a_big_file_goes_through() {
     let r = ui.call("md.write", json!({"pane": pane, "path": "big.md", "hash": opened["hash"], "text": text}));
     assert_eq!(r["result"]["conflict"], false, "{r}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    // FR-126: the Folder panel lists the pane's folder; a secret file is listed blocked and md.read refuses it
+    std::fs::write(dir.join("token.json"), "{}").unwrap();
+    let l = ui.call("dir.list", json!({"pane": pane}));
+    let names: Vec<&str> = l["result"]["entries"].as_array().unwrap_or_else(|| panic!("{l}")).iter().map(|e| e["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["big.md", "token.json"], "{l}");
+    assert_eq!(l["result"]["entries"][1]["blocked"], true, "{l}");
+    assert_eq!(ui.call("md.read", json!({"pane": pane, "path": "token.json"}))["error"]["code"], "not_supported");
+    assert_eq!(ui.call("dir.list", json!({"pane": pane, "path": ".."}))["error"]["code"], "outside_cwd");
 }
 
 /// FR-4: an agent hook inside a pane changes only that pane's status; the UI is told through `pane.status`.
@@ -4363,4 +4373,35 @@ fn pair_challenge_only_on_headless() {
     assert_eq!(c.call("pair.challenge", json!({"id": "00000000000000a1"}))["error"]["code"], "hello_required");
     let mut c = Cli::ui(&d);
     assert_eq!(c.call("pair.list", json!({}))["error"]["code"], "not_headless");
+}
+
+/// FR-116 (TECH 73.4): model/effort/context belong to the pane whose status line sent them (identity from `hello`);
+/// a new session empties the context; the UI hears a change only when the 5-step value moves.
+#[test]
+fn fr116_model_konteks_per_pane() {
+    let (_d, mut ui, a, b, mut ca, _cb) = agent_pair("fr116");
+    let info = |ui: &mut Cli, p: u64| ui.call("pane.info", json!({"pane": p}))["result"].clone();
+    let metas = |ui: &mut Cli| std::mem::take(&mut ui.events).into_iter().filter(|e| e["event"] == "pane.meta").collect::<Vec<_>>();
+    info(&mut ui, a);
+    metas(&mut ui);
+    // a forged `pane` in the params doesn't move it to b
+    assert!(ca.call("usage", json!({"pane": b, "model": "Opus 5.5", "effort": "high", "ctx": 41})).get("result").is_some());
+    let ia = info(&mut ui, a);
+    assert_eq!((ia["model"].as_str(), ia["effort"].as_str(), ia["ctx"].as_u64()), (Some("Opus 5.5"), Some("high"), Some(41)), "{ia}");
+    let ib = info(&mut ui, b);
+    assert!(ib["model"].is_null() && ib["effort"].is_null() && ib["ctx"].is_null(), "{ib}");
+    let ev = metas(&mut ui);
+    assert_eq!((ev.len(), ev[0]["params"]["pane"].as_u64()), (1, Some(a)), "{ev:?}");
+    // 41 -> 42 stays at 40: no event; 44 rounds to 45: one event; unknown effort and a bad ctx are ignored
+    ca.call("usage", json!({"ctx": 42}));
+    ca.call("usage", json!({"effort": "turbo", "ctx": 400}));
+    info(&mut ui, a);
+    assert!(metas(&mut ui).is_empty(), "same 5-step value");
+    ca.call("usage", json!({"ctx": 44}));
+    info(&mut ui, a);
+    assert_eq!(metas(&mut ui).len(), 1);
+    // a new session: context unknown again, model kept
+    assert!(ca.call("hook", json!({"agent": "omp", "status": "start"})).get("result").is_some());
+    let ia = info(&mut ui, a);
+    assert_eq!((ia["model"].as_str(), ia["ctx"].is_null()), (Some("Opus 5.5"), true), "{ia}");
 }

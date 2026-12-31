@@ -1,4 +1,4 @@
-use crate::md_ext::{Kind, kind};
+use crate::md_ext::{Kind, kind, secret};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
@@ -38,11 +38,9 @@ fn modified(file: &Path) -> u64 {
         .map_or(0, |t| t.as_secs())
 }
 
-fn target(
-    cwd: &Path,
-    workspace: Option<&Path>,
-    path: &str,
-) -> Result<(PathBuf, Kind), &'static str> {
+/// `path` resolved (symlinks followed) under the pane's cwd or its workspace folder; anything that lands outside both
+/// is `outside_cwd`. Shared by `md.read`/`md.write` and `dir.list` (TECH 71.1).
+fn resolve(cwd: &Path, workspace: Option<&Path>, path: &str) -> Result<PathBuf, &'static str> {
     let root = cwd.canonicalize().map_err(|_| "io")?;
     let workspace = workspace.and_then(|p| p.canonicalize().ok());
     let requested = Path::new(path);
@@ -58,6 +56,15 @@ fn target(
     if !real.starts_with(&root) && !workspace.as_ref().is_some_and(|w| real.starts_with(w)) {
         return Err("outside_cwd");
     }
+    Ok(real)
+}
+
+fn target(
+    cwd: &Path,
+    workspace: Option<&Path>,
+    path: &str,
+) -> Result<(PathBuf, Kind), &'static str> {
+    let real = resolve(cwd, workspace, path)?;
     let file_kind = kind(&real).ok_or("not_supported")?;
     let meta = fs::metadata(&real).map_err(|_| "io")?;
     if !meta.is_file() {
@@ -87,6 +94,52 @@ pub fn read(
     Ok(
         json!({"path": file.to_string_lossy(), "display_path": file.strip_prefix(base).unwrap_or(&file).to_string_lossy(), "text": text, "hash": digest, "modified": modified(&file), "kind": kind_str(file_kind)}),
     )
+}
+
+const LIST_MAX: usize = 2_000;
+
+/// FR-126 (TECH 71.1): one folder's entries for the Folder panel: names and metadata only, never file contents.
+/// Folders first, then by name; at most `LIST_MAX`, the rest is `truncated`. Hidden entries only with `hidden`.
+pub fn list(
+    cwd: &Path,
+    workspace: Option<&Path>,
+    path: Option<&str>,
+    hidden: bool,
+) -> Result<serde_json::Value, &'static str> {
+    let dir = resolve(cwd, workspace, path.filter(|p| !p.is_empty()).unwrap_or("."))?;
+    if !dir.is_dir() {
+        return Err("not_dir");
+    }
+    let mut names: Vec<(bool, String)> = fs::read_dir(&dir)
+        .map_err(|_| "io")?
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok().map(|n| (e.path().is_dir(), n)))
+        .filter(|(_, n)| hidden || !n.starts_with('.'))
+        .collect();
+    names.sort_by_cached_key(|(is_dir, n)| (!is_dir, n.to_lowercase()));
+    let truncated = names.len() > LIST_MAX;
+    names.truncate(LIST_MAX);
+    let entries: Vec<_> = names
+        .into_iter()
+        .map(|(is_dir, name)| {
+            let p = dir.join(&name);
+            // a symlink pointing out of the roots is listed, but never offered to open or enter
+            let out = fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink())
+                && resolve(cwd, workspace, &p.to_string_lossy()).is_err();
+            if is_dir {
+                let count = fs::read_dir(&p).map_or(0, |r| r.take(999).count());
+                json!({"name": name, "kind": "dir", "count": count, "modified": modified(&p), "open": null, "blocked": out})
+            } else {
+                let blocked = out || secret(&p);
+                let open = (!blocked).then(|| kind(&p).map(kind_str)).flatten();
+                let size = fs::metadata(&p).map_or(0, |m| m.len());
+                json!({"name": name, "kind": "file", "size": size, "modified": modified(&p), "open": open, "blocked": blocked})
+            }
+        })
+        .collect();
+    let base = workspace.and_then(|p| p.canonicalize().ok()).unwrap_or(cwd.canonicalize().map_err(|_| "io")?);
+    Ok(json!({"path": dir.to_string_lossy(), "display_path": dir.strip_prefix(base).unwrap_or(&dir).to_string_lossy(),
+              "entries": entries, "truncated": truncated}))
 }
 
 fn writable_target(
@@ -310,6 +363,90 @@ mod tests {
             fs::remove_dir_all(outside).unwrap();
         }
 
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// TECH 71.2 / 71.4: likely-secret names are never opened, whatever their extension
+    #[test]
+    fn secret_files_are_never_opened() {
+        for name in [
+            ".env", ".env.local", "cert.pem", "server.key", "store.p12", "a.pfx", "app.jks", "debug.keystore", "id_rsa",
+            "id_ed25519.pub", "id_ecdsa", "token.json", "Credentials.yaml", "my_secret.txt", "PASSWORD.md", "passwd.conf",
+            "apikey.ini", "api_key.toml", "private.go",
+            // decision, not a bug: broad on purpose (TECH 71.2)
+            "tokenizer.rs", "password-reset.md",
+        ] {
+            assert!(secret(Path::new(name)), "{name}");
+            assert_eq!(kind(Path::new(name)), None, "{name}");
+        }
+        for name in ["session.go", "README.md", "main.rs", "notes.txt"] {
+            assert!(!secret(Path::new(name)), "{name}");
+        }
+        let dir = std::env::temp_dir().join(format!("gembala-secret-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for name in ["token.json", ".env.local"] {
+            fs::write(dir.join(name), "{\"token\":\"x\"}").unwrap();
+            assert_eq!(read(&dir, None, name).unwrap_err(), "not_supported", "{name}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// TECH 71.1 / 71.4: dir.list stays in its roots, caps the rows, hides dotfiles unless asked, never carries contents
+    #[test]
+    fn dir_list_stays_inside_and_never_reads_files() {
+        let dir = std::env::temp_dir().join(format!("gembala-dirlist-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub/deeper")).unwrap();
+        fs::write(dir.join("README.md"), "ISI-RAHASIA-NGGAK-BOLEH-IKUT").unwrap();
+        fs::write(dir.join("token.json"), "ISI-RAHASIA-NGGAK-BOLEH-IKUT").unwrap();
+        fs::write(dir.join("run.sh"), "echo").unwrap();
+        fs::write(dir.join("photo.png"), "png").unwrap();
+        fs::write(dir.join(".hidden.md"), "x").unwrap();
+        let l = list(&dir, None, None, false).unwrap();
+        assert!(!l.to_string().contains("ISI-RAHASIA"), "{l}");
+        let names: Vec<&str> = l["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["sub", "photo.png", "README.md", "run.sh", "token.json"], "folders first, then by name");
+        let row = |n: &str| l["entries"].as_array().unwrap().iter().find(|e| e["name"] == n).unwrap().clone();
+        assert_eq!((row("sub")["kind"].as_str(), row("sub")["count"].as_u64()), (Some("dir"), Some(1)));
+        assert_eq!((row("README.md")["open"].as_str(), row("README.md")["size"].as_u64()), (Some("md"), Some(28)));
+        assert_eq!(row("run.sh")["open"], "code");
+        assert_eq!(row("photo.png")["open"], serde_json::Value::Null);
+        assert_eq!((row("token.json")["blocked"].as_bool(), row("token.json")["open"].is_null()), (Some(true), true));
+        assert_eq!(l["truncated"], false);
+        let all = list(&dir, None, Some(""), true).unwrap();
+        assert!(all["entries"].as_array().unwrap().iter().any(|e| e["name"] == ".hidden.md"));
+        let sub = list(&dir, None, Some("sub"), false).unwrap();
+        assert_eq!((sub["display_path"].as_str(), sub["entries"][0]["name"].as_str()), (Some("sub"), Some("deeper")));
+        // never out of the roots
+        assert_eq!(list(&dir.join("sub"), None, Some(".."), false).unwrap_err(), "outside_cwd");
+        assert_eq!(list(&dir, None, Some("/"), false).unwrap_err(), "outside_cwd");
+        assert_eq!(list(&dir, None, Some("README.md"), false).unwrap_err(), "not_dir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = dir.with_extension("outside");
+            let _ = fs::remove_dir_all(&outside);
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(outside.join("leak.md"), "x").unwrap();
+            symlink(&outside, dir.join("out")).unwrap();
+            symlink(outside.join("leak.md"), dir.join("leak.md")).unwrap();
+            assert_eq!(list(&dir, None, Some("out"), false).unwrap_err(), "outside_cwd");
+            let l = list(&dir, None, None, false).unwrap();
+            for n in ["out", "leak.md"] {
+                let e = l["entries"].as_array().unwrap().iter().find(|e| e["name"] == n).unwrap().clone();
+                assert_eq!((e["blocked"].as_bool(), e["open"].is_null()), (Some(true), true), "{n}");
+            }
+            fs::remove_dir_all(outside).unwrap();
+        }
+        // the row cap
+        let many = dir.join("many");
+        fs::create_dir_all(&many).unwrap();
+        for i in 0..2_005 {
+            fs::write(many.join(format!("f{i}.txt")), "").unwrap();
+        }
+        let l = list(&dir, None, Some("many"), false).unwrap();
+        assert_eq!((l["entries"].as_array().unwrap().len(), l["truncated"].as_bool()), (2_000, Some(true)));
         fs::remove_dir_all(dir).unwrap();
     }
 }
