@@ -2,6 +2,38 @@
 
 `scripts/rilis.sh` puts the section of the version being released on its GitHub release page.
 
+## 0.1.19
+
+### English
+
+- A new look: a sidebar with a status head, a box for what needs you, the active tab as a card, and a footer with your allowance. Folded, it becomes a narrow rail with a peek card.
+- CPU and memory per machine, workspace and pane; the active card shows the model and how full its context is.
+- A warmer light theme and one color set for both themes; main buttons are solid blue.
+- Settings in four groups (App, Agent, Connections, System), with a search box and an Advanced page where a section has rare settings. Notifications have their own page; Diagnostics holds the version and a health check.
+- An agent profile keeps its rare settings on an Advanced page.
+- The @@ list can open a new pane for an agent, and Option+Enter opens the send bar. The folder list has "Choose from Finder…".
+- Folder panel on the right: browse the pane's folder, open a file, or send it to the agent. Files that may hold secrets never open.
+- Harness: the run is a full page, a stage's box shows the last lines of its pane, a pane held by a stage says so with Take over, and the recipe builder checks a recipe before it runs.
+- Gembala Mobile (Android) and Tailscale pages in Settings: pair a phone over your own Tailscale.
+- A limit card lists the messages waiting for that pane; removing a worktree shows each file's status.
+- Machines: the load card, the Folder panel, a new workspace, the helper link, the memory dialogs and the remove question show the name you gave the machine, not its ssh address. Existing workspaces keep their name.
+- Machines: connecting gives up after 15 seconds, and a login or program that never answers is stopped after 30 seconds with what ssh printed as the error.
+
+### Indonesia
+
+- Tampilan baru: sidebar dengan kepala status, kotak buat yang butuh lu, tab aktif sebagai kartu, dan kaki berisi sisa kuota. Kalau dilipat jadi rel sempit dengan kartu intip.
+- CPU dan memori per mesin, workspace, dan pane; kartu aktif nampilin model dan seberapa penuh konteksnya.
+- Tema terang yang lebih hangat dan satu set warna buat dua tema; tombol utama biru penuh.
+- Pengaturan dalam empat grup (App, Agent, Sambungan, Sistem), dengan kotak cari dan halaman Lanjutan buat setelan yang jarang diubah. Kabar punya halaman sendiri; Diagnostik berisi versi dan cek kesehatan.
+- Profil agent nyimpen setelan yang jarang diubah di halaman Lanjutan.
+- Daftar @@ bisa buka pane baru buat agent, dan Option+Enter buka bar kirim. Daftar folder punya "Pilih dari Finder…".
+- Panel Folder di kanan: telusuri folder pane, buka file, atau kirim ke agent. File yang mungkin berisi rahasia nggak pernah dibuka.
+- Harness: jalannya resep jadi halaman penuh, kotak tahap nampilin baris terakhir pane-nya, pane yang dipegang tahap bilang begitu dengan tombol Ambil alih, dan builder resep ngecek resep sebelum jalan.
+- Halaman Gembala Mobile (Android) dan Tailscale di Pengaturan: sandingkan HP lewat Tailscale lu sendiri.
+- Kartu limit nampilin pesan yang nunggu pane itu; hapus worktree nampilin status tiap file.
+- Mesin: kartu beban, panel Folder, workspace baru, sambungan helper, dialog memori, dan pertanyaan hapus nampilin nama yang lu kasih ke mesin, bukan alamat ssh-nya. Workspace yang udah ada tetap pakai namanya.
+- Mesin: nyambung nyerah setelah 15 detik, dan login atau program yang nggak pernah jawab dihentikan setelah 30 detik dengan keluaran ssh sebagai pesan errornya.
+
 ## 0.1.18
 
 ### English
