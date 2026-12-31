@@ -6470,7 +6470,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .card.login > small { color: var(--muted); }
   .card.login .lcmd { display: flex; align-items: center; gap: 8px; margin-top: 6px; padding: 6px 6px 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
   .card.login .lcmd code { flex: 1; font: 12.5px "SF Mono", Menlo, monospace; }
-  .card select.mini { max-width: 160px; }
   /* FR-119 pen 74/78: a card that waits for the user's OK is amber, with a headline */
   .card.need {
     border-color: var(--dot-amber);

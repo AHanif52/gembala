@@ -22,7 +22,7 @@
   } = $props();
 
   const groups = $derived([1, 2, 3].map((g) => ({ g, rows: rows.filter((r) => r.group === g) })).filter((x) => x.rows.length));
-  const actText = (r: NeedRow) => (r.group === 1 ? t("need.answer") : tOr(`need.act.${r.kind === "stuck" ? "enter" : r.act}`, t("need.act.open")));
+  const actText = (r: NeedRow) => (r.group === 1 ? t("need.answerBtn") : tOr(`need.act.${r.kind === "stuck" ? "enter" : r.act}`, t("need.act.open")));
   const act = (r: NeedRow) => (r.act === "send" ? onsend(r) : (onclose(), onneed(r)));
 </script>
 

@@ -1162,7 +1162,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "need.pageTitle": "{n} hal nunggu lu",
   "need.pageSub": "Yang bikin agent berhenti ada paling atas.",
   "need.nextWord": "berikutnya",
-  "need.answer": "Jawab",
+  "need.answerBtn": "Jawab",
   "need.g1": "Agent berhenti",
   "need.g2": "Kiriman nunggu persetujuan",
   "need.g3": "Rencana dan hasil",

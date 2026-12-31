@@ -1175,7 +1175,7 @@ export default {
   "need.pageTitle": "{n} things waiting for you",
   "need.pageSub": "What stops an agent is at the top.",
   "need.nextWord": "next",
-  "need.answer": "Answer",
+  "need.answerBtn": "Answer",
   "need.g1": "Agents stopped",
   "need.g2": "Messages waiting for approval",
   "need.g3": "Plans and results",
