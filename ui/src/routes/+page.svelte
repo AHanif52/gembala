@@ -4322,18 +4322,22 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
             {:else if stack.front?.kind === "limit" && meta[pane]?.limit}
               {@const lim = meta[pane].limit!}
               <!-- FR-93: the agent said it hit a limit; the queue waits, and the user picks what happens next (never automatic, C-9) -->
+              <!-- FR-119 pen 92: amber card, the three ways on as option cards -->
               <div class="card limit" role="alert">
-                <b>{tt("limit.title", { agent: agentName(meta[pane].profile) })}</b>
-                <span>{lim.reset_at ? tt("limit.when", { at: resetClock(lim.reset_at) }) : tt("limit.whenUnknown")} {tt("limit.held", { n: lim.queued })}</span>
-                <span class="acts">
+                <span class="chead">⌛ <b>{tt("limit.title", { agent: agentName(meta[pane].profile) })}</b></span>
+                <small>{lim.reset_at ? tt("limit.when", { at: resetClock(lim.reset_at) }) : tt("limit.whenUnknown")}</small>
+                {#if lim.queued}<b class="lheld">{tt("limit.heldShort", { n: lim.queued })}</b>{/if}
+                <span class="lopts">
                   <!-- no reset time from the agent = nothing to wait for, so no "send at reset" (user decision 15 Nov) -->
-                  {#if lim.reset_at || lim.at_reset}<button class="mini" class:pri={lim.at_reset} onclick={() => limitAct(pane, "reset")}>{lim.at_reset ? tt("limit.atResetOn") : tt("limit.atReset")}</button>{/if}
-                  <button class="mini" onclick={() => limitAct(pane, "retry")}>{tt("limit.retry")}</button>
+                  {#if lim.reset_at || lim.at_reset}<button class="lopt" class:on={lim.at_reset} onclick={() => limitAct(pane, "reset")}><b>⏱ {lim.at_reset ? tt("limit.atResetOn") : tt("limit.atReset")}</b><small>{lim.reset_at ? tt("limit.atResetSub", { at: resetClock(lim.reset_at) }) : ""}</small></button>{/if}
+                  <button class="lopt" onclick={() => limitAct(pane, "retry")}><b>↻ {tt("limit.retry")}</b><small>{tt("limit.retrySub")}</small></button>
                   {#if moveTargets(pane).length}
-                    <select class="mini" bind:value={movePick[pane]} aria-label={tt("limit.moveTo")}>
-                      {#each moveTargets(pane) as t (t.name)}<option value={t.name}>{t.label}</option>{/each}
-                    </select>
-                    <button class="mini" onclick={() => limitAct(pane, "move")}>{tt("limit.move")}</button>
+                    <span class="lopt">
+                      <button class="lgo" onclick={() => limitAct(pane, "move")}><b>↪ {tt("limit.move")}</b></button>
+                      <select bind:value={movePick[pane]} aria-label={tt("limit.moveTo")}>
+                        {#each moveTargets(pane) as t (t.name)}<option value={t.name}>{t.label}</option>{/each}
+                      </select>
+                    </span>
                   {/if}
                 </span>
               </div>
@@ -6452,7 +6456,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     color: var(--fg);
     font: 13px system-ui, -apple-system, sans-serif;
   }
-  .card.limit { border-color: color-mix(in srgb, var(--tx-red) 25%, var(--card)); background: color-mix(in srgb, var(--tx-red) 4%, var(--card)); }
+  .card.limit { border-color: var(--dot-amber); background: color-mix(in srgb, var(--tx-amber) 5%, var(--card)); }
+  .card.limit .chead { display: flex; align-items: center; gap: 8px; }
+  .card.limit > small { color: var(--muted); }
+  .card.limit .lheld { margin-top: 6px; font-size: 13px; }
+  .card.limit .lopts { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin-top: 6px; }
+  .card.limit .lopt { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
+  .card.limit .lopt.on { border-color: var(--accent); background: var(--pri-bg); }
+  .card.limit .lopt small { color: var(--muted); }
+  .card.limit .lgo { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+  .card.limit .lopt select { max-width: 100%; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; }
   .card.login { border-color: color-mix(in srgb, var(--tx-amber) 25%, var(--card)); background: color-mix(in srgb, var(--tx-amber) 4%, var(--card)); }
   .card select.mini { max-width: 160px; }
   /* FR-119 pen 74/78: a card that waits for the user's OK is amber, with a headline */
