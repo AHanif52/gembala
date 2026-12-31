@@ -2004,6 +2004,8 @@ export default {
   "hn.sum.aria": "Recipe stages in short",
   "hn.sumTitle": "Review recipe · {name}",
   "hn.sumSub": "Check the order first. If it fits, save and the recipe is ready to use.",
+  "hn.sumShort": "Summary",
+  "hn.sumToml": "TOML file",
   "hn.sumFile": "Show file",
   "hn.sumFileHide": "Hide file",
   "hn.read": "Read the plan",

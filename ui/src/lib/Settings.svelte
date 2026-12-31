@@ -540,6 +540,7 @@
     tpls = lib?.templates ?? [];
   }
   let ai = $state<{ target: AiAsk["target"]; id: string; fresh: string; ask: string; profile: string; section: string; file: string } | null>(null);
+  let reviewToml = $state(false); // FR-119 pen 79: summary or the TOML diff, one at a time
   let review = $state<{ id: string; who?: string; ask?: string; draft?: AiDraft; text: string; current: string; hash: string; errors: any[]; warnings: any[]; full?: any } | null>(null);
   const agentProfiles = $derived(cfg.values.profiles.filter((p) => p.agent !== "shell"));
   const chain = (r: Rec) => (r.recipe?.steps ?? []).map((s) => s.name || s.id).join(" → ");
@@ -1320,13 +1321,13 @@
           {@const lines = lineDiff(review.current, review.text)}
           <h4>{t("hn.set.reviewTitle", { id: review.id.endsWith(".toml") ? review.id : `${review.id}.toml` })}{#if review.who}<span class="hint">{t("hn.set.by", { who: review.who })}</span>{/if}
             {#if review.draft}<button class="mini" onclick={() => review?.draft && onpane(review.draft.pane)}>{t("hn.set.openPane")}</button>{/if}</h4>
-          {#if review.ask}<p class="note">{t("hn.set.need")}: {review.ask}</p>{/if}
-          {#if review.full}<RecipeSummary recipe={review.full} names={Object.fromEntries((cfg?.values.profiles ?? []).map((p) => [p.agent, p.name]))} />{/if}
-          <details open={ui.mode !== "simple" || !review.full}>
-            <summary>{t("hn.sumFile")}</summary>
+          {#if review.ask}<blockquote class="rask">💬 {review.ask}</blockquote>{/if}
+          {#if review.full}<span class="seg rview"><button class:on={!reviewToml} onclick={() => (reviewToml = false)}>{t("hn.sumShort")}</button><button class:on={reviewToml} onclick={() => (reviewToml = true)}>{t("hn.sumToml")}</button></span>{/if}
+          {#if review.full && !reviewToml}<RecipeSummary recipe={review.full} names={Object.fromEntries((cfg?.values.profiles ?? []).map((p) => [p.agent, p.name]))} />
+          {:else}
             <pre class="rdiff">{#each lines as l, i (i)}<span class={l.t === "+" ? "add" : l.t === "-" ? "del" : ""}>{l.t} {l.s}
 </span>{/each}</pre>
-          </details>
+          {/if}
           <section>
             {#if review.errors.length}
               {#each review.errors as e}<div class="row"><span class="bad">✕ {errText(e)}</span></div>{/each}
@@ -2717,5 +2718,16 @@
     align-items: center;
     gap: 6px;
     font-size: 12px;
+  }
+  .rask {
+    margin: 0 0 10px;
+    padding: 10px 14px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+  }
+  .rview {
+    align-self: flex-end;
+    margin-bottom: 8px;
   }
 </style>

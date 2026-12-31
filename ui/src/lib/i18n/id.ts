@@ -1988,6 +1988,8 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "hn.sum.aria": "Ringkasan tahap resep",
   "hn.sumTitle": "Tinjau resep · {name}",
   "hn.sumSub": "Cek urutannya dulu. Kalau cocok, simpan dan resepnya siap dipakai.",
+  "hn.sumShort": "Ringkas",
+  "hn.sumToml": "File TOML",
   "hn.sumFile": "Lihat file",
   "hn.sumFileHide": "Sembunyikan file",
   "hn.read": "Baca rencana",
