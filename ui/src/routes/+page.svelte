@@ -668,6 +668,24 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let tpl = $state<{ wi: number; t: number; rows: { label: string; role: string; prof: number; name: string }[]; brief: string; task: string } | null>(null);
   /// FR-99 P4: "Brief workspace…" from the workspace menu: the brief alone, without opening a template
   let briefDlg = $state<{ wi: number; text: string } | null>(null);
+  // FR-91 / FR-119 pen 93: hand this agent's work to another agent; the agent writes the summary itself (TECH 46.2)
+  let handDlg = $state<{ pane: number; to: string; err?: string } | null>(null);
+  const handTargets = $derived(
+    handDlg
+      ? [
+          ...rows.filter((r) => r.pane !== handDlg!.pane && r.agent !== "shell").map((r) => ({ to: r.name, label: labels[r.pane] || r.name, sub: agentName(meta[r.pane]?.profile) })),
+          ...(cfg?.values.profiles ?? []).filter((p) => p.agent !== "shell" && installed.includes(p.agent)).map((p) => ({ to: p.id, label: tt("hand.newOf", { name: p.name }), sub: tt("hand.opensNext") })),
+        ]
+      : [],
+  );
+  function sendHandoff() {
+    const d = handDlg;
+    if (!d?.to) return;
+    call("pane.handoff", { pane: d.pane, to: d.to }).then(
+      () => (handDlg = null),
+      (e) => handDlg && (handDlg.err = errText(String(e))),
+    );
+  }
   function saveBrief() {
     if (!briefDlg) return;
     wss[briefDlg.wi].brief = briefDlg.text.trim().slice(0, 4000) || undefined;
@@ -2175,6 +2193,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       [zoomed ? tt("menu.unzoom") : tt("menu.zoom"), () => (zoomed = !zoomed), zoomed || (!!tab && panes(tab.tree).length > 1)],
       [tt("menu.clear"), () => tile?.clearScreen()],
       "-",
+      [tt("menu.handoff"), () => (handDlg = { pane, to: "" }), !!paneAgent(pane)],
       [tt("menu.closePane"), () => askClose(pane)],
     ]);
   }
@@ -4737,6 +4756,29 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       </span>
     </div>
   {/if}
+  {#if handDlg}
+    {@const hp = handDlg.pane}
+    {@const pick = handTargets.find((x) => x.to === handDlg?.to)}
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div class="confirm handdlg" role="dialog" aria-label={tt("hand.title", { to: pick?.label ?? "…" })} tabindex="-1" onkeydown={(e) => e.key === "Escape" && (handDlg = null)}>
+      <span class="thd"><b>{tt("hand.title", { to: pick?.label ?? "…" })}</b><button class="mini" onclick={() => (handDlg = null)} aria-label={tt("common.close")}>×</button></span>
+      <span class="m">{tt("hand.sub")}</span>
+      <div class="hrow">
+        <span class="hbox"><span class="aico {paneAgent(hp)}">{GLYPH[paneAgent(hp)] ?? "›"}</span><span class="two"><b>{labels[hp] || meta[hp]?.name}</b><small>{agentName(meta[hp]?.profile)}</small></span></span>
+        <span aria-hidden="true">→</span>
+        <select class="hbox" bind:value={handDlg.to} aria-label={tt("hand.to")}>
+          <option value="" disabled>{tt("hand.pick")}</option>
+          {#each handTargets as x (x.to)}<option value={x.to}>{x.label} · {x.sub}</option>{/each}
+        </select>
+      </div>
+      <span class="m">{tt("hand.how", { name: agentName(meta[hp]?.profile) })}</span>
+      {#if handDlg.err}<span class="err">{handDlg.err}</span>{/if}
+      <span class="acts">
+        <button class="mini" onclick={() => (handDlg = null)}>{tt("common.cancel")}</button>
+        <button class="mini pri" disabled={!handDlg.to} onclick={sendHandoff}>{tt("hand.send", { to: pick?.label ?? "" })}</button>
+      </span>
+    </div>
+  {/if}
   {#if wt}
     <!-- FR-71: worktree dialog (pen screen 07) -->
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -6594,6 +6636,34 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   .tpltask textarea {
     resize: vertical;
+  }
+  .handdlg .hrow {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 10px;
+  }
+  .handdlg .hbox {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 52px;
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--field);
+    color: var(--fg);
+    font: inherit;
+  }
+  .handdlg select.hbox {
+    border-color: var(--accent);
+  }
+  .handdlg .two {
+    display: flex;
+    flex-direction: column;
+  }
+  .handdlg .two small {
+    color: var(--muted);
   }
   .briefdlg .bnote {
     padding: 8px 12px;
