@@ -4,6 +4,7 @@
   import AgentBox from "$lib/AgentBox.svelte";
   import Icon, { type IconName } from "$lib/Icon.svelte";
   import NeedStrip from "$lib/NeedStrip.svelte";
+  import NeedPage from "$lib/NeedPage.svelte";
   import SideFoot, { type FootProps } from "$lib/SideFoot.svelte";
   import type { NeedRow } from "$lib/attention";
   import { live as runLive, type Snap } from "$lib/harness";
@@ -56,6 +57,7 @@
     foot: FootProps;
     fn: Record<string, (...a: any[]) => any>; // the page's own functions; they never change
   } = $props();
+  let needAll = $state(false);
 
   // svelte-ignore state_referenced_locally
   const {
@@ -152,7 +154,8 @@
   {#if head.bars.length}
     <div class="herd">
       <div class="bars" aria-hidden="true">{#each head.bars as b, i (i)}<i class={b}></i>{/each}</div>
-      <div class="counts">{#each head.counts as c (c.word)}<span class={c.word}>{tt(simple && c.word === "need" ? "side.n.needSimple" : `side.n.${c.word}`, { n: c.n })}</span>{/each}</div>
+      <!-- FR-119 pen 110: the "needs you" count opens the page with every waiting item -->
+      <div class="counts">{#each head.counts as c (c.word)}{#if c.word === "need" && needList.length}<button class="need" aria-expanded={needAll} onclick={() => (needAll = !needAll)}>{tt(simple ? "side.n.needSimple" : "side.n.need", { n: c.n })}</button>{:else}<span class={c.word}>{tt(simple && c.word === "need" ? "side.n.needSimple" : `side.n.${c.word}`, { n: c.n })}</span>{/if}{/each}</div>
     </div>
   {/if}
   <div class="door">
@@ -343,6 +346,10 @@
     </span>
   </div>
 {/if}
+{#if needAll && needList.length}
+  <NeedPage rows={needList} left={width} nextKey={combo("pane.attention.next")} titleOf={needTitle} whoOf={needWho} iconOf={needIcon} {dotOf}
+    paramsOf={rowParams} ageOf={(at) => ago(now - at)} onneed={goNeed} onsend={sendNow} onclose={() => (needAll = false)} />
+{/if}
 <div class="sidegrip" style:left="{width - 3}px" onpointerdown={dragSide} role="separator" aria-orientation="vertical" aria-label={tt("side.width")}></div>
 
 <style>
@@ -455,6 +462,13 @@
   .counts .need {
     color: var(--tx-amber);
     font-weight: 600;
+  }
+  .counts button.need {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    cursor: pointer;
   }
   .counts .work { color: var(--tx-blue); }
   .counts .done { color: var(--tx-green); }
