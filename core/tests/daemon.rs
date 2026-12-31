@@ -3702,13 +3702,14 @@ fn fr90_antrean_tahan_restart() {
     assert!(cb.call("hook", json!({"agent": "omp", "status": "working"})).get("result").is_some());
     std::thread::sleep(Duration::from_millis(300));
     let id_of = |r: &Value| r["result"]["id"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
-    let m1 = id_of(&ca.call("send", json!({"to": "pb-1", "body": "antre satu", "queue": true})));
-    let m2 = id_of(&ca.call("send", json!({"to": "pb-1", "body": "catatan dua", "queue": true, "kind": "note"})));
+    // the card first: a message already queued while the policy is `confirm` rightly becomes a card too
     ui.call("pane.policy", json!({"pane": b, "policy": "confirm"}));
     let r = ca.call("send", json!({"to": "pb-1", "body": "kartu tiga", "queue": true}));
     assert_eq!(r["result"]["reason"], "needs_confirmation", "{r}");
     let m3 = id_of(&r);
     ui.call("pane.policy", json!({"pane": b, "policy": "auto"}));
+    let m1 = id_of(&ca.call("send", json!({"to": "pb-1", "body": "antre satu", "queue": true})));
+    let m2 = id_of(&ca.call("send", json!({"to": "pb-1", "body": "catatan dua", "queue": true, "kind": "note"})));
     // on disk, private
     let file = d.dir.join("cfg/outbox/queue.json");
     wait_until("queue.json", || std::fs::read_to_string(&file).is_ok_and(|t| t.contains("antre satu") && t.contains("catatan dua") && t.contains("kartu tiga")));
