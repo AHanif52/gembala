@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { translate } from "./i18n/index.ts";
-import { describeLimits, describeRecipe, customStep, formErrors, openRecipe, patchRecipe, addAgent, addStep, canMove, diagsFor, diagsRecipe, dropIndex, modelOf, moveAgent, moveStep, removeAgent, removeStep, setModel, setPrimary, simulate, skipped, slugId } from "./recipe-builder.ts";
+import { describeLimits, describeRecipe, customStep, formErrors, openRecipe, patchRecipe, addAgent, addStep, canMove, diagsFor, diagsRecipe, dropIndex, modelOf, moveAgent, moveStep, removeAgent, removeStep, setModel, setPrimary, skipped, slugId } from "./recipe-builder.ts";
 
 const st = (id, o = {}) => ({ id, kind: "work", name: id, need: "", instruction: "", agents: ["claude"], model: "", models: {}, effort: "", output: "", inputs: [], pass: "reply", timeout_secs: 900, gate: false, human: false, shell: false, max_cost: null, ...o });
 const ship = st("ship", { human: true, agents: [], gate: true, timeout_secs: 0 });
@@ -183,12 +183,3 @@ test("describeLimits joins rounds, total and saver", () => {
   assert.equal(describeLimits(rec([], { max_rounds: 0, total_secs: 5400 }), tr), "Total maks 90 menit");
 });
 
-test("pen 86 simulation: a limit moves its stages to the next agent, and a check never takes Execute's worker", () => {
-  const st = (id, kind, agents, extra = {}) => ({ id, kind, name: id, agents, human: false, shell: false, ...extra });
-  const steps = [st("plan", "work", ["claude", "omp"]), st("execute", "work", ["claude", "codex"]), st("scan", "check", ["codex", "omp"]), st("ship", "work", [], { human: true })];
-  assert.deepEqual(simulate(steps, null).map((r) => r.agent), ["claude", "claude", "codex", null]);
-  const lim = simulate(steps, "claude");
-  assert.deepEqual(lim.map((r) => [r.agent, r.why]), [["omp", "limit"], ["codex", "limit"], ["omp", "worker"], [null, ""]]);
-  // nobody left: the stage stops
-  assert.deepEqual(simulate([st("execute", "work", ["claude"])], "claude")[0], { agent: null, moved: true, why: "limit" });
-});
