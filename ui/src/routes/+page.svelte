@@ -171,7 +171,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (st === "login") items.push([tt("hostm.login"), () => hostTerminal(`ssh ${name} true`)]);
     if (st !== "ok" && st !== "connecting") items.push([tt(st === "off" ? "set.host.turnOn" : "hostm.retry"), () => setHostOff(name, false)]);
     items.push([tt("set.host.rename"), () => (hostEdit = { name, to: labelOf(name) })]);
-    if (hostOld(name) && !hostUpd[name]) items.push([tt("hostm.update"), () => (hostUpdAsk = name)]);
+    if (hostOld(name) && (!hostUpd[name] || hostUpd[name].err)) items.push([tt("hostm.update"), () => (hostUpdAsk = name)]);
     if (hostUpd[name]?.state === "wait") items.push([tt("hostm.updCancel"), () => delete hostUpd[name]]);
     items.push([tt("hostm.settings"), () => ((settingsSec = "host"), (settingsOpen = true))], "-");
     if (st !== "off") items.push([tt("set.host.turnOff"), () => setHostOff(name, true), true, undefined, { key: tt("hostm.keeps") }]);
@@ -3807,7 +3807,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         {#if g.key}
           {@const st = hostState[g.key]}
           <button class="hst {st ?? 'lost'}" title={hostTry[g.key]?.why || g.key}
-            onclick={() => hostShown(g.key) === "login" ? hostTerminal(`ssh ${g.key} true`) : st !== "ok" && st !== "connecting" ? setHostOff(g.key, false) : hostOld(g.key) && !hostUpd[g.key] && (hostUpdAsk = g.key)}>{hostLine(g.key)}</button>
+            onclick={() => hostShown(g.key) === "login" ? hostTerminal(`ssh ${g.key} true`) : st !== "ok" && st !== "connecting" ? setHostOff(g.key, false) : hostOld(g.key) && (!hostUpd[g.key] || hostUpd[g.key].err) && (hostUpdAsk = g.key)}>{hostLine(g.key)}</button>
           <button class="hadd" title={tt("host.addWs")} aria-label={tt("host.addWs")} disabled={st !== "ok"} onclick={() => addHostWorkspace(g.key)}>+</button>
           <button class="hadd" title={tt("hostm.more", { host: g.name })} aria-label={tt("hostm.more", { host: g.name })} onclick={(e) => hostMenu(e, g.key)}>⋯</button>
         {/if}
