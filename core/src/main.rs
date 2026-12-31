@@ -27,6 +27,7 @@ mod rundir;
 mod saver;
 mod sign;
 mod snap;
+mod tailscale;
 mod tasks;
 
 use std::fs::File;

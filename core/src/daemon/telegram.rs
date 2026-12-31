@@ -397,7 +397,7 @@ fn flat_tables<'a>(rows: impl Iterator<Item = &'a str>) -> Vec<String> {
 }
 
 /// FR-69 label without the spinner and generic titles (agent name)
-fn label(title: &str, agent: &str) -> Option<String> {
+pub(super) fn label(title: &str, agent: &str) -> Option<String> {
     // spinner (braille), Claude's ✳, omp's `π >` prefix
     let t = title.trim_start_matches(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c) || matches!(c, '✳' | '✻' | 'π' | '⌘' | '>') || c.is_whitespace()).trim();
     let generic = t.eq_ignore_ascii_case(agent) || t.eq_ignore_ascii_case("claude code") || t.eq_ignore_ascii_case("command code");
@@ -1112,6 +1112,20 @@ fn parse(u: &Value, link: Option<&Link>, now: i64) -> In {
         // the agent's own commands (`/exit`, `/compact`, `/model`) go to the pane like typed text (9 Nov: `/exit` got the help)
         _ => In::Type { to: reply, text: text.to_string(), msg },
     }
+}
+
+/// `typed` for another door (FR-123), with the reason as an error code
+pub(super) fn typed_code(p: &Pane, text: &str) -> Result<Vec<u8>, &'static str> {
+    let t = p.terminal()?;
+    let pw = pty::busy(&t.master, t.sid).is_some() && pty::wants_password(&t.master);
+    let status = *p.status.lock().unwrap();
+    typed(p.agent_name().is_some(), status, pw, text).map_err(|w| match w {
+        Why::Shell => "shell",
+        Why::Password => "password",
+        Why::Blocked => "blocked",
+        Why::TooLong => "too_long",
+        Why::Bad => "bad_text",
+    })
 }
 
 /// SEC-36 (4): text from the phone only goes to an agent pane that isn't asking for permission or a password
@@ -1836,13 +1850,13 @@ fn snippet_on(v: &Value, ws: &[&str]) -> bool {
 
 /// workspace id → name from the layout the UI saved (`pane.workspace` holds the id; real app 9 Nov: /status showed `ap2mf4uo`)
 // ponytail: layout.json read per message; cache it if /status gets slow
-fn ws_names() -> HashMap<String, String> {
+pub(super) fn ws_names() -> HashMap<String, String> {
     let v: Value = fs::read_to_string(config::layout_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     v["workspaces"].as_array().into_iter().flatten().filter_map(|w| Some((w["id"].as_str()?.to_string(), w["name"].as_str()?.to_string()))).collect()
 }
 
 /// pane id → title of the tab holding it, as the sidebar shows it ("Isi DWM"); tabs without a title are left out
-fn tab_titles() -> HashMap<u64, String> {
+pub(super) fn tab_titles() -> HashMap<u64, String> {
     fn walk(n: &Value, title: &str, out: &mut HashMap<u64, String>) {
         match n["pane"].as_u64() {
             Some(id) => drop(out.insert(id, title.to_string())),

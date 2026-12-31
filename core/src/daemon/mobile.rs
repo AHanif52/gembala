@@ -1,0 +1,777 @@
+//! FR-123, SEC-45: the door for Gembala Mobile. Off by default. The daemon listens on loopback only and the user's
+//! Tailscale forwards the tailnet to it (`tailscale.rs`); being on the tailnet, or being a local process, gets nobody in.
+//! A phone is let in by its own key (Noise IK, crate `link`), registered after a one-time code from the UI channel and
+//! four words the user compares on both screens. What a phone may do is the fixed list in `request`, nothing else.
+
+use super::*;
+use crate::tailscale;
+use gembala_link as link;
+use std::collections::VecDeque;
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+
+const PORTS: std::ops::Range<u16> = 47600..47650;
+const CODE_TTL: Duration = Duration::from_secs(300);
+const CODE_TRIES: u32 = 5;
+const PHONES_MAX: usize = 8;
+/// connections at once, signed in or not: a local process can't pile up threads
+const CONNS_MAX: usize = 24;
+const REQ_MAX: usize = 32 * 1024;
+/// a phone pings every 15 seconds; quiet this long = gone
+const QUIET: Duration = Duration::from_secs(45);
+const TICK: Duration = Duration::from_millis(500);
+const LOG_MAX: usize = 60;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Phone {
+    id: String,
+    name: String,
+    /// static public key, base64url
+    key: String,
+    since: u64,
+    seen: u64,
+}
+
+type Out = Arc<Mutex<(link::Tx, TcpStream)>>;
+
+struct Pending {
+    conn: u64,
+    key: String,
+    name: String,
+    words: [&'static str; 4],
+    mac: bool,
+    phone: bool,
+    out: Out,
+}
+
+struct Live {
+    conn: u64,
+    phone: String,
+    sock: TcpStream,
+}
+
+#[derive(Default)]
+pub(super) struct Door {
+    on: bool,
+    /// "Boleh jawab izin dari HP": off = phones only look
+    write: bool,
+    port: u16,
+    /// this machine's static private key, base64url
+    key: String,
+    phones: Vec<Phone>,
+    /// what this daemon last wrote; a file that says something else closes the door (SEC-45 (4))
+    saved: String,
+    open: Option<Arc<AtomicBool>>,
+    busy: bool,
+    error: &'static str,
+    invite: Option<(String, Instant, u32)>,
+    pending: Option<Pending>,
+    live: Vec<Live>,
+    /// what was said per pane while the door is on, for the phone's chat: RAM only (SEC-13), never a transcript (SEC-15)
+    log: HashMap<u64, VecDeque<Value>>,
+}
+
+static CONNS: AtomicUsize = AtomicUsize::new(0);
+
+struct Slot;
+impl Drop for Slot {
+    fn drop(&mut self) {
+        CONNS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn file() -> PathBuf {
+    config::path().with_file_name("mobile.json")
+}
+
+impl Door {
+    fn load(text: &str) -> Door {
+        let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+        let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
+        let phones = v["phones"].as_array().into_iter().flatten()
+            .map(|p| Phone { id: s(&p["id"]), name: s(&p["name"]), key: s(&p["key"]), since: p["since"].as_u64().unwrap_or(0), seen: p["seen"].as_u64().unwrap_or(0) })
+            .filter(|p| !p.id.is_empty() && link::decode(&p.key).is_some())
+            .take(PHONES_MAX).collect();
+        let key = Some(s(&v["key"])).filter(|k| link::decode(k).is_some()).unwrap_or_default();
+        Door { on: v["on"] == true && !key.is_empty(), write: v["write"] != false, port: v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(0), key, phones, saved: text.into(), ..Default::default() }
+    }
+
+    fn save(&mut self) -> Result<(), &'static str> {
+        let phones: Vec<Value> = self.phones.iter().map(|p| json!({"id": p.id, "name": p.name, "key": p.key, "since": p.since, "seen": p.seen})).collect();
+        let text = format!("{:#}\n", json!({"on": self.on, "write": self.write, "port": self.port, "key": self.key, "phones": phones}));
+        config::write_atomic(&file(), text.as_bytes()).map_err(|_| "io")?;
+        self.saved = text;
+        Ok(())
+    }
+
+    /// Phones out, nobody new in; the settings stay
+    fn shut(&mut self) {
+        if let Some(stop) = self.open.take() {
+            stop.store(true, Ordering::Relaxed);
+            // wakes the blocked `accept`
+            let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
+        }
+        self.live.drain(..).for_each(|l| drop(l.sock.shutdown(Shutdown::Both)));
+        if let Some(p) = self.pending.take() {
+            p.close();
+        }
+        self.invite = None;
+    }
+
+    fn drop_phone(&mut self, id: &str) {
+        self.live.retain(|l| {
+            let mine = l.phone == id;
+            if mine {
+                let _ = l.sock.shutdown(Shutdown::Both);
+            }
+            !mine
+        });
+    }
+
+    /// The list on disk is not the one this daemon wrote: closed until the user turns it on again from the app
+    fn check_file(&mut self) -> bool {
+        if self.open.is_some() && fs::read_to_string(file()).ok().as_deref() != Some(&self.saved) {
+            self.shut();
+            self.error = "mobile_changed";
+            return false;
+        }
+        self.open.is_some()
+    }
+
+    fn note(&mut self, pane: u64, who: &str, text: &str) {
+        let q = self.log.entry(pane).or_default();
+        q.push_back(json!({"who": who, "text": text, "at": history::now()}));
+        if q.len() > LOG_MAX {
+            q.pop_front();
+        }
+    }
+}
+
+impl Pending {
+    fn close(self) {
+        // the socket goes first: a writer stuck on a dead phone lets go of the lock then
+        if let Ok(g) = self.out.lock() {
+            let _ = g.1.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+fn push(out: &Out, v: &Value) -> io::Result<()> {
+    let mut g = out.lock().unwrap();
+    let (tx, sock) = &mut *g;
+    tx.send(sock, &v.to_string())
+}
+
+fn status(st: &State) -> Value {
+    let mut d = st.mobile.lock().unwrap();
+    d.check_file();
+    let invite = d.invite.as_ref().filter(|(_, at, _)| at.elapsed() < CODE_TTL).map(|(url, at, _)| {
+        let qr = qrcodegen::QrCode::encode_text(url, qrcodegen::QrCodeEcc::Medium).ok();
+        let rows: Vec<String> = qr.iter().flat_map(|q| (0..q.size()).map(|y| (0..q.size()).map(|x| if q.get_module(x, y) { '1' } else { '0' }).collect())).collect();
+        json!({"url": url, "qr": rows, "secs": (CODE_TTL - at.elapsed()).as_secs()})
+    });
+    json!({
+        "on": d.on, "open": d.open.is_some(), "busy": d.busy, "write": d.write, "port": d.port,
+        "error": (!d.error.is_empty()).then_some(d.error),
+        "phones": d.phones.iter().map(|p| json!({"id": p.id, "name": p.name, "since": p.since, "seen": p.seen, "online": d.live.iter().any(|l| l.phone == p.id)})).collect::<Vec<_>>(),
+        "invite": invite,
+        "pending": d.pending.as_ref().map(|p| json!({"name": p.name, "words": p.words, "mac": p.mac, "phone": p.phone})),
+    })
+}
+
+fn changed(st: &State) {
+    let ev = line(json!({"event": "mobile.changed", "params": status(st)}));
+    ui_broadcast(st, &ev);
+}
+
+/// The door is on: the daemon stays up for the phone even with no app window and idle panes
+pub(super) fn wanted(st: &State) -> bool {
+    st.mobile.lock().unwrap().open.is_some()
+}
+
+pub(super) fn start_saved(st: &Arc<State>) {
+    let Ok(text) = fs::read_to_string(file()) else { return };
+    *st.mobile.lock().unwrap() = Door::load(&text);
+    if st.mobile.lock().unwrap().on
+        && let Err(e) = open(st)
+    {
+        st.mobile.lock().unwrap().error = e;
+    }
+}
+
+/// Bind and accept; the port stays the same for good, phones have it stored
+fn open(st: &Arc<State>) -> Result<(), &'static str> {
+    let mut d = st.mobile.lock().unwrap();
+    if d.open.is_some() {
+        return Ok(());
+    }
+    let l = if d.port != 0 {
+        TcpListener::bind((Ipv4Addr::LOCALHOST, d.port)).map_err(|_| "mobile_port")?
+    } else {
+        let l = PORTS.filter(|p| !tailscale::taken(*p)).find_map(|p| TcpListener::bind((Ipv4Addr::LOCALHOST, p)).ok()).ok_or("mobile_port")?;
+        d.port = l.local_addr().map_err(|_| "mobile_port")?.port();
+        l
+    };
+    // written before it counts as open: `check_file` compares the two under this same lock
+    d.save()?;
+    let stop = Arc::new(AtomicBool::new(false));
+    d.open = Some(stop.clone());
+    d.error = "";
+    drop(d);
+    let st = st.clone();
+    thread::spawn(move || {
+        for s in l.incoming() {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let Ok(s) = s else { continue };
+            if CONNS.fetch_add(1, Ordering::Relaxed) >= CONNS_MAX {
+                CONNS.fetch_sub(1, Ordering::Relaxed);
+                continue;
+            }
+            let slot = Slot;
+            let st = st.clone();
+            thread::spawn(move || {
+                let _slot = slot;
+                let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
+                let _ = session(&st, conn, s);
+                let gone = {
+                    let mut d = st.mobile.lock().unwrap();
+                    let n = d.live.len();
+                    d.live.retain(|l| l.conn != conn);
+                    let waiting = d.pending.as_ref().is_some_and(|p| p.conn == conn);
+                    if waiting {
+                        d.pending = None;
+                    }
+                    waiting || d.live.len() != n
+                };
+                if gone {
+                    changed(&st);
+                }
+            });
+        }
+    });
+    Ok(())
+}
+
+/// UI channel only (SEC-20). Work that runs the Tailscale CLI goes to a thread: requests on a UI connection run in order,
+/// and typing in a pane must not wait for it. The result comes as `mobile.changed` / `tailscale.changed`.
+pub(super) fn method(st: &Arc<State>, m: &str, p: &Value) -> Res {
+    match m {
+        "tailscale.check" => {
+            let st = st.clone();
+            thread::spawn(move || {
+                let mut v = tailscale::status();
+                let port = st.mobile.lock().unwrap().port;
+                v["serve"] = json!(port != 0 && v["state"] == "on" && tailscale::served(port));
+                ui_broadcast(&st, &line(json!({"event": "tailscale.changed", "params": v})));
+            });
+            return Ok(json!({}));
+        }
+        "tailscale.open" => {
+            tailscale::open_app();
+            return Ok(json!({}));
+        }
+        "mobile.status" => {}
+        "mobile.on" => {
+            let on = p["on"].as_bool().ok_or("bad_params")?;
+            {
+                let mut d = st.mobile.lock().unwrap();
+                if d.busy {
+                    return Err("busy");
+                }
+                d.busy = true;
+                d.error = "";
+                if !on {
+                    d.shut();
+                }
+            }
+            let st = st.clone();
+            thread::spawn(move || {
+                let r = if on { turn_on(&st) } else { turn_off(&st) };
+                let mut d = st.mobile.lock().unwrap();
+                d.busy = false;
+                d.error = r.err().unwrap_or("");
+                drop(d);
+                changed(&st);
+            });
+        }
+        "mobile.write" => {
+            let mut d = st.mobile.lock().unwrap();
+            d.write = p["on"].as_bool().ok_or("bad_params")?;
+            d.save()?;
+        }
+        "mobile.invite" => {
+            // the address is asked once more now: it is what the phone will call
+            {
+                let mut d = st.mobile.lock().unwrap();
+                if !d.check_file() {
+                    return Err("mobile_off");
+                }
+                if d.phones.len() >= PHONES_MAX {
+                    return Err("mobile_full");
+                }
+                if let Some(p) = d.pending.take() {
+                    p.close();
+                }
+            }
+            let st = st.clone();
+            thread::spawn(move || {
+                let ip = tailscale::ip();
+                let mut d = st.mobile.lock().unwrap();
+                match ip.ok_or("ts_off").and_then(|ip| invite(&d, ip)) {
+                    Ok(url) => (d.invite, d.error) = (Some((url, Instant::now(), 0)), ""),
+                    Err(e) => d.error = e,
+                }
+                drop(d);
+                changed(&st);
+            });
+            return Ok(json!({}));
+        }
+        "mobile.cancel" => {
+            let mut d = st.mobile.lock().unwrap();
+            d.invite = None;
+            if let Some(p) = d.pending.take() {
+                p.close();
+            }
+        }
+        "mobile.approve" => {
+            let mut d = st.mobile.lock().unwrap();
+            // the words the user looked at, so an approval never lands on another phone that came in meanwhile
+            let w = d.pending.as_mut().filter(|q| json!(q.words) == p["words"]).ok_or("mobile_gone")?;
+            w.mac = true;
+            settle(&mut d)?;
+        }
+        "mobile.remove" => {
+            let id = p["id"].as_str().ok_or("bad_params")?;
+            let mut d = st.mobile.lock().unwrap();
+            let i = d.phones.iter().position(|q| q.id == id).ok_or("mobile_gone")?;
+            d.phones.remove(i);
+            d.drop_phone(id);
+            d.save()?;
+        }
+        _ => return Err("unknown_method"),
+    }
+    changed(st);
+    Ok(status(st))
+}
+
+fn turn_on(st: &Arc<State>) -> Result<(), &'static str> {
+    match tailscale::status()["state"].as_str() {
+        Some("on") => {}
+        Some("missing") => return Err("ts_missing"),
+        Some("login") => return Err("ts_login"),
+        _ => return Err("ts_off"),
+    }
+    {
+        let mut d = st.mobile.lock().unwrap();
+        if d.key.is_empty() {
+            d.key = link::encode(&link::keypair().map_err(|_| "io")?.0);
+            d.write = true;
+        }
+    }
+    open(st)?;
+    let port = st.mobile.lock().unwrap().port;
+    let served = tailscale::serve(port);
+    let mut d = st.mobile.lock().unwrap();
+    if let Err(e) = served {
+        d.shut();
+        return Err(e);
+    }
+    d.on = true;
+    d.save()
+}
+
+fn turn_off(st: &State) -> Result<(), &'static str> {
+    let port = st.mobile.lock().unwrap().port;
+    if port != 0 {
+        tailscale::unserve(port);
+    }
+    let mut d = st.mobile.lock().unwrap();
+    d.on = false;
+    d.log.clear();
+    d.save()
+}
+
+/// FR-48: the door, its keys and its Tailscale entry go with Gembala's data
+pub(super) fn reset(st: &State) {
+    let port = {
+        let mut d = st.mobile.lock().unwrap();
+        d.shut();
+        std::mem::take(&mut d.port)
+    };
+    if port != 0 {
+        tailscale::unserve(port);
+    }
+    let _ = fs::remove_file(file());
+}
+
+fn invite(d: &Door, host: String) -> Result<String, &'static str> {
+    let key = link::decode(&d.key).and_then(|k| link::public(&k)).ok_or("io")?;
+    let name = host_name().trim_end_matches(".local").to_string();
+    Ok(link::Invite { host, port: d.port, key, code: new_secret().map_err(|_| "io")?[..32].to_string(), name }.url())
+}
+
+/// Both the user at the machine and the phone said the words match: the phone is registered
+fn settle(d: &mut Door) -> Result<(), &'static str> {
+    if !d.pending.as_ref().is_some_and(|p| p.mac && p.phone) {
+        return Ok(());
+    }
+    let Some(p) = d.pending.take() else { return Ok(()) };
+    let phone = Phone { id: new_secret().map_err(|_| "io")?[..16].to_string(), name: p.name.clone(), key: p.key.clone(), since: history::now(), seen: history::now() };
+    // the same phone pairing again replaces its old entry
+    if let Some(old) = d.phones.iter().position(|q| q.key == phone.key) {
+        let old = d.phones.remove(old);
+        d.drop_phone(&old.id);
+    }
+    d.phones.push(phone);
+    let saved = d.save();
+    let _ = push(&p.out, &json!({"event": "paired", "params": {"ok": saved.is_ok()}}));
+    p.close();
+    saved
+}
+
+fn clean_name(v: &Value) -> String {
+    let n: String = v.as_str().unwrap_or_default().chars().filter(|c| !c.is_control()).take(40).collect();
+    if n.trim().is_empty() { "HP".into() } else { n.trim().into() }
+}
+
+fn session(st: &Arc<State>, conn: u64, sock: TcpStream) -> io::Result<()> {
+    sock.set_nodelay(true)?;
+    sock.set_read_timeout(Some(Duration::from_secs(10)))?;
+    sock.set_write_timeout(Some(Duration::from_secs(10)))?;
+    let private = {
+        let mut d = st.mobile.lock().unwrap();
+        if !d.check_file() {
+            return Ok(());
+        }
+        link::decode(&d.key).unwrap_or_default()
+    };
+    let mut r = sock.try_clone()?;
+    let l = link::accept(&mut r, &private)?;
+    let (mut rx, key, words) = (l.rx, link::encode(&l.peer), l.words);
+    // the first message proves the peer really holds its key (see `link::accept`); nothing is answered before it
+    let first: Value = serde_json::from_str(&rx.recv(&mut r, 4096)?)?;
+    let out: Out = Arc::new(Mutex::new((l.tx, sock.try_clone()?)));
+    let p = &first["params"];
+    match first["method"].as_str() {
+        Some("pair") => {
+            let fine = {
+                let mut d = st.mobile.lock().unwrap();
+                let ok = match &mut d.invite {
+                    Some((url, at, tries)) if at.elapsed() < CODE_TTL && *tries < CODE_TRIES => {
+                        *tries += 1;
+                        link::Invite::parse(url).is_some_and(|i| ct_eq(i.code.as_bytes(), p["code"].as_str().unwrap_or_default().as_bytes()))
+                    }
+                    _ => false,
+                };
+                if ok && d.pending.is_none() {
+                    // one use: the code is gone once a phone has shown it
+                    d.invite = None;
+                    d.pending = Some(Pending { conn, key, name: clean_name(&p["name"]), words, mac: false, phone: false, out: out.clone() });
+                    true
+                } else {
+                    false
+                }
+            };
+            changed(st);
+            if !fine {
+                return push(&out, &json!({"error": "bad_code"}));
+            }
+            push(&out, &json!({"event": "words", "params": {"machine": host_name().trim_end_matches(".local")}}))?;
+            sock.set_read_timeout(Some(CODE_TTL))?;
+            loop {
+                let v: Value = serde_json::from_str(&rx.recv(&mut r, 4096)?)?;
+                if v["method"] != "confirm" {
+                    return Ok(()); // "cancel" or anything else: the pending pair goes with the connection
+                }
+                {
+                    let mut d = st.mobile.lock().unwrap();
+                    let Some(q) = d.pending.as_mut().filter(|q| q.conn == conn) else { return Ok(()) };
+                    q.phone = true;
+                    let _ = settle(&mut d);
+                }
+                changed(st);
+            }
+        }
+        Some("hello") => {
+            let name = {
+                let mut d = st.mobile.lock().unwrap();
+                let Some(i) = d.phones.iter().position(|q| q.key == key) else {
+                    drop(d);
+                    return push(&out, &json!({"error": "not_paired"}));
+                };
+                d.phones[i].seen = history::now();
+                let (id, name) = (d.phones[i].id.clone(), d.phones[i].name.clone());
+                let _ = d.save();
+                d.live.push(Live { conn, phone: id, sock: sock.try_clone()? });
+                name
+            };
+            changed(st);
+            if p["proto"] != 1 {
+                return push(&out, &json!({"error": "version_mismatch"}));
+            }
+            sock.set_read_timeout(Some(QUIET))?;
+            let id_l = p["lang"] != "en";
+            let watch = Arc::new(AtomicU64::new(0));
+            let (st2, out2, watch2) = (st.clone(), out.clone(), watch.clone());
+            thread::spawn(move || feed(&st2, conn, &out2, &watch2, id_l));
+            loop {
+                let v: Value = serde_json::from_str(&rx.recv(&mut r, REQ_MAX)?)?;
+                // a revoked phone's last bytes may still sit in the buffer
+                if !signed_in(st, conn) {
+                    return Ok(());
+                }
+                let m = v["method"].as_str().unwrap_or_default();
+                let res = if m == "watch" {
+                    watch.store(v["params"]["pane"].as_u64().unwrap_or(0), Ordering::Relaxed);
+                    Ok(json!({}))
+                } else {
+                    request(st, &name, m, &v["params"])
+                };
+                push(&out, &match res {
+                    Ok(x) => json!({"id": v["id"], "result": x}),
+                    Err(e) => json!({"id": v["id"], "error": e}),
+                })?;
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
+fn signed_in(st: &State, conn: u64) -> bool {
+    st.mobile.lock().unwrap().live.iter().any(|l| l.conn == conn)
+}
+
+/// Pushes the pane list and the watched pane's screen when they changed.
+// ponytail: compares once per tick per phone; an event queue if many phones ever stay connected
+fn feed(st: &State, conn: u64, out: &Out, watch: &AtomicU64, id_l: bool) {
+    let (mut last, mut last_screen) = (Value::Null, (0, String::new()));
+    let mut n = 0u32;
+    while signed_in(st, conn) {
+        let mut ok = true;
+        if n.is_multiple_of(2) {
+            let now = state(st, id_l);
+            // `at` counts back from now and can wobble by a second
+            let mut key = now.clone();
+            key["panes"].as_array_mut().into_iter().flatten().for_each(|p| p["at"] = Value::Null);
+            if key != last {
+                ok = push(out, &json!({"event": "state", "params": now})).is_ok();
+                last = key;
+            }
+        }
+        let id = watch.load(Ordering::Relaxed);
+        if id != 0 && ok {
+            let text = screen(st, id).unwrap_or_default();
+            if (id, &text) != (last_screen.0, &last_screen.1) {
+                ok = push(out, &json!({"event": "screen", "params": {"pane": id, "text": text}})).is_ok();
+                last_screen = (id, text);
+            }
+        }
+        if !ok {
+            // a phone that stopped reading: its reader ends too
+            st.mobile.lock().unwrap().live.iter().filter(|l| l.conn == conn).for_each(|l| drop(l.sock.shutdown(Shutdown::Both)));
+            return;
+        }
+        n += 1;
+        thread::sleep(TICK);
+    }
+}
+
+fn screen(st: &State, id: u64) -> Result<String, &'static str> {
+    let pane = st.pane(&json!({"pane": id}))?;
+    let text = pane.terminal()?.view.lock().unwrap().0.text();
+    Ok(git::redact(&telegram::mask_secrets(text.trim_end())))
+}
+
+fn state(st: &State, id_l: bool) -> Value {
+    let mut panes: Vec<(u64, Arc<Pane>)> = st.panes.lock().unwrap().iter().map(|(id, p)| (*id, p.clone())).collect();
+    panes.sort_by_key(|(id, _)| *id);
+    // a shell with an agent laid over it is one pane to the user
+    let under: Vec<u64> = panes.iter().filter_map(|(_, p)| p.under.as_ref().map(|u| u.0)).collect();
+    let titles = telegram::tab_titles();
+    let rows: Vec<Value> = panes.iter().filter(|(id, _)| !under.contains(id)).map(|(id, p)| {
+        let agent = p.agent_name();
+        let status = *p.status.lock().unwrap();
+        let name = p.name.lock().unwrap().clone();
+        let title = telegram::label(&p.title.lock().unwrap(), agent.as_deref().unwrap_or("shell")).filter(|_| agent.is_some()).or_else(|| titles.get(id).cloned()).unwrap_or_else(|| name.clone());
+        let last = p.last_preview.lock().unwrap().as_deref().map(|t| git::redact(&telegram::mask_secrets(t)));
+        json!({
+            "id": id, "name": name, "title": title, "ws": *p.workspace.lock().unwrap(), "agent": agent, "status": status,
+            "seq": p.status_seq.load(Ordering::Relaxed), "at": history::now().saturating_sub(p.status_at.lock().unwrap().elapsed().as_secs()),
+            "last": last, "structured": p.terminal().is_err(),
+            "dialog": if status == "blocked" { dialog(st, *id, p, id_l) } else { Value::Null },
+        })
+    }).collect();
+    let (write, names) = (st.mobile.lock().unwrap().write, telegram::ws_names());
+    json!({"machine": host_name().trim_end_matches(".local"), "boot": st.boot, "write": write, "names": names, "panes": rows})
+}
+
+/// The same reader as the app's permission bar and the bot, so the buttons can't differ
+fn dialog(st: &State, id: u64, pane: &Pane, id_l: bool) -> Value {
+    let Ok(t) = pane.terminal() else { return Value::Null };
+    let seq = pane.status_seq.load(Ordering::Relaxed);
+    let reason = pane.claude.lock().unwrap().reason.clone();
+    let text = t.view.lock().unwrap().0.text();
+    let mut v = telegram::dialog_view(&pane.agent_name().unwrap_or_default(), &text, &reason, id_l);
+    v["password"] = json!(pty::busy(&t.master, t.sid).is_some() && pty::wants_password(&t.master));
+    if pane.status_seq.load(Ordering::Relaxed) != seq || st.harness.lock().unwrap().is_locked(id) {
+        v["options"] = json!([]);
+    }
+    v
+}
+
+/// SEC-45 (5): everything a phone can ask. Not here = refused; a new UI method never becomes a phone right by accident.
+fn request(st: &Arc<State>, phone: &str, m: &str, p: &Value) -> Res {
+    let id = p["pane"].as_u64().unwrap_or(0);
+    // `ui_method` with peer 0: only methods without a polkit check are called here
+    let ui = |m: &str, p: Value| ui_method(st, 0, m, &p);
+    match m {
+        "ping" => return Ok(json!({})),
+        "chat" => return chat(st, id),
+        "diff" => return ui("git.diff", json!({"pane": id})),
+        "turns" => return ui("git.turns", json!({"pane": id})),
+        "turn_diff" => return ui("git.turn_diff", json!({"pane": id, "i": p["i"]})),
+        "turn_preview" => return ui("git.turn_preview", json!({"pane": id, "i": p["i"]})),
+        "send" | "key" | "answer" | "turn_restore" => {}
+        _ => return Err("not_allowed"),
+    }
+    if !st.mobile.lock().unwrap().write {
+        return Err("view_only");
+    }
+    let pane = st.pane(p)?;
+    if st.harness.lock().unwrap().is_locked(id) {
+        return Err("driver_locked");
+    }
+    match m {
+        "send" => {
+            let text = p["text"].as_str().ok_or("bad_params")?;
+            if pane.terminal().is_err() {
+                let body = msg::sanitize(text)?;
+                structured::run(st, &json!({"pane": id, "requestId": new_secret().map_err(|_| "io")?, "prompt": body.trim()}))?;
+            } else {
+                let bytes = telegram::typed_code(&pane, text)?;
+                write_unblocked(st, id, &pane, &bytes)?;
+                st.mobile.lock().unwrap().note(id, "me", text.trim());
+            }
+            audit(st, phone, &pane, "mobile", text);
+            Ok(json!({}))
+        }
+        "key" => {
+            let key = p["key"].as_str().ok_or("bad_params")?;
+            let bytes: &[u8] = match key {
+                "esc" => b"\x1b",
+                "tab" => b"\t",
+                "enter" => b"\r",
+                "up" => b"\x1b[A",
+                "down" => b"\x1b[B",
+                "1" => b"1",
+                "2" => b"2",
+                "3" => b"3",
+                _ => return Err("bad_params"),
+            };
+            // the same refusals as text: shell pane, password prompt, permission dialog (that one goes through `answer`)
+            telegram::typed_code(&pane, "x")?;
+            write_unblocked(st, id, &pane, bytes)?;
+            audit(st, phone, &pane, "mobile_key", key);
+            Ok(json!({}))
+        }
+        "answer" => {
+            let r = ui("pane.answer", json!({"pane": id, "key": p["key"], "text": p["text"], "seq": p["seq"]}))?;
+            if r["sent"] == true {
+                audit(st, phone, &pane, "mobile_answer", p["key"].as_str().or(p["text"].as_str()).unwrap_or_default());
+            }
+            Ok(r)
+        }
+        // the list may have moved since the phone read it: the turn must still be the one the user saw
+        _ => {
+            let turns = ui("git.turns", json!({"pane": id}))?;
+            if !turns.as_array().into_iter().flatten().any(|t| t["i"] == p["i"] && t["start"] == p["start"] && !p["start"].is_null()) {
+                return Err("no_such_turn");
+            }
+            let r = ui("git.turn_restore", json!({"pane": id, "i": p["i"]}))?;
+            audit(st, phone, &pane, "mobile_restore", &p["i"].to_string());
+            Ok(r)
+        }
+    }
+}
+
+/// Check and write under the status lock: a permission dialog that comes up in between never gets the Enter
+fn write_unblocked(st: &State, id: u64, pane: &Pane, data: &[u8]) -> Result<(), &'static str> {
+    {
+        let status = pane.status.lock().unwrap();
+        if *status == "blocked" {
+            return Err("blocked");
+        }
+        (&pane.terminal()?.master).write_all(data).map_err(|_| "io")?;
+    }
+    *pane.typed_at.lock().unwrap() = Some(Instant::now());
+    set_status(st, id, pane, "idle", Some("done"));
+    Ok(())
+}
+
+fn chat(st: &State, id: u64) -> Res {
+    let pane = st.pane(&json!({"pane": id}))?;
+    if pane.terminal().is_err() {
+        return structured::chat(&pane);
+    }
+    let mut rows: Vec<Value> = st.mobile.lock().unwrap().log.get(&id).into_iter().flatten().cloned().collect();
+    // the door was opened after this answer: still show the latest one
+    if rows.is_empty()
+        && let Some(t) = pane.last_msg.lock().unwrap().as_deref()
+    {
+        rows.push(json!({"who": "agent", "text": git::redact(&telegram::mask_secrets(t)), "at": null}));
+    }
+    Ok(json!(rows))
+}
+
+/// `status_changed`: the agent's last answer of a finished turn (its own stop hook) goes into the phone's chat
+pub(super) fn on_status(st: &State, id: u64, pane: &Pane, status: &str) {
+    if status != "done" {
+        return;
+    }
+    let Some(t) = pane.last_msg.lock().unwrap().clone() else { return };
+    let mut d = st.mobile.lock().unwrap();
+    if d.open.is_some() {
+        let t = git::redact(&telegram::mask_secrets(&t));
+        if d.log.get(&id).and_then(|q| q.back()).is_none_or(|b| b["text"] != t.as_str()) {
+            d.note(id, "agent", &t);
+        }
+    }
+}
+
+pub(super) fn forget(st: &State, id: u64) {
+    st.mobile.lock().unwrap().log.remove(&id);
+}
+
+/// SEC-45 (7): who did it is the phone's name
+fn audit(st: &State, phone: &str, pane: &Pane, kind: &str, body: &str) {
+    if let Some(a) = &st.audit {
+        let m = bus::Msg { id: String::new(), from: 0, from_name: format!("mobile:{phone}"), to: 0, to_name: pane.name.lock().unwrap().clone(), body: body.into(), reply_to: None, hop: 0, is_reply: false, at: std::time::SystemTime::now(), tag: Default::default() };
+        a.write(kind, &m, None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn door_file_round_trip() {
+        let (k, _) = link::keypair().unwrap();
+        let text = json!({"on": true, "write": false, "port": 47600, "key": link::encode(&k), "phones": [
+            {"id": "a", "name": "Pixel", "key": link::encode(&[9; 32]), "since": 1, "seen": 2},
+            {"id": "b", "name": "broken key", "key": "??"}]}).to_string();
+        let d = Door::load(&text);
+        assert!(d.on && !d.write && d.port == 47600 && d.phones.len() == 1 && d.phones[0].name == "Pixel");
+        // no key of our own = nothing a phone could trust: stays off
+        assert!(!Door::load(r#"{"on":true}"#).on && !Door::load("junk").on);
+    }
+
+    #[test]
+    fn names_from_the_phone_are_cleaned() {
+        assert_eq!(clean_name(&json!("  Pixel\n\u{1b}[31m 8 ")), "Pixel[31m 8");
+        assert_eq!((clean_name(&json!(" ")), clean_name(&Value::Null)), ("HP".into(), "HP".into()));
+    }
+}

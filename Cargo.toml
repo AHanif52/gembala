@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "ui/src-tauri"]
+members = ["core", "link", "ui/src-tauri"]
 
 # https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
