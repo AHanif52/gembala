@@ -4122,6 +4122,40 @@ fn ssh_bridge_pairing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// FR-125 (TECH 68.3): `host.sleep` frees a running pane and keeps what wakes it: gone from the pane list, listed
+/// asleep (also after a restart of the daemon), and back under the same history key and name.
+#[test]
+fn host_tidurin_pane_yang_hidup() {
+    let dir = std::env::temp_dir().join(format!("gbl-{}-hostsleep", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let a = "00000000000000a1";
+    assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
+    let mut x = Bridge::open(&dir);
+    assert!(x.hello(1, a).get("result").is_some());
+    let made = x.call("pane.create", json!({"cwd": dir.display().to_string(), "workspace": "kebun"}))["result"].clone();
+    let (pane, key) = (made["pane"].clone(), made["hist"].clone());
+    assert_eq!(x.call("host.sleep", json!({"pane": 999}))["error"]["code"], "no_such_pane");
+    assert_eq!(x.call("host.sleep", json!({"pane": pane}))["result"]["key"], key);
+    let asleep = x.call("host.panes", json!({}))["result"]["asleep"].clone();
+    assert_eq!((&asleep[0]["key"], &asleep[0]["state"], &asleep[0]["name"]), (&key, &json!("tidur"), &made["name"]), "{asleep}");
+    // asleep twice is not a thing: the pane is closing or gone
+    assert_eq!(x.call("host.sleep", json!({"pane": pane}))["error"]["code"], "no_such_pane");
+    let t0 = Instant::now();
+    while x.call("pane.list", json!({}))["result"] != json!([]) {
+        assert!(t0.elapsed() < Duration::from_secs(10), "the slept pane never closed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // its exit did not take the record with it
+    let file = std::fs::read_to_string(dir.join("cfg/panes.json")).unwrap();
+    assert!(file.contains(key.as_str().unwrap()), "{file}");
+    let woke = x.call("host.wake", json!({"key": key}))["result"].clone();
+    assert_eq!((&woke["hist"], &woke["name"]), (&key, &made["name"]), "{woke}");
+    assert_eq!(x.call("host.panes", json!({}))["result"]["asleep"], json!([]));
+    let _ = x.call("daemon.stop", json!({}));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// FR-125 (TECH 68.2): a host's panes outlive its daemon on disk. After a restart they are listed asleep, nothing runs
 /// on its own, and `host.wake` brings one back under the same history key and name.
 #[test]

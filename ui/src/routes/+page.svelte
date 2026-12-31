@@ -1572,7 +1572,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
   /// Pane exits: gone from its tab; an empty tab closes; a workspace may be empty (FR-44).
   async function onexit(pane: number) {
-    if (relaunching.has(pane)) return;
+    if (relaunching.has(pane) || asleep[pane]) return; // FR-125: a slept pane's process ends, its tab stays
     if (confirm?.pane === pane) confirm = null;
     // FR-107: the hidden shell under a structured pane died: the link goes, closing that pane just removes it
     const over = Object.keys(meta).map(Number).find((k) => meta[k].under === pane);
@@ -2051,6 +2051,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       [tt("menu.rename"), () => (editing = { kind: "tab", id: t.id, value: title(t) }), true, undefined, { icon: "rename" }],
       [tt("menu.color"), colorMenu(t.color, (c) => (t.color = c)), true, undefined, { icon: "color", title: tt("menu.tabColor"), hint: tt("menu.tabColorHint") }],
       [tt("chip.send"), () => (compose = { to: targets[0]?.pane ?? null, body: "", force: false, error: "" }), true, undefined, { icon: "send" }],
+      // FR-125: only a host pane sleeps, and not in the middle of a turn
+      ...(hostOf(t.focus) && !dead[t.focus] ? [[tt("menu.sleep"), () => sleepPane(t.focus), !paneCut(t.focus) && !["working", "blocked"].includes(meta[t.focus]?.status ?? "")] as MItem] : []),
       [tt("menu.closeTab"), () => closeTabs(wi, [t]), true, undefined, { icon: "close", key: closeKey ? pretty(closeKey) : "" }],
       [tt("menu.closeOthers"), () => closeTabs(wi, wss[wi].tabs.filter((x) => x !== t)), wss[wi].tabs.length > 1],
       [tt("menu.closeBelow"), () => closeTabs(wi, wss[wi].tabs.slice(ti + 1)), ti < wss[wi].tabs.length - 1],
@@ -2848,6 +2850,22 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       delete waking[old];
     } catch (e) {
       waking[old] = errText(e);
+    }
+  }
+
+  /// FR-125: put a live host pane to sleep: its memory is freed on the host, its tab stays with Wake
+  async function sleepPane(pane: number) {
+    const h = hostOf(pane);
+    if (!h || asleep[pane] || dead[pane]) return;
+    try {
+      const { key } = await call("host.sleep", { pane }, h.name);
+      const rec = cleanSleepers((await call("host.panes", {}, h.name)).asleep).find((x) => x.key === key);
+      if (!rec) return;
+      asleep[pane] = rec;
+      dead[pane] = true;
+      if (meta[pane]) meta[pane].status = undefined;
+    } catch (e) {
+      barError[pane] = errText(e);
     }
   }
 

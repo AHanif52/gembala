@@ -1009,7 +1009,7 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
         // FR-114 (SEC-44 (2)): devices of this host, approved or removed from a paired UI (layar 47)
         "pair.list" | "pair.approve" | "pair.reject" | "pair.remove" => pair_method(st, m, p),
         // FR-125: panes a restarted host still knows about (hostpanes.rs)
-        "host.panes" | "host.wake" | "host.forget" => hostpanes::method(st, m, p),
+        "host.panes" | "host.wake" | "host.forget" | "host.sleep" => hostpanes::method(st, m, p),
         "host.stats" => hoststats::stats(st),
         // FR-125: "Tetap nyala sesudah VPS restart" = the systemd user unit (unit.rs); without `on` it only reports
         "host.autostart" => {

@@ -85,12 +85,39 @@ pub fn load() -> Vec<Value> {
         .collect()
 }
 
+/// `host.sleep {pane, force?}`: free a running pane's memory and keep what `host.wake` needs. The pane closes the way
+/// a closed tab does (hangup, so the agent saves its session), and its record joins the sleepers. An agent in the
+/// middle of a turn is left alone unless `force`: then it reads `keputus`, like one a restart cut off.
+// ponytail: wake gives the pane a new id (same name, history and session) instead of restarting it in place as
+// TECH 68 sketches; restart in place when something has to hold on to the pane id across a sleep.
+fn sleep(st: &Arc<State>, p: &Value) -> Res {
+    let id = p["pane"].as_u64().ok_or("bad_params")?;
+    let pane = st.panes.lock().unwrap().get(&id).cloned().ok_or("no_such_pane")?;
+    if pane.terminal().is_err() || pane.closing.load(Ordering::Relaxed) {
+        return Err("no_such_pane");
+    }
+    let mut rec = record(&pane);
+    let busy = matches!(rec["status"].as_str(), Some("working" | "blocked"));
+    if busy && p["force"].as_bool() != Some(true) {
+        return Err("busy");
+    }
+    rec["state"] = json!(if busy { "keputus" } else { "tidur" });
+    rec["since"] = json!(unix_now());
+    st.asleep.lock().unwrap().push(rec);
+    close_pane(st, id, &pane);
+    save(st);
+    Ok(json!({"key": pane.key}))
+}
+
 pub fn method(st: &Arc<State>, m: &str, p: &Value) -> Res {
     if !st.headless {
         return Err("not_headless");
     }
     if m == "host.panes" {
         return Ok(json!({"asleep": *st.asleep.lock().unwrap()}));
+    }
+    if m == "host.sleep" {
+        return sleep(st, p);
     }
     let key = p["key"].as_str().ok_or("bad_params")?;
     let rec = st.asleep.lock().unwrap().iter().find(|r| r["key"] == key).cloned().ok_or("no_such_pane")?;

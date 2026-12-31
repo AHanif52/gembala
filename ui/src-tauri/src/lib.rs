@@ -31,7 +31,7 @@ const ALLOWED: &[&str] =
       // FR-114 / SEC-44: remote host pairing management
       "pair.list", "pair.approve", "pair.reject", "pair.remove",
       // FR-125: a host's sleeping panes, its systemd unit and what it has left
-      "host.panes", "host.wake", "host.forget", "host.autostart", "host.stats"];
+      "host.panes", "host.wake", "host.forget", "host.sleep", "host.autostart", "host.stats"];
 
 /// Pane shortcuts (FR-37, 38, 39, 50), Warp-style defaults. Id = action the webview runs; labels in i18n.rs.
 const PANE_KEYS: &[(&str, &str)] = &[
