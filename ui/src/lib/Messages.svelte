@@ -347,21 +347,24 @@
     color: var(--muted);
     font-size: 11.5px;
   }
+  /* FR-119 pen 109: a section heading in the text color, items as rounded cards */
   h4 {
-    margin: 14px 0 6px;
-    color: var(--muted);
-    font: 600 12px system-ui, -apple-system, sans-serif;
+    margin: 16px 0 8px;
+    color: var(--fg);
+    font: 600 13px system-ui, -apple-system, sans-serif;
   }
   section {
     border: 1px solid var(--line);
-    border-radius: 6px;
+    border-radius: 10px;
+    background: var(--bg);
+    overflow: hidden;
   }
   .row,
   .msg {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 6px 10px;
+    padding: 10px 12px;
   }
   .msg {
     flex-direction: column;
@@ -421,10 +424,10 @@
   }
   /* FR-119 pen 78: the card that waits for the user is amber */
   .msg.need {
-    margin: 0 0 4px;
-    border: 1px solid var(--dot-amber);
-    border-radius: 10px;
     background: var(--need-bg);
+  }
+  section:has(> .msg.need) {
+    border-color: var(--dot-amber);
   }
   .msg.need .nh {
     font-weight: 600;
