@@ -697,11 +697,19 @@
     font-size: 11px;
     color: var(--muted);
   }
+  /* FR-119 pen 97/98: the user's line is a bubble on the right; who-said-what labels are left out, the layout already says it */
   .user {
+    width: fit-content;
+    max-width: 75%;
+    margin: 0 0 20px auto;
     padding: 10px 14px;
     background: var(--card);
-    border-radius: 8px;
-    margin-bottom: 20px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+  }
+  .user .who,
+  .agent > .who {
+    display: none;
   }
   .agent {
     padding-bottom: 20px;
@@ -764,9 +772,19 @@
     color: var(--muted);
   }
   .st {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     margin-left: auto;
-    font-size: 11px;
+    font-size: 12px;
     color: var(--muted);
+  }
+  .st::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
   }
   .st.done {
     color: var(--tx-green);
@@ -835,12 +853,11 @@
     font-variant-numeric: tabular-nums;
   }
   .composer {
-    padding: 10px 14px 0;
-    border-top: 1px solid var(--line);
+    padding: 10px max(16px, calc((100% - 820px) / 2)) 0;
   }
   .frame {
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: 12px;
     padding: 8px 10px;
     background: var(--card);
   }
