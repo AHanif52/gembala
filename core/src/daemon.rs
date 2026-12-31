@@ -329,6 +329,8 @@ struct State {
     harness: Mutex<runner::Registry>,
     /// FR-80: the user's Telegram bot, when on (telegram.rs)
     tg: telegram::Slot,
+    /// FR-123: the door for Gembala Mobile (mobile.rs)
+    mobile: Mutex<mobile::Door>,
     /// FR-82: last answer of the GitHub release check (update.rs)
     update: Mutex<Value>,
     /// FR-102: allowance left per agent login (usage.rs)
@@ -361,6 +363,7 @@ impl Drop for UiClient {
 
 mod runner;
 mod telegram;
+mod mobile;
 mod claude;
 mod update;
 mod usage;
@@ -441,6 +444,7 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
         audit: bus::Audit::open(config::path().with_file_name("audit")).ok(),
         harness: Mutex::default(),
         tg: Mutex::default(),
+        mobile: Mutex::default(),
         update: Mutex::default(),
         usage: Mutex::default(),
         models: Mutex::default(),
@@ -458,6 +462,7 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
     write_hook_files(&st.hooks);
     reload_config(&st);
     telegram::start_saved(&st);
+    mobile::start_saved(&st);
     update::start(&st);
     usage::start(&st);
     on_ready();
@@ -1801,6 +1806,8 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
         }
         "telegram.status" => Ok(telegram::status(st)),
         "user.here" => Ok(telegram::here(st)),
+        // FR-123, FR-124: Settings > Gembala Mobile and Tailscale
+        "tailscale.check" | "tailscale.open" | "mobile.status" | "mobile.on" | "mobile.write" | "mobile.invite" | "mobile.cancel" | "mobile.approve" | "mobile.remove" => mobile::method(st, m, p),
         // FR-102: allowance left per agent login; new numbers arrive as `usage.changed`
         "usage.list" => {
             usage::claude_refresh(st);
@@ -2028,6 +2035,7 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
             // FR-48: only Gembala-owned files with known names, then the folder if empty; agent data isn't touched
             let path = config::path();
             let dir = path.parent().ok_or("io")?;
+            mobile::reset(st);
             for f in [path.clone(), config::layout_path()] {
                 let _ = std::fs::remove_file(f);
             }
@@ -4145,6 +4153,7 @@ fn status_changed(st: &State, id: u64, pane: &Pane, status: &str) {
         pane.base.lock().unwrap().get_or_insert_with(|| pty::tree(t.sid).into_iter().collect());
     }
     telegram::on_status(st, id, pane, status);
+    mobile::on_status(st, id, pane, status);
     let cache = pane.claude.lock().unwrap();
     let (shell, reason) = (cache.shell, cache.reason.clone());
     drop(cache);
@@ -4300,7 +4309,7 @@ fn idle_exit(st: Arc<State>) {
         thread::sleep(Duration::from_secs(every));
         // FR-114: a host's panes are left running while the laptop is closed, so any pane keeps a headless daemon up
         // FR-125: a pane asleep is still a pane
-        let busy = if st.headless { !st.panes.lock().unwrap().is_empty() || !st.asleep.lock().unwrap().is_empty() } else { st.panes.lock().unwrap().values().any(|p| match &p.kind { PaneKind::Terminal(t) => pty::busy(&t.master, t.sid).is_some(), PaneKind::Structured(cc) => cc.pid.load(Ordering::Acquire) > 0 }) } || !st.harness.lock().unwrap().is_empty();
+        let busy = if st.headless { !st.panes.lock().unwrap().is_empty() || !st.asleep.lock().unwrap().is_empty() } else { st.panes.lock().unwrap().values().any(|p| match &p.kind { PaneKind::Terminal(t) => pty::busy(&t.master, t.sid).is_some(), PaneKind::Structured(cc) => cc.pid.load(Ordering::Acquire) > 0 }) } || !st.harness.lock().unwrap().is_empty() || mobile::wanted(&st);
         strikes = if st.ui_clients.load(Ordering::Relaxed) == 0 && !busy { strikes + 1 } else { 0 };
         // headless and empty: 10 minutes, so the next `bridge` usually finds it alive
         let limit = if st.headless { (600 / every.max(1)).max(2) } else { 2 };
@@ -4675,6 +4684,7 @@ fn pump(st: Arc<State>, id: u64, pane: Arc<Pane>, mut pty: Pty, mut marks: mark:
     // FR-75: a closed pane's open requests go with it; FR-86: so do its close requests (asking or asked)
     st.engine.lock().unwrap().opens.retain(|o| o.msg.from != id);
     drop_closes(&st, id);
+    mobile::forget(&st, id);
     let ev = line(json!({"event": "pane.exit", "params": {"pane": id, "code": code}}));
     for sub in terminal.view.lock().unwrap().1.drain(..) {
         let _ = sub.tx.try_send(ev.clone());

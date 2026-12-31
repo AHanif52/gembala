@@ -362,6 +362,33 @@ pub(super) fn attach(st: &State, p: &Value, conn: u64, tx: &SyncSender<String>, 
     Ok(json!({"epoch":st.boot, "snapshot":d.snapshot, "throughSeq":d.seq, "gap":gap, "events":replay}))
 }
 
+/// FR-123: the conversation as plain rows for the phone: each run's prompt, then the agent's text and tool names
+pub(super) fn chat(pane: &super::Pane) -> Res {
+    let d = backend(pane)?.data.lock().unwrap();
+    let s = &d.snapshot;
+    let clean = |t: &str| crate::git::redact(&telegram::mask_secrets(&clip(t, 8000)));
+    let mut runs = s["runs"].as_array().into_iter().flatten().peekable();
+    let first = s["dropped"].as_u64().unwrap_or(0);
+    let mut rows = Vec::new();
+    let messages = s["messages"].as_array().map_or(&[][..], Vec::as_slice);
+    for i in 0..=messages.len() {
+        while let Some(r) = runs.next_if(|r| r["from"].as_u64().unwrap_or(0) <= first + i as u64) {
+            rows.push(json!({"who": "me", "text": clean(r["prompt"].as_str().unwrap_or_default()), "at": r["at"].as_u64().map(|ms| ms / 1000)}));
+        }
+        for b in messages.get(i).and_then(Value::as_array).into_iter().flatten() {
+            match b["type"].as_str() {
+                Some("text") => rows.push(json!({"who": "agent", "text": clean(b["text"].as_str().unwrap_or_default()), "at": null})),
+                Some("tool_use") => rows.push(json!({"who": "tool", "text": b["name"], "at": null})),
+                _ => {}
+            }
+        }
+    }
+    if let Some(t) = s["text"].as_str().filter(|t| !t.is_empty()) {
+        rows.push(json!({"who": "agent", "text": clean(t), "at": null}));
+    }
+    Ok(json!(rows.split_off(rows.len().saturating_sub(120))))
+}
+
 pub(super) fn detach(st: &State, p: &Value, conn: u64) -> Res {
     let pane = st.pane(p)?;
     backend(&pane)?.data.lock().unwrap().subscribers.retain(|s| s.conn != conn);
@@ -1617,6 +1644,7 @@ mod tests {
             omp_titles:Mutex::default(),
             hooks:profile::Hooks { exe:String::new(), dir:PathBuf::new() }, engine:Mutex::default(),
             pane_subs:Mutex::default(), audit:None, harness:Mutex::default(), tg:Mutex::default(),
+            mobile: Mutex::default(),
             update:Mutex::default(), usage:Mutex::default(), models:Mutex::default(), report_shot:Mutex::default(), outbox_last:Mutex::default(),
             asleep:Mutex::default(), host_panes_last:Mutex::default(), idle_sleep:AtomicU64::new(0), here:Mutex::default(), console:Mutex::default(),
         })

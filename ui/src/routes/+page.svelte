@@ -1719,6 +1719,14 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     return id;
   }
 
+  /// FR-123 (8): an agent started from the phone gets a tab in its workspace; the tab you're looking at stays in front
+  function phoneTab(p: { pane: number; workspace: string; agent: string; name: string; hist?: string; session?: string; account?: string }) {
+    const w = wss.find((x) => x.id === p.workspace);
+    if (!w || w.tabs.some((x) => panes(x.tree).includes(p.pane))) return;
+    meta[p.pane] = { profile: p.agent, cwd: null, agent: p.agent, name: p.name, session: p.session, sig: sig(p.agent), acct: p.account, hist: p.hist };
+    w.tabs.push({ id: uid(), title: "", tree: { pane: p.pane }, focus: p.pane });
+  }
+
   async function splitFocused(dir: Dir) {
     if (!tab) return;
     const id = await createPane({ from_pane: tab.focus });
@@ -3827,6 +3835,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (payload.event === "msg.event") (onMsgEvent(payload.params), refreshMsgs().then(sweep));
       if (payload.event === "harness.state") onRun(payload.params);
       if (payload.event === "harness.notice") runNotice(payload.params);
+      if (payload.event === "mobile.opened") phoneTab(payload.params);
       if (payload.event === "telegram.changed") {
         const s = payload.params ?? { state: "off" };
         if (payload.host && payload.host !== "local") tgHosts[payload.host] = s;

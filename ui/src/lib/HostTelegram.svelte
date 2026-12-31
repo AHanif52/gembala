@@ -80,7 +80,7 @@
     color: var(--muted);
   }
   .bad {
-    color: var(--tx-red, #dc2626);
+    color: var(--tx-red);
   }
   input {
     width: 180px;
@@ -106,9 +106,9 @@
     cursor: default;
   }
   .mini.pri {
-    border-color: var(--accent, #3b82f6);
+    border-color: var(--accent);
   }
   .mini.danger {
-    color: var(--tx-red, #dc2626);
+    color: var(--tx-red);
   }
 </style>

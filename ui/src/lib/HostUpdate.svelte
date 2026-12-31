@@ -124,7 +124,7 @@
     flex: none;
   }
   .st.on {
-    color: var(--accent, #3b82f6);
+    color: var(--tx-blue);
   }
   legend {
     padding: 0;
@@ -132,7 +132,7 @@
     font-weight: 600;
   }
   input {
-    accent-color: var(--accent, #3b82f6);
+    accent-color: var(--accent);
   }
   label {
     display: flex;
@@ -147,7 +147,7 @@
     margin-top: 8px;
   }
   label.sel {
-    border-color: var(--accent, #3b82f6);
+    border-color: var(--accent);
   }
   .acts {
     display: flex;
@@ -164,7 +164,7 @@
     cursor: pointer;
   }
   button.pri {
-    border-color: var(--accent, #3b82f6);
+    border-color: var(--accent);
     background: #2563eb;
     color: #fff;
   }

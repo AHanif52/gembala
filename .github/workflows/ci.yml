@@ -38,8 +38,8 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -yq zsh vim netcat-openbsd
           zsh -c 'autoload -U compaudit; compaudit' | xargs -r sudo chmod go-w
-      - run: cargo clippy -q -p gembala --all-targets -- -D warnings
-      - run: cargo test -q -p gembala
+      - run: cargo clippy -q -p gembala -p gembala-link --all-targets -- -D warnings
+      - run: cargo test -q -p gembala -p gembala-link
   audit:
     # TECH 18: known-vulnerable or wrongly licensed crates fail the build (deny.toml). A new advisory can turn main red
     # without a code change; that is the point, fix by updating the crate or an `ignore` with its reason in deny.toml.
@@ -64,6 +64,8 @@ jobs:
           node-version: 24
       - working-directory: ui
         run: npm ci --ignore-scripts && npm run check && npm test && npm audit --omit=dev --audit-level=high
+      - working-directory: mobile
+        run: npm ci --ignore-scripts && npm run check && npm test && npm run build && npm audit --omit=dev --audit-level=high
   host-linux:
     # FR-125 (TECH 68.8 step 1): the static musl daemon a host (VPS) gets, built on both architectures and started on
     # an old glibc (Debian 11, Ubuntu 20.04) and on musl (Alpine). release.yml publishes the same script's output.

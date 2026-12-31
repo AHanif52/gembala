@@ -15,6 +15,7 @@
   import AgentBox from "./AgentBox.svelte";
   import Icon from "./Icon.svelte";
   import { FULL_ONLY, GROUPS as NAV, SECTIONS, find, type Section } from "./settings";
+  import PhoneSettings from "./PhoneSettings.svelte";
   import type { AiAsk, AiDraft } from "./harness";
   import { errText, loc, t, tn, tOr } from "./i18n/state.svelte";
   import { combo, isMac, keyText, modLabel, quitKey } from "./keys.svelte";
@@ -1727,6 +1728,8 @@
           {#if tgErr || tg.error}<span class="m err" role="alert">{tgErr || errText(tg.error)}</span>{/if}
           <p class="warnbox">⚠ {t("set.tg.risk")}</p>
         {/if}
+      {:else if sec === "mobile" || sec === "tailscale"}
+        <PhoneSettings page={sec} onpage={(p) => (sec = p)} ontelegram={() => (sec = "telegram")} />
       {:else if sec === "host"}
         <!-- FR-114 / SEC-44: SSH hosts and paired devices (mockups 46 + 47) -->
         <h4>

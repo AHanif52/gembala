@@ -1,0 +1,10 @@
+[package]
+name = "gembala-link"
+version = "0.1.17"
+description = "Encrypted link between Gembala Mobile and a Gembala daemon (FR-123, SEC-45)"
+license = "MIT"
+edition = "2024"
+
+[dependencies]
+base64 = "0.23.1"
+snow = { version = "0.10.3", default-features = false, features = ["std", "use-curve25519", "use-chacha20poly1305", "use-sha2", "use-getrandom"] }

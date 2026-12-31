@@ -29,6 +29,7 @@ mod rundir;
 mod saver;
 mod sign;
 mod snap;
+mod tailscale;
 mod tasks;
 mod unit;
 

@@ -2,13 +2,13 @@
 // parts and the `start` values other screens pass, so they stay as they were.
 import type { IconName } from "./Icon.svelte";
 
-export const SECTIONS = ["umum", "tampilan", "pintasan", "toolbar", "agent", "harness", "keamanan", "telegram", "host", "proses", "diagnostik"] as const;
+export const SECTIONS = ["umum", "tampilan", "pintasan", "toolbar", "agent", "harness", "keamanan", "telegram", "mobile", "tailscale", "host", "proses", "diagnostik"] as const;
 export type Section = (typeof SECTIONS)[number];
 
 export const GROUPS: { id: string; items: [Section, IconName][] }[] = [
   { id: "app", items: [["umum", "sliders"], ["tampilan", "palette"], ["pintasan", "keyboard"], ["toolbar", "bar"]] },
   { id: "agent", items: [["agent", "bot"], ["harness", "workflow"], ["keamanan", "shield"]] },
-  { id: "link", items: [["telegram", "phone"], ["host", "server"]] },
+  { id: "link", items: [["telegram", "send"], ["mobile", "phone"], ["tailscale", "grid"], ["host", "server"]] },
   { id: "system", items: [["proses", "cpu"], ["diagnostik", "pulse"]] },
 ];
 /// FR-97: the machine-room pages stay out of Simple mode
@@ -30,6 +30,8 @@ export const INDEX: Record<string, string[]> = {
   keamanan: ["set.sec.panic", "set.sec.order", "set.sec.peek", "set.sec.brake", "set.sec.log"],
   "keamanan/more": ["set.sec.net", "set.sec.stamp", "set.sec.door"],
   telegram: ["set.nav.telegram", "set.tg.away", "set.tg.snipOn", "set.tg.skip"],
+  mobile: ["set.mob.on"],
+  tailscale: ["set.ts.guard"],
   host: ["set.host.title", "set.host.autostart"],
   proses: ["set.proc.panes", "set.general.stop"],
   diagnostik: ["set.upd.auto", "set.diag.agents", "set.diag.reset"],

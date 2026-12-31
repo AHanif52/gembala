@@ -4410,3 +4410,213 @@ fn fr116_model_konteks_per_pane() {
     let ia = info(&mut ui, a);
     assert_eq!((ia["model"].as_str(), ia["ctx"].is_null()), (Some("Opus 5.5"), true), "{ia}");
 }
+
+/// A stand-in `tailscale` (FR-124): signed in, keeps one `serve` entry in a file
+fn fake_tailscale(tag: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("gbl-{}-{tag}-ts", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (bin, cfg) = (dir.join("tailscale"), dir.join("serve.json"));
+    let _ = std::fs::remove_file(&cfg);
+    std::fs::write(&bin, format!(r#"#!/bin/sh
+case "$1 $2" in
+"status --json") echo '{{"BackendState":"Running","Self":{{"DNSName":"mac.x.ts.net.","TailscaleIPs":["127.0.0.1"]}}}}' ;;
+"serve status") cat '{c}' 2>/dev/null || echo '{{}}' ;;
+"serve --bg") p=${{3#--tcp=}}; echo "{{\"TCP\":{{\"$p\":{{\"TCPForward\":\"127.0.0.1:$p\"}}}}}}" > '{c}' ;;
+*) rm -f '{c}' ;;
+esac
+"#, c = cfg.display())).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+struct Phone {
+    s: std::net::TcpStream,
+    l: gembala_link::Link,
+    id: u64,
+}
+
+impl Phone {
+    fn dial(inv: &gembala_link::Invite, private: &[u8]) -> Phone {
+        let mut s = std::net::TcpStream::connect((inv.host.as_str(), inv.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let l = gembala_link::connect(&mut s, private, &inv.key).unwrap();
+        Phone { s, l, id: 0 }
+    }
+
+    fn send(&mut self, v: Value) {
+        self.l.tx.send(&mut self.s, &v.to_string()).unwrap();
+    }
+
+    /// `Null` = the daemon hung up
+    fn recv(&mut self) -> Value {
+        self.l.rx.recv(&mut self.s, 4 << 20).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
+    }
+
+    fn hello(inv: &gembala_link::Invite, private: &[u8]) -> Phone {
+        let mut p = Phone::dial(inv, private);
+        p.send(json!({"method": "hello", "params": {"proto": 1, "lang": "id"}}));
+        p
+    }
+
+    fn call(&mut self, m: &str, params: Value) -> Value {
+        self.id += 1;
+        self.send(json!({"id": self.id, "method": m, "params": params}));
+        loop {
+            let v = self.recv();
+            if v.is_null() || v["id"] == self.id {
+                return v;
+            }
+        }
+    }
+
+    fn event(&mut self, name: &str, ok: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            let v = self.recv();
+            assert!(!v.is_null(), "hung up before {name}");
+            if v["event"] == name && ok(&v["params"]) {
+                return v["params"].clone();
+            }
+        }
+    }
+}
+
+fn mobile_until(ui: &mut Cli, what: &str, ok: impl Fn(&Value) -> bool) -> Value {
+    let t0 = Instant::now();
+    loop {
+        let v = ui.call("mobile.status", json!({}))["result"].clone();
+        if ok(&v) {
+            return v;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(20), "{what}: {}", v["error"]);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn pair_phone(ui: &mut Cli, private: &[u8]) -> (gembala_link::Invite, Phone) {
+    ui.call("mobile.invite", json!({}));
+    let v = mobile_until(ui, "invite", |v| !v["invite"].is_null());
+    let inv = gembala_link::Invite::parse(v["invite"]["url"].as_str().unwrap()).unwrap();
+    let mut p = Phone::dial(&inv, private);
+    p.send(json!({"method": "pair", "params": {"code": inv.code, "name": "Pixel uji"}}));
+    p.event("words", |_| true);
+    (inv, p)
+}
+
+/// FR-123, SEC-45, criterion 23: a phone gets in only after both sides said the words match, does only what the list
+/// allows, and is out the moment it is revoked. Being on the tailnet or on this machine gets nobody in.
+#[test]
+fn fr123_phone_pairs_answers_and_is_revoked() {
+    use std::os::unix::fs::PermissionsExt;
+    let ts = fake_tailscale("mobile");
+    let d = start_env("mobile", 3600, &[("GEMBALA_TAILSCALE", &ts)]);
+    let dlg = format!("{}/tests/dialogs/codex-0.167.0-net-y.txt", env!("CARGO_MANIFEST_DIR"));
+    let run = d.dir.join("run.sh");
+    std::fs::write(&run, format!("#!/bin/sh\ncat '{dlg}'; sleep 60\n")).unwrap();
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut ui = Cli::ui(&d);
+    profiles(&d, &mut ui, &format!("[[profile]]\nid = \"codex\"\ncommand = {}\n", json!(run.to_string_lossy())), "run.sh");
+    let agent = ui.call("pane.create", json!({"profile": "codex", "rows": 45, "cols": 140}))["result"]["pane"].as_u64().unwrap();
+    let shell = ui.call("pane.create", json!({}))["result"]["pane"].as_u64().unwrap();
+    wait_blocked(&mut ui, agent, "dialog izin Codex");
+
+    // off by default; no invitation without the door
+    assert_eq!(ui.call("mobile.status", json!({}))["result"]["open"], false);
+    assert_eq!(ui.call("mobile.invite", json!({}))["error"]["code"], "mobile_off");
+    ui.call("mobile.on", json!({"on": true}));
+    mobile_until(&mut ui, "door", |v| v["open"] == true && v["busy"] == false);
+
+    let (private, public) = gembala_link::keypair().unwrap();
+    let (inv, mut p) = pair_phone(&mut ui, &private);
+    let st = mobile_until(&mut ui, "pending", |v| !v["pending"].is_null());
+    assert_eq!(st["pending"]["words"], json!(p.l.words), "both screens show the same words");
+    assert!(st["invite"].is_null(), "the code is used up");
+    // one side alone is not enough
+    p.send(json!({"method": "confirm"}));
+    mobile_until(&mut ui, "phone confirm", |v| v["pending"]["phone"] == true && v["phones"] == json!([]));
+    assert_eq!(ui.call("mobile.approve", json!({"words": ["a", "b", "c", "d"]}))["error"]["code"], "mobile_gone");
+    assert_eq!(ui.call("mobile.approve", json!({"words": p.l.words}))["result"]["phones"][0]["name"], "Pixel uji");
+    p.event("paired", |v| v["ok"] == true);
+
+    // a tailnet device with its own key, and the used code again: refused
+    let (stranger, _) = gembala_link::keypair().unwrap();
+    assert_eq!(Phone::hello(&inv, &stranger).recv()["error"], "not_paired");
+    let mut again = Phone::dial(&inv, &stranger);
+    again.send(json!({"method": "pair", "params": {"code": inv.code, "name": "x"}}));
+    assert_eq!(again.recv()["error"], "bad_code");
+
+    let mut p = Phone::hello(&inv, &private);
+    let state = p.event("state", |_| true);
+    let row = state["panes"].as_array().unwrap().iter().find(|r| r["id"] == agent).unwrap().clone();
+    assert_eq!((row["status"].as_str(), row["dialog"]["options"].as_array().map(Vec::len)), (Some("blocked"), Some(3)), "{row}");
+    p.call("watch", json!({"pane": agent}));
+    p.event("screen", |v| v["text"].as_str().is_some_and(|t| t.contains("Would you like to")));
+
+    // the fixed list: UI methods, a shell pane, and typing into a permission dialog are all refused
+    for m in ["pane.write", "pane.create", "git.commit", "config.set", "mobile.on", "mobile.invite", "pane.kill"] {
+        assert_eq!(p.call(m, json!({"pane": agent}))["error"], "not_allowed", "{m}");
+    }
+    assert_eq!(p.call("send", json!({"pane": shell, "text": "id"}))["error"], "shell");
+    assert_eq!(p.call("key", json!({"pane": shell, "key": "enter"}))["error"], "shell");
+    assert_eq!(p.call("send", json!({"pane": agent, "text": "ya"}))["error"], "blocked");
+    assert_eq!(p.call("key", json!({"pane": agent, "key": "enter"}))["error"], "blocked");
+    // view only until the user allows answers; the generation the phone saw must still be the one on screen
+    let seq = row["dialog"]["seq"].as_u64().or(row["seq"].as_u64()).unwrap();
+    ui.call("mobile.write", json!({"on": false}));
+    assert_eq!(p.call("answer", json!({"pane": agent, "key": "1", "seq": seq}))["error"], "view_only");
+    ui.call("mobile.write", json!({"on": true}));
+    assert_eq!(p.call("answer", json!({"pane": agent, "key": "1", "seq": seq + 9}))["result"]["reason"], "changed");
+    assert_eq!(p.call("answer", json!({"pane": agent, "key": "1", "seq": seq}))["result"]["sent"], true);
+
+    // FR-123 (8): a new agent only in a known workspace, with this machine's own folder and permission mode
+    std::fs::write(d.dir.join("cfg/layout.json"), json!({"workspaces": [{"id": "w1", "name": "gembala", "root": d.dir, "tabs": []}]}).to_string()).unwrap();
+    assert_eq!(p.call("options", json!({}))["result"]["workspaces"][0]["name"], "gembala");
+    for extra in ["cwd", "cmd", "args", "env", "permission", "account"] {
+        assert_eq!(p.call("start", json!({"ws": "w1", "agent": "codex", "text": "halo", extra: "x"}))["error"], "not_allowed", "{extra}");
+    }
+    assert_eq!(p.call("start", json!({"ws": "lain", "agent": "codex", "text": "halo"}))["error"], "no_such_ws");
+    assert_eq!(p.call("start", json!({"ws": "w1", "agent": "sh", "text": "halo"}))["error"], "no_such_profile");
+    ui.call("mobile.write", json!({"on": false}));
+    assert_eq!(p.call("start", json!({"ws": "w1", "agent": "codex", "text": "halo"}))["error"], "view_only");
+
+    // revoked: the open connection ends now and the key is worth nothing
+    let id = ui.call("mobile.status", json!({}))["result"]["phones"][0]["id"].clone();
+    ui.call("mobile.remove", json!({"id": id}));
+    let t0 = Instant::now();
+    while !p.recv().is_null() {
+        assert!(t0.elapsed() < Duration::from_secs(5), "still connected after revoke");
+    }
+    assert_eq!(Phone::hello(&inv, &private).recv()["error"], "not_paired");
+
+    // a phone written into the file from outside (an agent) closes the door instead of getting in
+    let f = d.dir.join("cfg/mobile.json");
+    assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+    assert!(!v.to_string().contains(&inv.code), "the code never reaches a file");
+    v["phones"] = json!([{"id": "x", "name": "x", "key": gembala_link::encode(&public)}]);
+    std::fs::write(&f, v.to_string()).unwrap();
+    let st = ui.call("mobile.status", json!({}))["result"].clone();
+    assert_eq!((&st["open"], &st["error"]), (&json!(false), &json!("mobile_changed")));
+
+    // off takes our Tailscale entry away
+    let serve = ts.with_file_name("serve.json");
+    assert!(serve.exists());
+    ui.call("mobile.on", json!({"on": false}));
+    mobile_until(&mut ui, "off", |v| v["busy"] == false && v["on"] == false);
+    assert!(!serve.exists());
+    let _ = std::fs::remove_dir_all(ts.parent().unwrap());
+}
+
+/// SEC-45 (3): a script in a pane can't open the door, invite, or approve through the pane channel
+#[test]
+fn fr123_pane_channel_has_no_mobile_methods() {
+    let d = start("mobile-pane");
+    let mut ui = Cli::ui(&d);
+    let script = r#"(printf '%s\n' '{"id":1,"method":"hello","params":{"proto":1}}' '{"id":2,"method":"mobile.on","params":{"on":true}}' '{"id":3,"method":"mobile.invite","params":{}}' '{"id":4,"method":"mobile.approve","params":{"words":[]}}' '{"id":5,"method":"tailscale.check","params":{}}'; sleep 1) | nc -U "$GEMBALA_SOCKET"; echo SELESAI-K23"#;
+    let pane = ui.call("pane.create", json!({"cmd": script, "rows": 40, "cols": 200}))["result"]["pane"].as_u64().unwrap();
+    let out = ui.attach_until(pane, &["SELESAI-K23"]);
+    for id in 2..=5 {
+        assert!(out.contains(&format!(r#"{{"error":{{"code":"not_allowed"}},"id":{id}}}"#)), "{id}: {out}");
+    }
+    assert_eq!(ui.call("mobile.status", json!({}))["result"]["open"], false);
+}

@@ -1,0 +1,236 @@
+:root {
+  color-scheme: dark;
+  --bg: #111111;
+  --card: #191919;
+  --chip: #262626;
+  --line: #2c2c2c;
+  --fg: #f2f2f2;
+  --mute: #9a9a9a;
+  --term: #000000;
+  --blue: #60a5fa;
+  --pri: #2563eb;
+  --yellow: #fbbf24;
+  --yellow-bg: #241d0b;
+  --yellow-line: #6b5113;
+  --green: #4ade80;
+  --red: #f87171;
+  --add: #15291c;
+  --del: #321b1b;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #fafafa;
+    --card: #ffffff;
+    --chip: #ececec;
+    --line: #e0e0e0;
+    --fg: #171717;
+    --mute: #666666;
+    --term: #ffffff;
+    --blue: #1d4ed8;
+    --yellow: #a16207;
+    --yellow-bg: #fef9e7;
+    --yellow-line: #e8cf83;
+    --green: #15803d;
+    --red: #b91c1c;
+    --add: #e3f5e8;
+    --del: #fbe6e6;
+  }
+}
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font: 15px/1.4 system-ui, Roboto, sans-serif;
+  overflow: hidden;
+}
+/* the camera draws behind the page while scanning */
+html.scan,
+html.scan body {
+  background: transparent;
+}
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+button {
+  border: 0;
+  background: none;
+  text-align: left;
+}
+button:disabled {
+  opacity: 0.45;
+}
+:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.screen {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+}
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 16px 16px;
+}
+h1 {
+  margin: 12px 0 0;
+  font-size: 26px;
+  line-height: 1.2;
+}
+h2 {
+  margin: 20px 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.mute {
+  color: var(--mute);
+  font-size: 13px;
+}
+.dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.card {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--card);
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 56px;
+  padding: 10px 14px;
+}
+.row + .row {
+  border-top: 1px solid var(--line);
+}
+.row > .grow,
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+.cut {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.right {
+  text-align: right;
+  white-space: nowrap;
+}
+.b {
+  font-weight: 600;
+}
+.btn {
+  display: block;
+  width: 100%;
+  min-height: 52px;
+  padding: 0 18px;
+  border-radius: 26px;
+  background: var(--chip);
+  font-weight: 600;
+  text-align: center;
+}
+.btn.pri {
+  background: var(--pri);
+  color: #fff;
+}
+.btn.warn {
+  background: #fbbf24;
+  color: #1a1300;
+}
+.btn.no {
+  border: 1px solid color-mix(in srgb, var(--red) 55%, transparent);
+  color: var(--red);
+}
+.mono {
+  font-family: "JetBrains Mono", "Roboto Mono", monospace;
+  overflow-wrap: anywhere;
+}
+.blocked { color: var(--yellow); }
+.working { color: var(--blue); }
+.done { color: var(--green); }
+.idle, .unknown { color: var(--mute); }
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 60px;
+  padding: 4px 12px 4px 4px;
+}
+.icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+}
+.icon svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.field {
+  width: 100%;
+  min-height: 48px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  background: var(--card);
+  resize: none;
+}
+.write {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 8px 16px;
+}
+.write .icon {
+  background: var(--pri);
+  color: #fff;
+}
+.toast {
+  position: fixed;
+  right: 16px;
+  bottom: calc(96px + env(safe-area-inset-bottom));
+  left: 16px;
+  z-index: 9;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--fg);
+  color: var(--bg);
+}
