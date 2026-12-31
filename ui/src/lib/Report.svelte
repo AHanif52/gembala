@@ -212,7 +212,7 @@
   }
   .mini.pri,
   .mini.go {
-    border-color: var(--blue, #3b82f6);
+    border-color: var(--accent);
   }
   .mini:disabled {
     opacity: 0.5;

@@ -388,15 +388,15 @@
     gap: 3px;
   }
   .ok span:first-child {
-    color: var(--tx-green, #16a34a);
+    color: var(--tx-green);
   }
   li.bad,
   div.bad {
-    color: var(--tx-red, #dc2626);
+    color: var(--tx-red);
   }
   li.warn,
   div.warn {
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
   }
   .acts {
     display: flex;
@@ -415,7 +415,7 @@
     opacity: 0.45;
   }
   .mini.go {
-    border-color: var(--accent, #3b82f6);
+    border-color: var(--accent);
   }
   .k {
     color: var(--muted);

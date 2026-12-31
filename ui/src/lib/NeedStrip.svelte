@@ -63,7 +63,7 @@
     gap: 6px;
     align-items: baseline;
     padding: 2px 8px;
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
     font-size: 11px;
     font-weight: 600;
     white-space: nowrap;
@@ -85,7 +85,7 @@
   }
   .grp {
     padding: 5px 8px 1px;
-    color: var(--tx-amber, #b45309);
+    color: var(--tx-amber);
     font-size: 10.5px;
     font-weight: 600;
   }
@@ -119,8 +119,8 @@
     border-radius: 50%;
     background: var(--line);
   }
-  .need .dot.blocked, .need .dot.permission, .need .dot.answer, .need .dot.password { background: #d97706; }
-  .need .dot.approve { background: #a855f7; }
+  .need .dot.blocked, .need .dot.permission, .need .dot.answer, .need .dot.password { background: var(--tx-amber); }
+  .need .dot.approve { background: var(--tx-purple); }
   .aico {
     display: inline-block;
     width: 1.1em;
@@ -128,13 +128,13 @@
     font-weight: 700;
     text-align: center;
   }
-  .aico.claude { color: var(--tx-claude, #d97757); }
-  .aico.omp { color: var(--tx-purple, #a855f7); }
-  .aico.codex { color: var(--tx-codex, #10a37f); }
-  .aico.opencode { color: var(--tx-blue, #3b82f6); }
-  .aico.gemini { color: var(--tx-gemini, #4285f4); }
-  .aico.commandcode { color: var(--tx-commandcode, #ca8a04); }
-.aico.agy { color: #a78bfa; }
+  .aico.claude { color: var(--tx-claude); }
+  .aico.omp { color: var(--tx-purple); }
+  .aico.codex { color: var(--tx-codex); }
+  .aico.opencode { color: var(--tx-blue); }
+  .aico.gemini { color: var(--tx-gemini); }
+  .aico.commandcode { color: var(--tx-commandcode); }
+  .aico.agy { color: var(--tx-agy); }
   .need .nmain {
     display: flex;
     flex-direction: column;

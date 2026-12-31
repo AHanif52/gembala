@@ -59,9 +59,9 @@
   const selected = $derived(hovered || pinned);
   const selectedRing = $derived(rings.find((r) => r.key === selected));
   const firstData = $derived(rings.some((r) => r.row && !r.stale && r.window));
-  const shade = (tone: UsageRing["tone"]) => tone === "red" ? "#ef4444" : tone === "yellow" ? "#eab308" : tone === "green" ? "#22c55e" : "#737373";
+  const shade = (tone: UsageRing["tone"]) => tone === "red" ? "var(--tx-red)" : tone === "yellow" ? "var(--tx-amber)" : tone === "green" ? "var(--tx-green)" : "var(--muted)";
   // FR-104: the agent keeps its own glyph color; the ring still describes its allowance.
-  const iconShade = (agent: string, fallback: string) => agent === "commandcode" ? "var(--tx-commandcode, #ca8a04)" : agent === "agy" ? "#a78bfa" : fallback;
+  const iconShade = (agent: string, fallback: string) => agent === "commandcode" ? "var(--tx-commandcode)" : agent === "agy" ? "var(--tx-agy)" : fallback;
   const icon = (agent: string) => ({ claude: "✳", codex: "◎", omp: "π", opencode: "◇", gemini: "✦", commandcode: "⌘", agy: "▲" })[agent as UsageRow["agent"]] ?? "•";
   const name = (agent: string) => ({ claude: "Claude Code", codex: "Codex", omp: "Oh My Pi", opencode: "OpenCode", gemini: "Gemini CLI", commandcode: "Command Code", agy: "Antigravity CLI" })[agent as UsageRow["agent"]] ?? agent;
   const windowName = (kind: UsageWindow["kind"]) => kind === "5h" ? t("usage.fiveHours") : kind === "week" ? t("usage.week") : kind === "month" ? t("usage.month") : t("usage.day");
@@ -129,7 +129,7 @@
           aria-expanded={selected === ring.key} title={`${name(ring.agent)} ${ring.loginName}`}
           onpointerenter={(e) => show(ring.key, e.currentTarget)} onpointerleave={leave}
           onclick={(e) => { show(ring.key, e.currentTarget); pinned = pinned === ring.key ? "" : ring.key; }}>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle class="track" cx="12" cy="12" r="10" class:unknown={ring.tone === "unknown"} /><circle class="amount" cx="12" cy="12" r="10" stroke={shade(ring.tone)} stroke-dasharray={`${(ring.left ?? (ring.row?.limited && !ring.stale ? 5 : 0)) * 0.628} 62.8`} /></svg>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle class="track" cx="12" cy="12" r="10" class:unknown={ring.tone === "unknown"} /><circle class="amount" cx="12" cy="12" r="10" style:stroke={shade(ring.tone)} stroke-dasharray={`${(ring.left ?? (ring.row?.limited && !ring.stale ? 5 : 0)) * 0.628} 62.8`} /></svg>
           <span class="agent" style:color={iconShade(ring.agent, ring.tone === "unknown" ? "var(--muted)" : shade(ring.tone))}>{icon(ring.agent)}</span>
           {#if badge(ring)}<span class="login-badge">{badge(ring)}</span>{/if}
         </button>
@@ -258,10 +258,10 @@
     stroke-linejoin: round;
   }
   .rail-button.telegram {
-    color: var(--tx-green, #22c55e);
+    color: var(--tx-green);
   }
   .rail-button.telegram.warn {
-    color: var(--tx-amber, #eab308);
+    color: var(--tx-amber);
   }
   .badge {
     position: absolute;
@@ -270,8 +270,8 @@
     min-width: 13px;
     padding: 0 3px;
     border-radius: 8px;
-    background: #d97706;
-    color: white;
+    background: var(--tx-amber);
+    color: var(--bg);
     font: 600 9px/14px system-ui, sans-serif;
   }
   .ring-slot {
@@ -292,7 +292,7 @@
     cursor: pointer;
   }
   .usage-ring:hover, .usage-ring[aria-expanded="true"] {
-    outline: 2px solid var(--tx-blue, #3b82f6);
+    outline: 2px solid var(--tx-blue);
   }
   .usage-ring svg {
     position: absolute;
@@ -328,7 +328,7 @@
     font: 700 9px/13px system-ui, sans-serif;
   }
   .limit-time {
-    color: #fca5a5;
+    color: var(--tx-red);
     font: 9px system-ui, sans-serif;
   }
   .more-ring {
@@ -437,11 +437,11 @@
     padding: 6px 8px;
     border-radius: 5px;
     background: rgba(239, 68, 68, .12);
-    color: #fca5a5;
+    color: var(--tx-red);
     line-height: 1.4;
   }
   .hint {
-    border-color: var(--tx-blue, #3b82f6);
+    border-color: var(--tx-blue);
   }
   .hint p {
     margin: 6px 0 8px;
@@ -477,7 +477,7 @@
     color: var(--muted);
   }
   button:focus-visible {
-    outline: 2px solid var(--tx-blue, #3b82f6);
+    outline: 2px solid var(--tx-blue);
     outline-offset: 2px;
   }
 </style>

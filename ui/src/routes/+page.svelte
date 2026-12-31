@@ -1164,10 +1164,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     tiles[pane]?.focus();
   }
 
+  // FR-117: "system" is resolved here, so the light tokens exist in one CSS block only
+  const lightMedia = matchMedia("(prefers-color-scheme: light)");
+  let systemLight = $state(lightMedia.matches);
   $effect(() => {
-    const r = document.documentElement;
-    if (ui.theme === "system") delete r.dataset.theme;
-    else r.dataset.theme = ui.theme;
+    const change = () => (systemLight = lightMedia.matches);
+    lightMedia.addEventListener("change", change);
+    return () => lightMedia.removeEventListener("change", change);
+  });
+  $effect.pre(() => {
+    document.documentElement.dataset.theme = ui.theme === "system" ? (systemLight ? "light" : "dark") : ui.theme;
   });
   // TECH 20: [ui] language; "system" uses the macOS list from Rust (WKWebView reports a single language)
   let sysLangs = $state<string[]>([...navigator.languages]);
@@ -4796,32 +4802,29 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     --card: #111111;
     --side: #111111;
     --dim: rgba(0, 0, 0, 0.25); /* dim text of an unfocused pane stays readable; the blue line on the pane head already marks focus */
+    /* FR-117: one meaning, one shade, in every panel. Components use these without a fallback; theme.test.ts checks
+       that both themes define the same tokens and that text tokens reach 4.5:1 on --bg, --side and --card */
+    --tx-red: #f87171;
+    --tx-green: #4ade80;
+    --tx-amber: #fbbf24;
+    --tx-blue: #60a5fa;
+    --tx-purple: #c084fc;
+    --tx-codex: #34d399;
+    --tx-claude: #e8835f;
+    --tx-commandcode: #ca8a04;
+    --tx-gemini: #4285f4;
+    --tx-agy: #a78bfa;
+    --accent: #3b82f6; /* borders, switches, selection; text uses --tx-blue */
+    --pri-bg: #1e3a8a;
+    --pri-line: #1d4ed8;
+    --pri-fg: #dbeafe;
+    --ws-mix: #ffffff;
+    --ws-base: var(--bg);
+    --diff-add-bg: #165b35;
+    --diff-del-bg: #782c36;
   }
-  /* FR-34 light theme = Latte palette (TECH, Gembala.pen T01–T38): not plain white, sidebar darker than the panes,
-     teks >= 4,5:1. --tx-* / --pri-* hanya diisi di tema terang; tema gelap memakai warna cadangan di var() */
-  @media (prefers-color-scheme: light) {
-    :global(:root:not([data-theme="dark"])) {
-      --bg: #eff1f5;
-      --fg: #4c4f69;
-      --muted: #5c5f77;
-      --line: #d5d9e2;
-      --card: #f7f8fb;
-      --side: #dce0e8;
-      --dim: rgba(239, 241, 245, 0.25);
-      --tx-red: #cf222e;
-      --tx-green: #1a7f37;
-      --tx-amber: #9a6700;
-      --tx-blue: #0969da;
-      --tx-purple: #8250df;
-      --tx-codex: #0e8a6b;
-      --tx-claude: #a8502f;
-      --pri-bg: #0969da;
-      --pri-line: #0969da;
-      --pri-fg: #ffffff;
-      --ws-mix: #000000;
-      --ws-base: transparent;
-    }
-  }
+  /* FR-34 light theme = Latte palette (TECH, Gembala.pen T01–T38): not plain white, sidebar darker than the panes.
+     One block only: "system" is resolved to data-theme in the script, so there is no media-query copy to drift */
   :global(:root[data-theme="light"]) {
     --bg: #eff1f5;
     --fg: #4c4f69;
@@ -4830,18 +4833,24 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     --card: #f7f8fb;
     --side: #dce0e8;
     --dim: rgba(239, 241, 245, 0.25);
-    --tx-red: #cf222e;
-    --tx-green: #1a7f37;
-    --tx-amber: #9a6700;
-    --tx-blue: #0969da;
-    --tx-purple: #8250df;
-    --tx-codex: #0e8a6b;
-    --tx-claude: #a8502f;
+    --tx-red: #be1f2a;
+    --tx-green: #177130;
+    --tx-amber: #855900;
+    --tx-blue: #085ec4;
+    --tx-purple: #7347c6;
+    --tx-codex: #0b6f56;
+    --tx-claude: #9c4a2b;
+    --tx-commandcode: #7d5c00;
+    --tx-gemini: #1f5fc0;
+    --tx-agy: #6a4bc4;
+    --accent: #0969da;
     --pri-bg: #0969da;
     --pri-line: #0969da;
     --pri-fg: #ffffff;
     --ws-mix: #000000;
     --ws-base: transparent;
+    --diff-add-bg: #c9ead2;
+    --diff-del-bg: #f6d0d4;
   }
   :global(html, body) {
     margin: 0;
@@ -5161,9 +5170,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .tab.helper.nested,
   .helper-summary.nested,
   .helper-rest.nested {
-    border-left: 2px solid color-mix(in srgb, var(--tx-blue, #3b82f6) 60%, transparent);
+    border-left: 2px solid color-mix(in srgb, var(--tx-blue) 60%, transparent);
     border-radius: 0 4px 4px 0;
-    background-image: linear-gradient(90deg, color-mix(in srgb, var(--tx-blue, #3b82f6) 9%, transparent), transparent 80%);
+    background-image: linear-gradient(90deg, color-mix(in srgb, var(--tx-blue) 9%, transparent), transparent 80%);
   }
   /* the .wsg column has a 2px gap: pull the next member up so the line has no break */
   :is(.tab.helper.spine, .tab.helper.nested, .helper-summary.nested, .helper-rest.nested) + :is(.tab.helper.nested, .helper-summary.nested, .helper-rest.nested) {
@@ -5269,7 +5278,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     color: var(--fg);
   }
   .gchip.blocked {
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
   }
   /* × only where it can be meant: the hovered or open chip */
   .gchip .gx {
@@ -5311,7 +5320,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   .gwaitl {
     font-size: 11px;
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
     font-weight: 600;
   }
   .helper-head > .gcount {
@@ -5339,7 +5348,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     position: absolute;
     inset: 0 0 auto;
     height: 2px;
-    background: #d97706;
+    background: var(--tx-amber);
     z-index: 3;
     pointer-events: none;
   }
@@ -5408,11 +5417,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     gap: 6px;
   }
   .dropzone.bad {
-    border-color: #dc2626;
-    background: color-mix(in srgb, #dc2626 22%, transparent);
+    border-color: var(--tx-red);
+    background: color-mix(in srgb, var(--tx-red) 22%, transparent);
   }
   .dropzone.bad span {
-    background: #dc2626;
+    background: var(--tx-red);
+    color: var(--bg);
   }
   .hdots {
     display: inline-flex;
@@ -5487,10 +5497,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .hopen {
     margin-left: 4px;
     padding: 0 4px;
-    border: 1px solid var(--tx-amber, #d97706);
+    border: 1px solid var(--tx-amber);
     border-radius: 8px;
     font-size: 10px;
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
   }
   .helper-head > span {
     flex: 1;
@@ -5499,7 +5509,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     white-space: nowrap;
   }
   .wsum.needsum {
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
   }
   /* FR-82: update notice remains visible below the sidebar's workspace list. */
   .updbtn {
@@ -5509,10 +5519,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     align-self: flex-end;
     margin-top: 4px;
     padding: 2px 8px;
-    border: 1px solid #14532d;
+    border: 1px solid color-mix(in srgb, var(--tx-green) 40%, transparent);
     border-radius: 999px;
-    background: #052e16;
-    color: #86efac;
+    background: var(--card);
+    color: var(--tx-green);
     font: 11px system-ui, -apple-system, sans-serif;
     white-space: nowrap;
   }
@@ -5520,7 +5530,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: #22c55e;
+    background: var(--tx-green);
   }
   .updcard {
     position: fixed;
@@ -5533,7 +5543,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     width: 340px;
     max-width: calc(100vw - 16px);
     padding: 12px 14px;
-    border: 1px solid #14532d;
+    border: 1px solid color-mix(in srgb, var(--tx-green) 40%, transparent);
     border-radius: 8px;
     background: var(--card);
     color: var(--fg);
@@ -5586,7 +5596,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     padding: 0;
     border: 0;
     background: none;
-    color: var(--tx-blue, #60a5fa);
+    color: var(--tx-blue);
     font: inherit;
     font-size: 12px;
   }
@@ -5775,10 +5785,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .hostg .hst::before {
     content: "●";
     margin-right: 4px;
-    color: #f59e0b;
+    color: var(--tx-amber);
   }
   .hostg .hst.ok::before {
-    color: #22c55e;
+    color: var(--tx-green);
   }
   .hostg .hst.connecting::before {
     color: var(--muted);
@@ -5813,11 +5823,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     border-radius: 6px;
     /* dark: based on the pane color, not the sidebar, so the block is darker than the sidebar (user feedback 4 Nov);
        terang: tint di atas sidebar (--ws-base transparent), karena sidebar terang sudah lebih gelap dari pane */
-    background: color-mix(in srgb, var(--c) 5%, var(--ws-base, var(--bg)));
+    background: color-mix(in srgb, var(--c) 5%, var(--ws-base));
   }
   .wsg:is(.red, .orange, .yellow, .green, .blue, .purple, .pink, .cyan, .brown) > .ws {
     margin-top: 4px;
-    color: color-mix(in srgb, var(--c) 70%, var(--ws-mix, #fff));
+    color: color-mix(in srgb, var(--c) 70%, var(--ws-mix));
   }
   /* Gembala.pen 02: workspace name bold in the workspace color */
   .wsg:is(.red, .orange, .yellow, .green, .blue, .purple, .pink, .cyan, .brown) > .ws .wsname {
@@ -5864,21 +5874,21 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .dot.permission,
   .dot.answer,
   .dot.password {
-    background: #d97706;
+    background: var(--tx-amber);
   }
   /* FR-87 bell kinds: waiting for your OK, failed / hit a limit */
   .dot.approve {
-    background: #a855f7;
+    background: var(--tx-purple);
   }
   .dot.failed,
   .dot.limit {
-    background: #dc2626;
+    background: var(--tx-red);
   }
   .dot.done {
-    background: #16a34a;
+    background: var(--tx-green);
   }
   .dot.working {
-    background: #3b82f6;
+    background: var(--tx-blue);
     animation: pulse 1.4s ease-in-out infinite; /* FR-52: working = pulsing */
   }
   /* FR-52: tab with several panes = one small dot per pane; idle pane = ring */
@@ -5914,38 +5924,38 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     text-align: center;
   }
   .aico.claude {
-    color: var(--tx-claude, #d97757);
+    color: var(--tx-claude);
   }
   .aico.omp {
-    color: var(--tx-purple, #a855f7);
+    color: var(--tx-purple);
   }
   .aico.codex {
-    color: var(--tx-codex, #10a37f);
+    color: var(--tx-codex);
   }
   .aico.opencode {
-    color: var(--tx-blue, #3b82f6);
+    color: var(--tx-blue);
   }
   .aico.commandcode {
-    color: var(--tx-commandcode, #ca8a04);
+    color: var(--tx-commandcode);
   }
   .aico.gemini {
-    color: var(--tx-gemini, #4285f4);
+    color: var(--tx-gemini);
   }
-.aico.agy { color: #a78bfa; }
+.aico.agy { color: var(--tx-agy); }
   .st.blocked {
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
     font-weight: 600;
   }
   .st.approve,
   .queue .tab .kind.appr {
-    color: #a855f7;
+    color: var(--tx-purple);
     font-weight: 600;
   }
   .st.done {
-    color: var(--tx-green, #16a34a);
+    color: var(--tx-green);
   }
   .st.working {
-    color: var(--tx-blue, #60a5fa);
+    color: var(--tx-blue);
   }
   .n {
     color: var(--muted);
@@ -6076,7 +6086,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     cursor: pointer;
   }
   .pbar .opt:hover {
-    border-color: #d97706;
+    border-color: var(--tx-amber);
   }
   .pbar .opt .num {
     min-width: 12px;
@@ -6100,7 +6110,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   .pbar .berr {
     margin-top: 6px;
-    color: var(--tx-red, #ef4444);
+    color: var(--tx-red);
     font-size: 11.5px;
   }
   .hb.msgbox {
@@ -6109,7 +6119,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     font-size: 11px;
   }
   .hb.msgbox .n {
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
     font-weight: 600;
   }
   .body.withbar {
@@ -6140,7 +6150,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     border-color: rgba(59, 130, 246, 0.7);
   }
   .ebox .ps {
-    color: var(--tx-blue, #3b82f6);
+    color: var(--tx-blue);
     font: 13px/1.5 "SF Mono", Menlo, monospace;
   }
   .ebox .ghostwrap {
@@ -6305,8 +6315,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     z-index: 70;
     padding: 1px 8px;
     border-radius: 999px;
-    background: #d97706;
-    color: #fff;
+    background: var(--tx-amber);
+    color: var(--bg);
     font: 600 11px system-ui, -apple-system, sans-serif;
     pointer-events: none;
   }
@@ -6367,7 +6377,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     font: 12px system-ui, -apple-system, sans-serif;
   }
   .complist.acct .ico.claude {
-    color: var(--tx-claude, #d97757);
+    color: var(--tx-claude);
     font-weight: 700;
   }
   .complist.acct .two {
@@ -6416,7 +6426,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     padding: 0 4px;
     border: 1px solid var(--line);
     border-radius: 3px;
-    color: var(--accent, #3b82f6);
+    color: var(--tx-blue);
     font-size: 10px;
     line-height: 2;
   }
@@ -6575,7 +6585,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /* FR-61: pane account name */
   .chip.acc {
     border: 1px solid rgba(59, 130, 246, 0.5);
-    color: var(--tx-blue, #93c5fd);
+    color: var(--tx-blue);
   }
   /* outlined chips + icons like Warp's agent CLI toolbar */
   .chip.box {
@@ -6600,13 +6610,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     color: var(--fg);
   }
   .chip.changed {
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
   }
   .chip.pname {
     color: var(--fg);
     font-weight: 600;
   }
-  .chip.lim { background: #3b0d0d; color: #fca5a5; }
+  .chip.lim { background: var(--card); color: var(--tx-red); }
   .chip.pcode {
     flex-shrink: 0;
     color: var(--muted);
@@ -6624,10 +6634,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     flex: 1;
   }
   .plus {
-    color: var(--tx-green, #16a34a);
+    color: var(--tx-green);
   }
   .minus {
-    color: var(--tx-red, #dc2626);
+    color: var(--tx-red);
   }
   .rich {
     position: absolute;
@@ -6670,7 +6680,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     outline: none;
   }
   .rich textarea:focus {
-    border-color: var(--tx-blue, #3b82f6);
+    border-color: var(--tx-blue);
   }
   .rfiles {
     display: flex;
@@ -6706,7 +6716,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   .rerr {
     padding: 0 12px 6px;
-    color: var(--tx-red, #f87171);
+    color: var(--tx-red);
     font-size: 12px;
   }
   .rhint {
@@ -6738,12 +6748,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     font: inherit;
   }
   .mini.pri {
-    border-color: #1d4ed8;
+    border-color: var(--pri-line);
     background: rgba(59, 130, 246, 0.15);
   }
   .mini.danger {
     border-color: rgba(220, 38, 38, 0.5);
-    color: var(--tx-red, #ef4444);
+    color: var(--tx-red);
   }
   .mini .keys {
     margin-left: 4px;
@@ -6768,17 +6778,17 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     flex-direction: column;
     gap: 6px;
     padding: 10px 12px;
-    border: 1px solid #d97706;
+    border: 1px solid var(--tx-amber);
     border-radius: 6px;
     background: var(--card);
     color: var(--fg);
     font: 13px system-ui, -apple-system, sans-serif;
   }
-  .card.limit { border-color: #3f1d1d; background: #170c0c; }
-  .card.login { border-color: #3a2e0b; background: #16120a; }
+  .card.limit { border-color: color-mix(in srgb, var(--tx-red) 25%, var(--card)); background: color-mix(in srgb, var(--tx-red) 4%, var(--card)); }
+  .card.login { border-color: color-mix(in srgb, var(--tx-amber) 25%, var(--card)); background: color-mix(in srgb, var(--tx-amber) 4%, var(--card)); }
   .card select.mini { max-width: 160px; }
   .card.offer {
-    border-color: var(--blue, #3b82f6);
+    border-color: var(--accent);
   }
   /* FR-99 P2: the front card is whole, the rest fold under it (the message text is quoted, like any card's body) */
   .cards .cnt {
@@ -6789,7 +6799,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     padding: 4px 8px;
     border-radius: 5px;
     background: var(--card);
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
     font: 600 11.5px system-ui, -apple-system, sans-serif;
     font-weight: 600;
   }
@@ -6844,10 +6854,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     transform: translateX(-50%);
     z-index: 6;
     padding: 4px 12px;
-    border: 1px solid #d97706;
+    border: 1px solid var(--tx-amber);
     border-radius: 999px;
     background: var(--card);
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
     font: 12px system-ui, -apple-system, sans-serif;
   }
   .paused.reconn {
@@ -6987,10 +6997,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     font-size: 12px;
   }
   .lim.lock {
-    color: var(--tx-green, #16a34a);
+    color: var(--tx-green);
   }
   .lim.warn {
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
   }
   .lim.edit {
     color: var(--muted);
@@ -7012,7 +7022,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     font-size: 11px;
   }
   .chip.rwarn {
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
   }
   .wtdlg {
     top: 35%;
@@ -7037,7 +7047,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     font-size: 11px;
   }
   .wtdlg .err {
-    color: var(--tx-red, #f87171);
+    color: var(--tx-red);
     font-size: 12px;
   }
   .wtdlg .files {
@@ -7110,15 +7120,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     border-radius: 0;
   }
   .palette .opt.on {
-    background: var(--pri-bg, #2563eb);
-    color: #ffffff;
+    background: var(--pri-bg);
+    color: var(--pri-fg);
   }
-  .palette .opt.on .keys,
-  .palette .opt.on .pico {
-    color: rgba(255, 255, 255, 0.85);
-  }
-  .palette .opt.on .aico {
-    color: #ffffff;
+  .palette .opt.on :is(.keys, .pico, .aico) {
+    color: inherit;
   }
   .pico {
     display: flex;
@@ -7159,7 +7165,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     font-size: 12px;
   }
   .err {
-    color: var(--tx-red, #dc2626);
+    color: var(--tx-red);
     font-size: 12px;
   }
   /* pen 01: welcome card, also used inside the Start panel (.wcard) */
@@ -7197,7 +7203,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     font: 11px "SF Mono", Menlo, monospace;
   }
   .wver.untested {
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
   }
   /* FR-99 P1: title + close, agent buttons (first one lit), install rows */
   .whead {
@@ -7220,7 +7226,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   .wopen:hover,
   .wopen.pri {
-    border-color: var(--blue, #3b82f6);
+    border-color: var(--accent);
   }
   .wopen small {
     display: block;
@@ -7371,7 +7377,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .confirm.warn {
     top: 48px;
     transform: translateX(-50%);
-    border-color: var(--tx-amber, #d97706);
+    border-color: var(--tx-amber);
   }
   .picker {
     min-width: 320px;
@@ -7415,7 +7421,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     z-index: 3;
   }
   .error {
-    color: var(--tx-red, #f87171);
+    color: var(--tx-red);
     font: 13px Menlo, monospace;
     padding: 8px 12px;
   }

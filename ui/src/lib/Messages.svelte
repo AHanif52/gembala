@@ -254,7 +254,7 @@
     padding: 6px 8px;
     border: 1px solid var(--line);
     border-radius: 6px;
-    color: var(--warn, #b26b00);
+    color: var(--tx-amber);
     font-size: 12px;
   }
   .drawer {
@@ -298,7 +298,7 @@
     cursor: pointer;
   }
   .tab.on {
-    border-color: var(--tx-blue, #3b82f6);
+    border-color: var(--tx-blue);
     color: var(--fg);
     cursor: default;
   }
@@ -307,7 +307,7 @@
     padding: 0 6px;
     border-radius: 999px;
     background: rgba(217, 119, 6, 0.2);
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
     font-size: 10.5px;
     font-style: normal;
   }
@@ -409,9 +409,9 @@
     resize: vertical;
   }
   .mini.pri {
-    border-color: #1d4ed8;
-    background: #1e3a8a;
-    color: #dbeafe;
+    border-color: var(--pri-line);
+    background: var(--pri-bg);
+    color: var(--pri-fg);
   }
   .acts {
     display: flex;
@@ -426,14 +426,14 @@
   .kind.rejected,
   .kind.cancelled,
   .kind.expired {
-    color: var(--tx-red, #dc2626);
+    color: var(--tx-red);
   }
   .kind.sent,
   .kind.reply {
-    color: var(--tx-green, #16a34a);
+    color: var(--tx-green);
   }
   .kind.confirm {
-    color: var(--tx-amber, #d97706);
+    color: var(--tx-amber);
   }
   .sw {
     display: flex;
@@ -453,7 +453,7 @@
     font: 12px system-ui, -apple-system, sans-serif;
   }
   .mini.on {
-    border-color: #d97706;
-    color: var(--tx-amber, #d97706);
+    border-color: var(--tx-amber);
+    color: var(--tx-amber);
   }
 </style>

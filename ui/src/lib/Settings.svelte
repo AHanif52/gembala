@@ -1717,7 +1717,7 @@
     padding: 0 2px;
     border: 0;
     background: none;
-    color: var(--tx-red, #ef4444);
+    color: var(--tx-red);
     font: 13px system-ui, -apple-system, sans-serif;
     cursor: pointer;
   }
@@ -1925,11 +1925,11 @@
     cursor: pointer;
   }
   input[role="switch"]:checked {
-    background-color: var(--pri-bg, #3b82f6);
+    background-color: var(--accent);
     background-position: right 2px center;
   }
   input[role="switch"]:focus-visible {
-    outline: 2px solid var(--pri-bg, #3b82f6);
+    outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
   .seg {
@@ -1988,7 +1988,7 @@
     display: block;
   }
   .err {
-    color: var(--tx-red, #ef4444);
+    color: var(--tx-red);
   }
   .form label.inline {
     display: flex;
@@ -2053,7 +2053,7 @@
     white-space: nowrap;
   }
   .state.warn {
-    color: var(--tx-amber, #f59e0b);
+    color: var(--tx-amber);
   }
   .name {
     display: flex;
@@ -2095,17 +2095,13 @@
     font: 12px "SF Mono", Menlo, monospace;
     white-space: pre-wrap;
   }
-  .rdiff .add {
-    color: #86efac;
-  }
-  .rdiff .del {
-    color: #fca5a5;
-  }
+  .rdiff .add,
   .ok {
-    color: #86efac;
+    color: var(--tx-green);
   }
+  .rdiff .del,
   .bad {
-    color: #fca5a5;
+    color: var(--tx-red);
   }
   .st {
     margin-left: 6px;
@@ -2113,14 +2109,14 @@
     color: var(--muted);
   }
   .st.approved {
-    color: #86efac;
+    color: var(--tx-green);
   }
   .st.changed,
   .st.needs_approval {
-    color: #fbbf24;
+    color: var(--tx-amber);
   }
   .st.broken {
-    color: #fca5a5;
+    color: var(--tx-red);
   }
   .mini:disabled {
     opacity: 0.45;
@@ -2172,8 +2168,8 @@
     align-self: flex-start;
   }
   .mini.pri {
-    border-color: var(--pri-bg, #3b82f6);
-    color: var(--pri-bg, #3b82f6);
+    border-color: var(--accent);
+    color: var(--tx-blue);
   }
   .errs {
     display: flex;
@@ -2181,7 +2177,7 @@
     gap: 4px;
     margin-bottom: 12px;
     padding: 10px 12px;
-    border: 1px solid #b45309;
+    border: 1px solid var(--tx-amber);
     border-radius: 6px;
     font: 12px "SF Mono", Menlo, monospace;
   }
@@ -2206,7 +2202,7 @@
     font-size: 13px;
   }
   .mini.danger {
-    color: var(--tx-red, #ef4444);
+    color: var(--tx-red);
   }
   /* many workspaces (real app: 7+): toggles go under the label and wrap instead of pushing the modal sideways */
   .tgws {
@@ -2215,8 +2211,8 @@
     gap: 6px;
   }
   .tgws .mini.on {
-    border-color: var(--blue, #3b82f6);
-    color: var(--blue, #3b82f6);
+    border-color: var(--accent);
+    color: var(--tx-blue);
   }
   /* Gembala.pen 32: trusted-folder note at the end of the add-on page; switch label inside the MCP editor */
   .empty {

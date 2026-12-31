@@ -872,14 +872,14 @@
     height: var(--row-height, 20px); padding: 0 7px; overflow: hidden; border-radius: 3px; background: var(--bg);
     color: var(--muted); font: 11px/1 system-ui, -apple-system, sans-serif; pointer-events: none; white-space: nowrap;
   }
-  .codex-name { color: var(--tx-codex, #10a37f); font-weight: 650; }
-  .codex-effort { color: var(--tx-purple, #a855f7); }
-  .codex-metric { display: inline-flex; align-items: center; gap: 5px; --bar: var(--tx-codex, #10a37f); }
-  .codex-metric.warn { --bar: var(--tx-amber, #fbbf24); }
-  .codex-metric.full { --bar: var(--tx-red, #f87171); }
+  .codex-name { color: var(--tx-codex); font-weight: 650; }
+  .codex-effort { color: var(--tx-purple); }
+  .codex-metric { display: inline-flex; align-items: center; gap: 5px; --bar: var(--tx-codex); }
+  .codex-metric.warn { --bar: var(--tx-amber); }
+  .codex-metric.full { --bar: var(--tx-red); }
   .codex-metric i { width: 36px; height: 4px; overflow: hidden; border-radius: 999px; background: color-mix(in srgb, var(--fg) 16%, transparent); }
   .codex-metric i em { display: block; height: 100%; border-radius: inherit; background: var(--bar); }
-  .codex-dir { overflow: hidden; color: var(--tx-purple, #a855f7); text-overflow: ellipsis; }
+  .codex-dir { overflow: hidden; color: var(--tx-purple); text-overflow: ellipsis; }
   /* FR-58: block decorations (created by xterm outside the component, hence :global) */
   .term :global(.blk) {
     box-sizing: border-box;
@@ -889,7 +889,7 @@
     pointer-events: none;
   }
   .term :global(.blk.fail) {
-    border-left: 3px solid #dc2626;
+    border-left: 3px solid var(--tx-red);
   }
   /* FR-56 timeline (mockup-blok-sesi E): left line in a blank 3-cell column, a dot per session, buttons on the right */
   .term :global(.tl) {
@@ -911,13 +911,13 @@
     left: -17px;
     width: 7px;
     height: 7px;
-    border: 2px solid #16a34a;
+    border: 2px solid var(--tx-green);
     border-radius: 50%;
     background: var(--bg);
   }
   .term :global(.tl.fail .tl-dot) {
-    border-color: #dc2626;
-    background: #dc2626;
+    border-color: var(--tx-red);
+    background: var(--tx-red);
   }
   /* the session block head covers its terminal text row (same background as the pane) */
   .term :global(.tl-hd) {
@@ -938,7 +938,7 @@
   }
   .term :global(.tl-x) {
     flex: 1;
-    color: var(--tx-red, #f87171);
+    color: var(--tx-red);
     font-weight: normal;
   }
   /* command block buttons: right of the head row; agent session block: own row below (pen screen 02) */
@@ -983,25 +983,25 @@
     font: 13px/16px system-ui, -apple-system, sans-serif;
   }
   .term :global(.tl-dot[data-a="✳"]) {
-    color: var(--tx-claude, #d97757);
+    color: var(--tx-claude);
   }
   .term :global(.tl-dot[data-a="π"]) {
-    color: var(--tx-purple, #a855f7);
+    color: var(--tx-purple);
   }
   .term :global(.tl-dot[data-a="◎"]) {
-    color: var(--tx-codex, #10a37f);
+    color: var(--tx-codex);
   }
   .term :global(.tl-dot[data-a="◇"]) {
-    color: var(--tx-blue, #60a5fa);
+    color: var(--tx-blue);
   }
   .term :global(.tl-dot[data-a="⌘"]) {
-    color: #eab308;
+    color: var(--tx-commandcode);
   }
   .term :global(.tl-dot[data-a="✦"]) {
-    color: #4285f4;
+    color: var(--tx-gemini);
   }
   .term :global(.tl-dot[data-a="▲"]) {
-    color: #a78bfa;
+    color: var(--tx-agy);
   }
   /* FR-99 P5: rows of the card the UI covers with its own text, same tint as the head */
   .term :global(.tl-cover) {
@@ -1073,9 +1073,9 @@
     cursor: pointer;
   }
   .term :global(.tl-acts button.pri) {
-    border-color: var(--pri-line, #1d4ed8);
-    background: var(--pri-bg, #1e3a8a);
-    color: var(--pri-fg, #dbeafe);
+    border-color: var(--pri-line);
+    background: var(--pri-bg);
+    color: var(--pri-fg);
   }
   .term :global(.tl-acts button.ghost) {
     border-color: transparent;
@@ -1093,8 +1093,8 @@
     border-top: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
   }
   .term :global(.tl.sh.run .tl-dot) {
-    border-color: #3b82f6;
-    background: #3b82f6;
+    border-color: var(--tx-blue);
+    background: var(--tx-blue);
     animation: tl-pulse 1.4s ease-in-out infinite;
   }
   @keyframes -global-tl-pulse {
@@ -1116,7 +1116,7 @@
     font: 11px system-ui, -apple-system, sans-serif;
   }
   .term :global(.tl-meta b) {
-    color: var(--tx-red, #f87171);
+    color: var(--tx-red);
     font-weight: normal;
   }
   /* FR-58: block action buttons (right of the command row) and sticky block head (top of the pane) */
@@ -1142,23 +1142,23 @@
     box-shadow: 0 4px 10px rgba(0, 0, 0, 0.25);
   }
   .sticky.fail {
-    background: color-mix(in srgb, #dc2626 7%, var(--bg));
+    background: color-mix(in srgb, var(--tx-red) 7%, var(--bg));
   }
   /* dot same as the block timeline: green ring, red on failure, blue pulsing while running */
   .sdot {
     flex: none;
     width: 7px;
     height: 7px;
-    border: 2px solid #16a34a;
+    border: 2px solid var(--tx-green);
     border-radius: 50%;
   }
   .sticky.fail .sdot {
-    border-color: #dc2626;
-    background: #dc2626;
+    border-color: var(--tx-red);
+    background: var(--tx-red);
   }
   .sticky.run .sdot {
-    border-color: #3b82f6;
-    background: #3b82f6;
+    border-color: var(--tx-blue);
+    background: var(--tx-blue);
     animation: tl-pulse 1.4s ease-in-out infinite;
   }
   .smeta {
@@ -1174,7 +1174,7 @@
     white-space: nowrap;
   }
   .scode {
-    color: var(--tx-red, #f87171);
+    color: var(--tx-red);
   }
   /* Gembala.pen-style block buttons: Copy/Output plain, Edit outlined, Rerun blue */
   .bacts-in {
@@ -1199,9 +1199,9 @@
     color: var(--muted);
   }
   .bacts-in button.pri {
-    border-color: var(--pri-line, #1d4ed8);
-    background: var(--pri-bg, #1e3a8a);
-    color: var(--pri-fg, #dbeafe);
+    border-color: var(--pri-line);
+    background: var(--pri-bg);
+    color: var(--pri-fg);
   }
   .bacts-in button:hover:not(:disabled) {
     color: var(--fg);
@@ -1249,7 +1249,7 @@
     font: 12px "SF Mono", Menlo, monospace;
   }
   .find input:focus {
-    border-color: var(--tx-blue, #3b82f6);
+    border-color: var(--tx-blue);
   }
   .count {
     flex: none;
