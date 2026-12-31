@@ -464,13 +464,30 @@ fn parse_host_check(stdout: &[u8]) -> io::Result<Value> {
     }))
 }
 
+/// An unreachable host: ssh itself waits for the system's TCP limit, over a minute.
+const CONNECT_TIMEOUT: &str = "ConnectTimeout=15";
+/// A host that is reached but never finishes the login (Tailscale SSH waiting for a browser login) or never answers.
+const ANSWER_TIME: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Ends the ssh process `pid` unless the returned sender is dropped in time; what ssh printed until then becomes the
+/// error the user sees. Drop it before the process is waited for elsewhere, its pid is free after that.
+fn stop_after(pid: u32, time: std::time::Duration) -> Sender<()> {
+    let (tx, rx) = channel();
+    thread::spawn(move || {
+        if rx.recv_timeout(time) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+        }
+    });
+    tx
+}
+
 /// FR-114: probe SSH reachability, remote `gembala` path/version, systemd linger, and OS in one round trip.
 pub fn check_host(name: &str) -> io::Result<Value> {
     if !host_name_ok(name) {
         return Err(err("invalid_host"));
     }
     let mut child = Command::new("/usr/bin/ssh")
-        .args(["-T", "-o", "BatchMode=yes", "--", name, "sh", "-s"])
+        .args(["-T", "-o", "BatchMode=yes", "-o", CONNECT_TIMEOUT, "--", name, "sh", "-s"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -478,7 +495,9 @@ pub fn check_host(name: &str) -> io::Result<Value> {
     if let Some(mut stdin) = child.stdin.take() {
         stdin.write_all(HOST_CHECK_SCRIPT.as_bytes())?;
     }
+    let answered = stop_after(child.id(), ANSWER_TIME);
     let out = child.wait_with_output()?;
+    drop(answered);
     if !out.status.success() {
         let cap = out.stderr.len().min(16 * 1024);
         let stderr = String::from_utf8_lossy(&out.stderr[..cap]).trim().to_string();
@@ -678,7 +697,7 @@ pub fn connect_host(name: &str, on_event: OnEvent, interactive: bool, bin: Optio
     let key = pair_key(name)?;
     let batch = if interactive { "BatchMode=no" } else { "BatchMode=yes" };
     let mut child = Command::new("/usr/bin/ssh")
-        .args(["-T", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", "-o", batch, "--", name, bin, "bridge"])
+        .args(["-T", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", "-o", CONNECT_TIMEOUT, "-o", batch, "--", name, bin, "bridge"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -690,7 +709,11 @@ pub fn connect_host(name: &str, on_event: OnEvent, interactive: bool, bin: Optio
         let buf = stderr.clone();
         thread::spawn(move || drain_stderr(pipe, &buf))
     });
-    match Client::open_host(stdout, Box::new(stdin), &id, &key, on_event, stderr.clone()) {
+    // interactive: the user may be typing a password, so only they give up
+    let answered = (!interactive).then(|| stop_after(child.id(), ANSWER_TIME));
+    let opened = Client::open_host(stdout, Box::new(stdin), &id, &key, on_event, stderr.clone());
+    drop(answered);
+    match opened {
         Ok(c) => {
             *c.child.lock().unwrap() = Some(child);
             Ok(c)
@@ -1069,6 +1092,21 @@ mod tests {
         assert_eq!(parse_pair_response(b"{\"error\":\"bad_id\"}\n").err().unwrap().to_string(), "bad_id");
         assert!(parse_pair_response(b"not-json").is_err());
         assert!(parse_pair_response(b"{\"ok\":true}").is_err());
+    }
+
+    #[test]
+    fn ssh_that_never_answers_is_stopped() {
+        use std::time::Duration;
+        let run = || Command::new("/bin/sleep").arg("5").spawn().unwrap();
+        let mut hung = run();
+        let _limit = stop_after(hung.id(), Duration::from_millis(50));
+        assert!(!hung.wait().unwrap().success());
+        let mut fine = run();
+        drop(stop_after(fine.id(), Duration::from_millis(50)));
+        thread::sleep(Duration::from_millis(300));
+        assert!(fine.try_wait().unwrap().is_none(), "answered in time: left alone");
+        let _ = fine.kill();
+        let _ = fine.wait();
     }
 
     #[test]
