@@ -975,6 +975,8 @@ export default {
   "upd.title": "Gembala {v} is out",
   "upd.sub": "You're on {cur}",
   "upd.before": "Before upgrading: quit with Quit and Stop All Agents…, since the daemon runs inside the app. Open Gembala again once the upgrade is done.",
+  "upd.run": "Run this in a terminal",
+  "upd.later": "Later",
   "upd.skip": "Skip this version",
   "upd.notes": "Release notes",
   "upd.copy": "Copy",

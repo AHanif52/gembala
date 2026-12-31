@@ -330,13 +330,16 @@
     <b>{tt("upd.title", { v: upd.latest ?? "" })}</b>
     <small>{tt("upd.sub", { cur: appVer })}{upd.published ? ` · ${new Date(upd.published).toLocaleDateString(loc(), { day: "numeric", month: "short" })}` : ""}</small>
     <!-- release notes come from the network: text only, never HTML -->
+    <!-- FR-119 pen 104: a centered dialog; notes boxed, the command with its copy button, skip as plain text on the left -->
     {#if lines.length}<ul>{#each lines as l, i (i)}<li>{l}</li>{/each}</ul>{/if}
-    <code class="updcmd">{upgradeCmd(upd)}</code>
+    <b class="updh">{tt("upd.run")}</b>
+    <span class="updcmd"><code>{upgradeCmd(upd)}</code><button class="mini" onclick={() => copy(upgradeCmd(upd!))}>{tt("upd.copy")}</button></span>
     <small>{tt("upd.before")}</small>
     <span class="acts">
-      <button class="mini" onclick={skipUpdate}>{tt("upd.skip")}</button>
-      <button class="mini" onclick={() => invoke("open_url", { url: upd?.url ?? "https://github.com/AHanif52/gembala/releases" }).catch(() => {})}>{tt("upd.notes")}</button>
-      <button class="mini pri" onclick={() => copy(upgradeCmd(upd!))}>{tt("upd.copy")}</button>
+      <button class="mini plain" onclick={skipUpdate}>{tt("upd.skip")}</button>
+      <span class="grow"></span>
+      <button class="mini" onclick={() => invoke("open_url", { url: upd?.url ?? "https://github.com/AHanif52/gembala/releases" }).catch(() => {})}>↗ {tt("upd.notes")}</button>
+      <button class="mini" onclick={() => (updOpen = false)}>{tt("upd.later")}</button>
     </span>
   </div>
 {/if}
@@ -976,39 +979,71 @@
   }
   .updcard {
     position: fixed;
-    left: 8px;
-    bottom: 76px;
-    z-index: 7;
+    left: 50%;
+    top: 45%;
+    z-index: 9;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 8px;
     box-sizing: border-box;
-    width: 340px;
-    max-width: calc(100vw - 16px);
-    padding: 12px 14px;
-    border: 1px solid color-mix(in srgb, var(--tx-green) 40%, transparent);
-    border-radius: 8px;
+    width: 560px;
+    max-width: calc(100vw - 32px);
+    padding: 20px 24px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
     background: var(--card);
     color: var(--fg);
     font: 13px system-ui, -apple-system, sans-serif;
-    box-shadow: 0 8px 24px #0008;
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
+    transform: translate(-50%, -50%);
+  }
+  .updcard > b:first-child {
+    font-size: 17px;
   }
   .updcard small {
     color: var(--muted);
-    font-size: 11px;
-  }
-  .updcard ul {
-    margin: 4px 0;
-    padding-left: 16px;
     font-size: 12px;
   }
-  .updcmd {
-    margin: 4px 0;
-    padding: 6px 8px;
+  .updcard ul {
+    margin: 6px 0;
+    padding: 12px 16px 12px 32px;
     border: 1px solid var(--line);
-    border-radius: 6px;
+    border-radius: 10px;
     background: var(--bg);
-    font: 12px "SF Mono", Menlo, monospace;
+    font-size: 13px;
+    line-height: 1.7;
+  }
+  .updcard li::marker {
+    color: var(--tx-green);
+  }
+  .updh {
+    margin-top: 4px;
+  }
+  .updcmd {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 6px 6px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+  }
+  .updcmd code {
+    flex: 1;
+    font: 12.5px "SF Mono", Menlo, monospace;
+  }
+  .updcard .acts {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+  }
+  .updcard .grow {
+    flex: 1;
+  }
+  .updcard .plain {
+    border-color: transparent;
+    background: transparent;
   }
   .mini {
     padding: 4px 10px;

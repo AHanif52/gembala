@@ -964,6 +964,8 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "upd.title": "Gembala {v} udah keluar",
   "upd.sub": "Lu masih di {cur}",
   "upd.before": "Sebelum upgrade: keluar lewat Keluar dan Hentikan Semua Agent…, soalnya daemon jalan di dalam app. Buka lagi Gembala setelah upgrade kelar.",
+  "upd.run": "Jalanin ini di terminal",
+  "upd.later": "Nanti aja",
   "upd.skip": "Lewatin versi ini",
   "upd.notes": "Catatan rilis",
   "upd.copy": "Salin",
