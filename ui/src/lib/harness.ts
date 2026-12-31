@@ -130,3 +130,9 @@ export function tryAgents(s: Snap): string[] {
   const exec = s.steps[restartDefault(s)];
   return [...new Set([...(exec?.pane_agent ? [exec.pane_agent] : []), ...(exec?.agents ?? []), ...s.steps.flatMap((st) => st.agents)])];
 }
+
+/// pen 71: how long a finished stage took, from its first to its last trace entry (seconds); `null` = not enough record
+export function stepSecs(s: Snap, i: number): number | null {
+  const at = s.trace.filter((e) => e.step === i).map((e) => e.at);
+  return at.length >= 2 ? Math.max(...at) - Math.min(...at) : null;
+}

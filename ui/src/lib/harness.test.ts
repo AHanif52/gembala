@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { acceptable, canStart, clock, findingFile, live, noCheckerFor, planSteps, restartDefault, restartStages, stagePanes, stepView, testCommand, stuckStep, tryAgents, withCriteria, criteriaCount } from "./harness.ts";
+import { acceptable, stepSecs, canStart, clock, findingFile, live, noCheckerFor, planSteps, restartDefault, restartStages, stagePanes, stepView, testCommand, stuckStep, tryAgents, withCriteria, criteriaCount } from "./harness.ts";
 
 const step = (id, pane = null) => ({ id, name: id, kind: "work", human: false, shell: false, gate: false, agents: [], output: "", pane, pane_name: pane ? `p${pane}` : null, pane_agent: pane ? "claude" : null, message: null });
 const snap = (over) => ({ run: "r", recipe: "t", name: "T", workspace: "w", cwd: "/x", started_at: 0, state: "running", gate: null, current: 0, halt: null, halt_step: null, round: 0, max_rounds: 2, steps: [step("a", 1), step("b"), step("c")], trace: [], ...over });
@@ -92,4 +92,10 @@ test("FR-120 guided try: a check left with only the trying agent names itself; t
   assert.equal(noCheckerFor(snap({ steps }), "claude"), null);
   assert.equal(noCheckerFor(snap({ steps, accepted: ["scan"] }), "codex"), null);
   assert.deepEqual(tryAgents(snap({ steps })), ["claude", "codex"]);
+});
+
+test("stage time spans its own trace entries only", () => {
+  const trace = [{ at: 10, code: "start", step: 0 }, { at: 70, code: "gate", step: 0 }, { at: 75, code: "start", step: 1 }];
+  assert.equal(stepSecs(snap({ trace }), 0), 60);
+  assert.equal(stepSecs(snap({ trace }), 1), null);
 });
