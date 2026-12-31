@@ -57,9 +57,7 @@
     border-radius: 4px;
     border: 1px solid var(--line);
     color: var(--muted);
-    font: 600 10px system-ui, -apple-system, sans-serif;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+    font: 600 11px system-ui, -apple-system, sans-serif;
   }
   .tag.check {
     color: var(--tx-blue);

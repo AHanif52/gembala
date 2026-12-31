@@ -410,17 +410,18 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   const stepProfiles = $derived((cfg?.values.profiles ?? []).filter((p) => p.agent !== "shell").map((p) => ({ id: p.id, name: p.name, agent: p.agent })));
   /// B4 Tahap kustom: the agent tab "Rumuskan tahap" opens next to the builder, which stays on screen (the page keeps `rshow` on the new `at`)
-  async function formulateStep(key: string, profile: string, need: string) {
+  async function formulateStep(key: string, profile: string, need: string, model = "", effort = "") {
     const wi = wss.findIndex((w) => w.id === rtabs.find((x) => x.key === key)?.ws);
     if (wi < 0) return null;
-    const pane = await newTab(profile, wi).catch(() => 0);
+    // pen 181: the model and effort picked under "Dirumusin pakai" go on the launch (pane.create checks them)
+    const pane = await newTab(profile, wi, undefined, { model: model || undefined, effort: effort || undefined }).catch(() => 0);
     if (!pane) return null;
     const t = wss[wi].tabs[at.tab];
     if (t) t.title = tt("rb.cu.tab");
     showRecipe(key, wi);
     const d = await call("recipe.step_draft_new", { pane, need }).catch(() => null);
     if (!d?.draft) return null;
-    return { draft: d.draft as string, pane, who: `${stepProfiles.find((p) => p.id === profile)?.name ?? profile} · ${meta[pane]?.name ?? ""}` };
+    return { draft: d.draft as string, pane, who: stepProfiles.find((p) => p.id === profile)?.name ?? profile, at: meta[pane]?.name ?? "", brief: (d.brief as string) ?? "" };
   }
   const dropRecipe = (key: string) => ((rtabs = rtabs.filter((x) => x.key !== key)), delete rrefs[key]);
   let flow = $state(false);
@@ -1512,8 +1513,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const pane = changes.pane;
     const r = await call("git.file_preview", { pane, paths }).catch((e) => ({ error: String(e) }));
     if (r.error) return say(errText(r.error));
-    if (changes?.pane === pane) changes.act = { op, ...r, message: "" };
+    // FR-120: the harness worker's commit draft, carried here by "Buka perubahan" on the Ship card, fills the box once
+    const draft = op === "commit" && commitDraft?.pane === pane ? commitDraft.text : "";
+    if (changes?.pane === pane) changes.act = { op, ...r, message: draft };
   }
+  let commitDraft = $state<{ pane: number; text: string } | null>(null);
   async function doFiles() {
     const c = changes;
     const a = c?.act;
@@ -1525,6 +1529,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     ).catch((e) => ({ error: String(e) }));
     if (r.error) return void ((a.error = r.error), (a.args = r.args)); // card stays: e.g. a hook said why
     c.act = null;
+    if (a.op === "commit") commitDraft = null;
     say(a.op === "restore" ? tt("chg.restored", { file: paths[0] }) : tt("chg.committed", { commit: r.commit }));
     loadChanges(c.pane);
   }
@@ -4540,7 +4545,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     <div class="paused" role="status">{tt("main.paused", { key: combo("msg.stop") })}</div>
   {/if}
   {#if flow && ws && runs[ws.id]}
-    <HarnessFlow snap={runs[ws.id]} has={(p: number) => !!meta[p]} onchange={(s: Snap) => onRun(s)} onjump={jumpTo} onchanges={(p: number) => ((flow = false), showChanges(p))} onrecipe={(id: string) => ((flow = false), openRecipeTab(id))} onclose={() => (flow = false)} {simple} {agentName} />
+    <HarnessFlow snap={runs[ws.id]} has={(p: number) => !!meta[p]} onchange={(s: Snap) => onRun(s)} onjump={jumpTo} onchanges={(p: number, draft?: string) => ((flow = false), (commitDraft = draft ? { pane: p, text: draft } : null), showChanges(p))} onrecipe={(id: string) => ((flow = false), openRecipeTab(id))} onclose={() => (flow = false)} {simple} {agentName} />
   {/if}
   {#if newTask && ws}
     <NewTask
@@ -4941,7 +4946,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 <!-- 3b: builder tabs stay mounted (their edits survive a switch to a pane tab) and are only shown while current -->
 {#each rtabs as r (r.key)}
   <div class="rpane" hidden={showKey !== r.key} style:left="{left}px" style:top={sidebar ? "0" : "28px"} style:right="{rightPad}px">
-    <RecipeBuilder id={r.rid} tpl={r.tpl} names={agentNames} {simple} profiles={stepProfiles} active={showKey === r.key} onformulate={(profile, need) => formulateStep(r.key, profile, need)} onopenpane={jumpTo} onduplicate={(rid) => openRecipeTab(rid)} bind:this={rrefs[r.key]}
+    <RecipeBuilder id={r.rid} tpl={r.tpl} names={agentNames} {simple} profiles={stepProfiles} active={showKey === r.key} onformulate={(profile, need, model, effort) => formulateStep(r.key, profile, need, model, effort)} onopenpane={jumpTo} onduplicate={(rid) => openRecipeTab(rid)} bind:this={rrefs[r.key]}
       onstate={(x) => (rtabs = patchRecipe(rtabs, r.key, x))} onclose={() => dropRecipe(r.key)} />
   </div>
 {/each}
