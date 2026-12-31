@@ -173,6 +173,9 @@ struct Pane {
     /// The agent in front has exited (`agent_done`): until one runs again (`agent-start`, a hook, one typed by
     /// hand), the pane is a plain shell for `agent_name` — send/read/wait reject like a shell pane (11 Nov 2026)
     exited: std::sync::atomic::AtomicBool,
+    /// FR-125 (`keputus`): the agent went away in the middle of a turn (killed for memory, crashed): its session is
+    /// still worth resuming, unlike one the user quit. Cleared when an agent runs in the pane again.
+    cut: std::sync::atomic::AtomicBool,
     /// `close_pane` ran: the pane is on its way out (HUP, then SIGKILL after 3 s), so it counts as gone for `agent_name`
     closing: std::sync::atomic::AtomicBool,
     /// FR-84: the agent's folder-trust dialog was on screen at the last check (`screen_watch`), and when it went away
@@ -1926,6 +1929,7 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
                 "shell": pty::proc_name(pane.terminal()?.sid), // Gembala.pen 02: subjudul tab shell diam (`zsh`)
                 "password": busy.is_some() && pty::wants_password(&pane.terminal()?.master),
                 "pane_name": *pane.name.lock().unwrap(), "agent": pane.agent, "status": *pane.status.lock().unwrap(),
+                "cut": pane.cut.load(Ordering::Relaxed), // FR-125: the agent went away mid-turn
                 "status_at": history::now().saturating_sub(pane.status_at.lock().unwrap().elapsed().as_secs()),
                 "last": *pane.last_preview.lock().unwrap(),
                 "subagents": pane.subagents.load(Ordering::Relaxed),
@@ -2233,6 +2237,7 @@ fn make_pane(st: &State, p: &Value, kind: PaneKind, agent: String, key: String) 
         login: Mutex::new(None),
         auth_started: Mutex::new(None),
         exited: std::sync::atomic::AtomicBool::new(false),
+        cut: std::sync::atomic::AtomicBool::new(false),
         closing: std::sync::atomic::AtomicBool::new(false),
         trust: std::sync::atomic::AtomicBool::new(false),
         trust_off: Mutex::new(None),
@@ -3769,6 +3774,7 @@ fn screen_watch(st: Arc<State>) {
                 (false, Some((pid, name)), _) => {
                     // an agent runs in front again (typed in a shell pane, or Resume in a pane whose agent exited)
                     pane.exited.store(false, Ordering::Relaxed);
+                    pane.cut.store(false, Ordering::Relaxed);
                     let v = terminal.view.lock().unwrap();
                     // no C marker (shell without integration): start of the last prompt
                     let pre = pane.pre_cmd.lock().unwrap().take().or(*pane.prompt_at.lock().unwrap());
@@ -4213,6 +4219,7 @@ fn on_marker(v: &mut View, pane: &Pane, id: u64, mark: &str) {
     if mark == "agent-start" {
         // the profile agent runs again (a rerun): the pane carries an agent again
         pane.exited.store(false, Ordering::Relaxed);
+        pane.cut.store(false, Ordering::Relaxed);
         *pane.pre_agent.lock().unwrap() = Some(v.0.mark());
         *pane.agent_log.lock().unwrap() = Some((std::time::Instant::now(), Vec::new()));
         // profile agent runs (again, e.g. "Resume") = ready to take messages
@@ -4296,6 +4303,7 @@ fn agent_done(v: &mut View, pane: &Pane, id: u64, agent: &str, cmd: &str, agent_
     // the agent is gone: the pane is a plain shell again for status/read/send until an agent runs again
     // (`agent-start`, a hook, one typed by hand); 11 Nov 2026: a `send` must not type into the relaunched zsh
     pane.exited.store(true, Ordering::Relaxed);
+    pane.cut.store(matches!(*pane.status.lock().unwrap(), "working" | "blocked"), Ordering::Relaxed);
     *pane.last_preview.lock().unwrap() = None;
     pane.subagents.store(0, Ordering::Relaxed);
     *pane.claude.lock().unwrap() = claude::Cache::default();

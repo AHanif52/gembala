@@ -22,16 +22,24 @@ pub fn born(p: &Value) -> Value {
 }
 
 fn record(pane: &Pane) -> Value {
+    // the agent has exited (`agent_done`): what is left is its shell, and waking it must not start the agent again.
+    // Not so when it went away mid-turn (`cut`): that session is the one to come back to, and it reads `keputus`.
+    let cut = pane.cut.load(Ordering::Relaxed);
+    let shell = pane.exited.load(Ordering::Relaxed) && !cut;
+    let mut born = pane.born.clone();
+    if shell && let Some(b) = born.as_object_mut() {
+        b.retain(|k, _| k == "workspace");
+    }
     json!({
         "key": pane.key,
         "name": *pane.name.lock().unwrap(),
         "aliases": *pane.aliases.lock().unwrap(),
-        "agent": pane.agent,
+        "agent": if shell { "shell" } else { &pane.agent },
         "workspace": *pane.workspace.lock().unwrap(),
         "cwd": pane.cwd().map(|c| c.to_string_lossy().into_owned()),
-        "session": *pane.session.lock().unwrap(),
-        "status": *pane.status.lock().unwrap(),
-        "born": pane.born,
+        "session": if shell { None } else { pane.session.lock().unwrap().clone() },
+        "status": if cut { "working" } else { *pane.status.lock().unwrap() },
+        "born": born,
     })
 }
 
