@@ -160,6 +160,8 @@ pub struct Run {
     /// agent of the latest work stage, and that stage: what "Execute" means for rules 4 and 5
     worker: Option<String>,
     exec: Option<usize>,
+    /// FR-120 (TECH 68 butir 3): stage ids the user let through without passing, carried to later runs; never run again
+    pub accepted: Vec<String>,
 }
 
 impl Run {
@@ -192,6 +194,17 @@ impl Run {
             failed: HashMap::new(),
             worker: None,
             exec: None,
+            accepted: Vec::new(),
+        }
+    }
+
+    /// FR-120: mark stages as let through by the user (trace code `accepted`, so the audit log and jejak.md show it)
+    pub fn accept(&mut self, ids: &[String]) {
+        for id in ids {
+            if let Some(i) = self.recipe.steps.iter().position(|s| &s.id == id) {
+                self.log("accepted", Some(i), None);
+                self.accepted.push(id.clone());
+            }
         }
     }
 
@@ -222,7 +235,8 @@ impl Run {
             };
         }
         let steps = self.recipe.steps.iter().enumerate();
-        steps.filter(|(i, _)| last.get(i) == Some(&false)).map(|(_, s)| if s.shell { "test.log".into() } else { s.output.clone() }).collect()
+        // a stage let through unpassed proves nothing either
+        steps.filter(|(i, s)| last.get(i) == Some(&false) || self.accepted.contains(&s.id)).map(|(_, s)| if s.shell { "test.log".into() } else { s.output.clone() }).collect()
     }
 
     fn log(&mut self, code: &'static str, step: Option<usize>, agent: Option<&str>) {
@@ -237,7 +251,8 @@ impl Run {
                 self.log("start", None, None);
                 self.start_step(0)
             }
-            (State::Idle, Event::StartAt { step, worker }) if step < self.recipe.steps.len() && !self.recipe.steps[step].human => {
+            // Ship is never a place to begin, except right after a stage the user let through (TECH 68 butir 3)
+            (State::Idle, Event::StartAt { step, worker }) if step < self.recipe.steps.len() && (!self.recipe.steps[step].human || !self.accepted.is_empty()) => {
                 self.log("restart", Some(step), worker.as_deref());
                 // "Execute" for the fix rounds = the work stage right before the chosen one
                 self.exec = (0..step).rev().find(|i| {
@@ -624,7 +639,8 @@ impl Run {
 
     /// every check after Execute runs again, from the first one
     fn restart_checks(&mut self, exec: usize) -> Vec<Action> {
-        match self.recipe.steps.iter().enumerate().skip(exec + 1).find(|(_, s)| s.kind == "check") {
+        // a check the user let through stays skipped, or the next fix round would run it again
+        match self.recipe.steps.iter().enumerate().skip(exec + 1).find(|(_, s)| s.kind == "check" && !self.accepted.contains(&s.id)) {
             Some((i, _)) => self.start_step(i),
             None => self.next(exec),
         }
@@ -793,6 +809,26 @@ human = true
         assert_eq!(r.state, State::Gate(4));
         assert_eq!(r.decide(4, Event::Revise), vec![]);
         assert_eq!(r.state, State::Gate(4));
+    }
+
+    #[test]
+    fn an_accepted_check_is_never_run_again_and_proves_nothing() {
+        // test (2) let through: the run starts at scan; a failed scan's fix round re-runs scan only, not test
+        let mut r = feature("");
+        r.accept(&["test".to_string()]);
+        assert!(r.trace.iter().any(|e| e.code == "accepted" && e.step == Some(2)));
+        assert_eq!(r.decide(0, Event::StartAt { step: 3, worker: Some("claude".into()) }), vec![send(3, "codex")]);
+        turn(&mut r, 1);
+        assert_eq!(r.decide(3, Event::Verdict(false)), vec![SendFix { step: 1, agent: "claude".into(), failed: 3 }]);
+        assert_eq!(turn(&mut r, 4), vec![send(3, "codex")], "the fix round skips the accepted test stage");
+        assert!(r.failed_artifacts().contains(&"test.log".to_string()));
+        // letting the last check through lands on Ship
+        let mut r = feature("");
+        r.accept(&["scan".to_string()]);
+        assert_eq!(r.decide(0, Event::StartAt { step: 4, worker: None }), vec![Notify(Notice::Gate(4))]);
+        // without an accepted stage Ship is still no place to begin
+        let mut r = feature("");
+        assert_eq!(r.decide(0, Event::StartAt { step: 4, worker: None }), vec![]);
     }
 
     #[test]
