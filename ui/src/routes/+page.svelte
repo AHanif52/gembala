@@ -48,7 +48,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { resolveLang, waitingReasonKey } from "$lib/i18n";
   import { errText, i18n, loc, t as tt, tn as ttn, tOr } from "$lib/i18n/state.svelte";
   import type { Key } from "$lib/i18n";
-  import { cleanConsoles, hostQuiet, type Consoles } from "$lib/hosts";
+  import { cleanConsoles, hostQuiet, needsInteractiveSsh, type Consoles, type HostItem, type HostPane } from "$lib/hosts";
+  import HostUpdate from "$lib/HostUpdate.svelte";
   import { cleanHosts, cleanLabel, cleanSleepers, hostLabel, nextSlot, placeSleepers, retryIn, slotOf, type Host, type HostState, type Sleeper } from "$lib/remote";
 
   type Tab = { id: string; title: string; tree: Node; focus: number; color?: string; parent?: string; opener?: number; helpersOpen?: boolean; restOpen?: boolean; shellsOpen?: boolean; grid?: string[]; gridRows?: boolean; gridRatio?: { x: number; y: number } };
@@ -149,6 +150,33 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let wss = $state<Ws[]>([]);
   // FR-114: SSH hosts (saved in the layout) and their connection; a host pane's id carries its slot ($lib/remote)
   let hosts = $state<Host[]>([]);
+  let hostVer = $state<Record<string, string>>({}); // gembala's version there, asked on every connection
+  let hostUpdAsk = $state(""); // the update dialog, for this host
+  let hostDel = $state("");
+  let hostEdit = $state<{ name: string; to: string } | null>(null); // the shown name being typed in the sidebar
+  /// "lost" because ssh wants a person (password, new host key) gets its own word and button
+  const hostShown = (name: string): HostItem["state"] => {
+    const st = hostState[name] ?? "connecting";
+    return st === "lost" && needsInteractiveSsh(hostTry[name]?.why ?? "") ? "login" : st;
+  };
+  const hostOld = (name: string) => hostState[name] === "ok" && !!hostVer[name] && !!appVer && newer(appVer, hostVer[name]);
+  const hostPanes = (name: string): HostPane[] =>
+    Object.keys(meta).map(Number).filter((p) => !dead[p] && !asleep[p] && hostOf(p)?.name === name)
+      .map((pane) => ({ pane, title: paneLabel(pane), name: meta[pane].name, status: meta[pane].status, busy: meta[pane].busy }));
+  function hostMenu(e: MouseEvent, name: string) {
+    e.preventDefault();
+    const st = hostShown(name);
+    const items: MItem[] = [];
+    if (st === "login") items.push([tt("hostm.login"), () => hostTerminal(`ssh ${name} true`)]);
+    if (st !== "ok" && st !== "connecting") items.push([tt(st === "off" ? "set.host.turnOn" : "hostm.retry"), () => setHostOff(name, false)]);
+    items.push([tt("set.host.rename"), () => (hostEdit = { name, to: labelOf(name) })]);
+    if (hostOld(name) && !hostUpd[name]) items.push([tt("hostm.update"), () => (hostUpdAsk = name)]);
+    if (hostUpd[name]?.state === "wait") items.push([tt("hostm.updCancel"), () => delete hostUpd[name]]);
+    items.push([tt("hostm.settings"), () => ((settingsSec = "host"), (settingsOpen = true))], "-");
+    if (st !== "off") items.push([tt("set.host.turnOff"), () => setHostOff(name, true), true, undefined, { key: tt("hostm.keeps") }]);
+    items.push([tt("hostm.remove"), () => (hostDel = name), true, undefined, { danger: true, key: tt("hostm.keeps") }]);
+    menu = { x: e.clientX, y: e.clientY, items };
+  }
   let hostsStart = $state(true); // FR-114 (9): connect the hosts when the app opens
   const labelOf = (name: string) => { const h = hosts.find((x) => x.name === name); return h ? hostLabel(h) : name; };
   let hostState = $state<Record<string, HostState>>({});
@@ -2688,8 +2716,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /// FR-114: sidebar groups, this Mac first (mockup 42); none while no host is added
   const hostGroups = $derived([{ key: "", name: tt("host.thisMac") }, ...hosts.map((h) => ({ key: h.name, name: hostLabel(h) }))]);
   const hostLine = (name: string) => {
-    const st = hostState[name];
-    if (st === "ok") return tt("host.on");
+    const st = hostShown(name);
+    if (hostUpd[name]?.state === "wait") return tt("host.updWait");
+    if (hostUpd[name]?.state === "busy") return tt("host.updBusy");
+    if (st === "ok") return tt(hostOld(name) ? "host.hasUpd" : "host.on");
+    if (st === "login") return tt("host.login");
     if (st === "outdated") return tt("host.outdated");
     if (st === "connecting") return tt("host.connecting");
     if (st === "off") return tt("host.off");
@@ -2866,6 +2897,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (hosts.find((x) => x.name === h.name)?.off) return void invoke("host_disconnect", { name: h.name }).catch(() => {});
       hostState[h.name] = "ok";
       delete hostTry[h.name];
+      hostVer[h.name] = String((await call("daemon.info", {}, h.name).catch(() => null))?.daemon ?? "");
       setConsoles(h.name, await call("console.status", {}, h.name).catch(() => null));
       const mine = wss.flatMap((w) => w.tabs.flatMap((t) => panes(t.tree))).filter((p) => slotOf(p) === h.slot);
       // FR-125: a host older than this answers unknown_method: then it has no sleepers
@@ -2983,8 +3015,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
 
   /// FR-114: paired through the dialog (HostDialog): saved with a new slot, then connected
-  function addHost(name: string, bin?: string) {
+  function addHost(name: string, bin?: string, label = "") {
     if (!hosts.some((h) => h.name === name)) hosts.push(bin ? { name, bin, slot: nextSlot(hosts) } : { name, slot: nextSlot(hosts) });
+    if (label.trim()) renameHost(name, label);
     void connectHost(hosts.find((h) => h.name === name)!);
   }
 
@@ -3726,14 +3759,23 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     {#each hosts.length ? hostGroups : [{ key: "", name: "" }] as g (g.key)}
     {#if hosts.length}
       <!-- FR-114: host = top level of the sidebar (mockup 42); click a cut host = try now -->
-      <div class="hostg" class:cut={!!g.key && hostState[g.key] !== "ok"}>
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="hostg" class:cut={!!g.key && (hostState[g.key] !== "ok" || hostOld(g.key))} oncontextmenu={(e) => g.key && hostMenu(e, g.key)}>
         <span class="hico" aria-hidden="true">{g.key ? "▤" : "▭"}</span>
-        <span class="hname" title={g.key}>{g.name}</span>
+        {#if g.key && hostEdit?.name === g.key}
+          <!-- svelte-ignore a11y_autofocus -->
+          <input class="hname" autofocus maxlength="40" bind:value={hostEdit.to} aria-label={tt("set.host.rename")} placeholder={g.key}
+            onkeydown={(e) => { e.stopPropagation(); if (e.key === "Enter") e.currentTarget.blur(); else if (e.key === "Escape") hostEdit = null; }}
+            onblur={() => { if (hostEdit) renameHost(hostEdit.name, hostEdit.to); hostEdit = null; }} />
+        {:else}
+          <span class="hname" title={g.key}>{g.name}</span>
+        {/if}
         {#if g.key}
           {@const st = hostState[g.key]}
           <button class="hst {st ?? 'lost'}" title={hostTry[g.key]?.why || g.key}
-            onclick={() => st !== "ok" && st !== "connecting" && setHostOff(g.key, false)}>{hostLine(g.key)}</button>
+            onclick={() => hostShown(g.key) === "login" ? hostTerminal(`ssh ${g.key} true`) : st !== "ok" && st !== "connecting" ? setHostOff(g.key, false) : hostOld(g.key) && !hostUpd[g.key] && (hostUpdAsk = g.key)}>{hostLine(g.key)}</button>
           <button class="hadd" title={tt("host.addWs")} aria-label={tt("host.addWs")} disabled={st !== "ok"} onclick={() => addHostWorkspace(g.key)}>+</button>
+          <button class="hadd" title={tt("hostm.more", { host: g.name })} aria-label={tt("hostm.more", { host: g.name })} onclick={(e) => hostMenu(e, g.key)}>⋯</button>
         {/if}
       </div>
     {/if}
@@ -4914,12 +4956,26 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     onpane={(p: number) => ((settingsOpen = false), meta[p] && !dead[p] && jumpTo(p))} start={settingsSec} workspaces={wss.map((w) => ({ id: w.id, name: w.name, accounts: w.accounts }))} onclose={() => ((settingsOpen = false), (settingsSec = "umum"), (aiOpen = null))} onquitall={askQuitAll} onlogin={loginAccount} onreport={() => ((settingsOpen = false), (reportDraft = { title: "", body: "" }))}
     oninstall={(a: Pick<Agent, "name" | "install">) => ((settingsOpen = false), installInTerminal(a))} onguide={(agent: string) => (GUIDE[agent] ? () => (linkAsk = GUIDE[agent]) : undefined)}
     onresetHints={() => { helperTip = true; hintReset += 1; try { localStorage.removeItem(TIP_KEY); } catch {} }} onwhatsnew={() => (settingsOpen = false, openWhatsNew())}
-    hosts={hosts.map((h) => ({ name: h.name, bin: h.bin ?? "", state: hostState[h.name] ?? "connecting", label: h.label }))} {hostsStart} onHostsStart={(on: boolean) => (hostsStart = on)} onHostOff={setHostOff} onHostRename={renameHost} onAddHost={() => ((settingsOpen = false), (hostAsk = true))}
-    {consoles} {appVer} {hostUpd} onHostUpdate={updateHost} onHostWaitEnd={(n: string) => delete hostUpd[n]} onRemoveHost={removeHost} onReconnect={(n: string) => { const h = hosts.find((x) => x.name === n); if (h) void connectHost(h); }} />
+    hosts={hosts.map((h) => ({ name: h.name, bin: h.bin ?? "", state: hostShown(h.name), label: h.label }))} {hostsStart} onHostsStart={(on: boolean) => (hostsStart = on)} onHostOff={setHostOff} onHostRename={renameHost} onAddHost={() => ((settingsOpen = false), (hostAsk = true))}
+    {consoles} {appVer} {hostUpd} onHostUpdate={(n: string) => (hostUpdAsk = n)} onHostLogin={(n: string) => ((settingsOpen = false), hostTerminal(`ssh ${n} true`))} onHostWaitEnd={(n: string) => delete hostUpd[n]} onRemoveHost={removeHost} onReconnect={(n: string) => { const h = hosts.find((x) => x.name === n); if (h) void connectHost(h); }} />
 {/if}
 {#if hostAsk}
-  <HostDialog {appVer} onTerminal={hostTerminal} onClose={() => (hostAsk = false)}
-    onAdded={(h: { name: string; bin: string }) => ((hostAsk = false), addHost(h.name, h.bin.startsWith("/") ? h.bin : undefined))} />
+  <HostDialog {appVer} known={hosts.map((h) => h.name)} onTerminal={hostTerminal} onClose={() => (hostAsk = false)}
+    onAdded={(h: { name: string; bin: string; label: string }) => ((hostAsk = false), addHost(h.name, h.bin.startsWith("/") ? h.bin : undefined, h.label))} />
+{/if}
+{#if hostUpdAsk}
+  <HostUpdate host={labelOf(hostUpdAsk)} from={hostVer[hostUpdAsk] ?? "?"} to={appVer} panes={hostPanes(hostUpdAsk)} sleeps={!!consoles[hostUpdAsk]}
+    onClose={() => (hostUpdAsk = "")} onGo={(wait) => { const n = hostUpdAsk; hostUpdAsk = ""; void updateHost(n, wait).then(() => { const u = hostUpd[n]; if (u?.err) say(u.err); }); }} />
+{/if}
+{#if hostDel}
+  <div class="confirm ask over" role="alertdialog" aria-label={tt("hostm.delTitle", { host: labelOf(hostDel) })}>
+    <b class="ctitle">{tt("hostm.delTitle", { host: labelOf(hostDel) })}</b>
+    <span>{tt("hostm.delBody", { host: labelOf(hostDel) })}</span>
+    <span class="acts">
+      <button class="mini" onclick={() => (hostDel = "")}>{tt("common.cancel")}</button>
+      <button class="mini danger" onclick={() => { const n = hostDel; hostDel = ""; void removeHost(n); }}>{tt("common.delete")}</button>
+    </span>
+  </div>
 {/if}
 
 <!-- 3b: builder tabs stay mounted (their edits survive a switch to a pane tab) and are only shown while current -->

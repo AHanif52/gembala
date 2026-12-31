@@ -7,8 +7,18 @@ export type HostCheck = {
   version: string;
   linger: "yes" | "no" | "unknown";
   os: string;
+  arch?: string;
   install?: string; // "" = this app can put its own version there, else the reason's error code (hostbin.rs)
 };
+
+/// one pane running on a host, for the update dialog
+export type HostPane = { pane: number; title: string; name: string; status?: string; busy?: string | null };
+export type SshHost = { name: string; user: string; addr: string; via: string };
+export const sshTarget = (h: SshHost) => (h.addr || h.user ? `${h.user ? `${h.user}@` : ""}${h.addr || h.name}` : "");
+
+/// What the install card copies for someone who would rather do it: the same release file, unpacked over there.
+export const installCmd = (name: string, ver: string) =>
+  `ssh ${name} 'mkdir -p ~/.local/bin && curl -fsSL https://github.com/AHanif52/gembala/releases/download/v${ver}/gembala-${ver}-linux-$(uname -m).tar.gz | tar -xz -C ~/.local/bin gembala'`;
 
 /// FR-114 (TECH 62.7): every agent on the host is between turns and no shell runs a command: an update cuts nothing off.
 export const hostQuiet = (infos: ({ status?: string; busy?: string | null } | null)[]): boolean =>
@@ -17,7 +27,7 @@ export const hostQuiet = (infos: ({ status?: string; busy?: string | null } | nu
 export type HostItem = {
   name: string;
   bin: string;
-  state: "ok" | "lost" | "outdated" | "connecting" | "off";
+  state: "ok" | "lost" | "login" | "outdated" | "connecting" | "off"; // login = lost because ssh needs a person
   label?: string;
 };
 

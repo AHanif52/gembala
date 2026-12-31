@@ -1,7 +1,8 @@
 <script lang="ts">
   // FR-114 / SEC-44: Add SSH host dialog (mockups 43 + 44).
   import { invoke } from "@tauri-apps/api/core";
-  import { evaluateHostFlow, hostNameOk, LINGER_CMD, type HostCheck } from "./hosts";
+  import { onMount } from "svelte";
+  import { evaluateHostFlow, hostNameOk, installCmd, LINGER_CMD, sshTarget, type HostCheck, type SshHost } from "./hosts";
   import { errText, t } from "./i18n/state.svelte";
 
   let {
@@ -9,12 +10,18 @@
     onTerminal,
     onAdded,
     onClose,
+    known = [],
   }: {
     appVer: string;
     onTerminal: (cmd: string) => void;
-    onAdded: (h: { name: string; bin: string }) => void;
+    onAdded: (h: { name: string; bin: string; label: string }) => void;
     onClose: () => void;
+    known?: string[]; // already added
   } = $props();
+
+  let label = $state(""); // the name in the sidebar; empty = the ssh name
+  let names = $state<SshHost[]>([]);
+  onMount(async () => (names = ((await invoke<SshHost[]>("host_names").catch(() => [])) ?? []).filter((h) => !known.includes(h.name))));
 
   let name = $state("");
   let checking = $state(false);
@@ -30,6 +37,8 @@
 
   const trimmed = $derived(name.trim());
   const valid = $derived(hostNameOk(trimmed));
+  // a picked name keeps the whole list on screen; typing narrows it
+  const shown = $derived(names.some((h) => h.name === trimmed) ? names : names.filter((h) => `${h.name} ${sshTarget(h)}`.toLowerCase().includes(trimmed.toLowerCase())));
   const busy = $derived(checking || pairing || installing);
   const view = $derived(
     evaluateHostFlow({
@@ -106,13 +115,15 @@
     const e = await invoke("host_install", { name: trimmed }).then(() => "", String);
     installing = false;
     if (seq !== runSeq) return;
-    if (e) installErr = e;
-    else void runCheck();
+    if (e) return void (installErr = e);
+    await runCheck();
+    // "install and connect": nothing left to say, so it is added right away
+    if (seq + 1 === runSeq && view.card === "paired") finish();
   }
 
   function finish() {
     if (!view.canAdd) return;
-    onAdded({ name: trimmed, bin: view.bin });
+    onAdded({ name: trimmed, bin: view.bin, label });
   }
 
   function stepLabel(id: "ssh" | "gembala" | "linger" | "pair"): string {
@@ -131,6 +142,7 @@
       onClose();
     } else if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
+      if ((e.target as HTMLElement).tagName === "BUTTON") return void (e.target as HTMLElement).click();
       if (view.canAdd) finish();
       else runCheck();
     }
@@ -159,6 +171,17 @@
     </button>
   </div>
 
+  {#if shown.length}
+    <div class="pick" role="listbox" aria-label={t("host.fromConfig")}>
+      {#each shown as h (h.name)}
+        <button role="option" aria-selected={h.name === trimmed} class:sel={h.name === trimmed} disabled={busy} onclick={() => ((name = h.name), resetState(), void runCheck())}>
+          <b>{h.name}</b><span>{sshTarget(h)}{h.via ? `, ${t("host.via", { host: h.via })}` : ""}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
+  <label class="line">{t("host.label")}<input class="grow" bind:value={label} maxlength="40" placeholder={trimmed} spellcheck="false" /></label>
+
   <ul class="steps">
     {#each view.steps as s (s.id)}
       <li class={s.state}>
@@ -185,8 +208,13 @@
       {#if view.detail}<pre class="mono">{view.detail}</pre>{/if}
     </div>
   {:else if view.card === "install"}
-    <div class="box bad">
-      <p>{t("host.card.install", { ver: appVer, host: trimmed })}</p>
+    <div class="box warn">
+      {#if check?.install === ""}
+        <b>{t("host.card.askInstall")}</b>
+        <p>{t("host.card.what", { ver: appVer, arch: check.arch ?? "" })}</p>
+      {:else}
+        <p>{t("host.card.install", { ver: appVer, host: trimmed })}</p>
+      {/if}
       {#if view.os === "Darwin"}
         {@const cmd = "brew install ahanif52/gembala/gembala"}
         <div class="cmdrow">
@@ -196,7 +224,8 @@
       {/if}
       {#if check?.install === ""}
         <div class="box-acts">
-          <button class="mini go" disabled={installing} onclick={install}>{installing ? t("host.installing") : t("host.install", { host: trimmed })}</button>
+          <button class="mini go" disabled={installing} onclick={install}>{installing ? t("host.installing") : t("host.install")}</button>
+          <button class="mini" onclick={() => copyCmd(installCmd(trimmed, appVer))}>{copied === installCmd(trimmed, appVer) ? t("common.copied") : t("host.installSelf")}</button>
         </div>
       {:else if check?.install && view.os !== "Darwin"}
         <p class="sub">{errText(check.install)}</p>
@@ -415,7 +444,41 @@
     overflow-wrap: anywhere;
     color: var(--fg);
   }
+  .pick {
+    display: flex;
+    flex-direction: column;
+    flex: none;
+    max-height: 172px;
+    overflow: auto;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+  }
+  .pick button {
+    display: flex;
+    gap: 10px;
+    flex: none;
+    padding: 8px 10px;
+    border: 0;
+    background: none;
+    color: var(--fg);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .pick button + button {
+    border-top: 1px solid var(--line);
+  }
+  .pick button.sel {
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+  }
+  .pick span {
+    min-width: 0;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
   .box-acts {
+    gap: 8px;
+    flex-wrap: wrap;
     display: flex;
     justify-content: flex-start;
   }

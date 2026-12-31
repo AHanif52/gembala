@@ -362,6 +362,12 @@ async fn host_check(name: String) -> Result<Value, String> {
         .map_err(|e| e.to_string())?
 }
 
+/// FR-114 (pen 87)
+#[tauri::command]
+fn host_names() -> Vec<serde_json::Value> {
+    daemon::ssh_hosts()
+}
+
 /// FR-114 (TECH 62.7): the user clicked "Pasang" or "Update" for this host. Never called on a reconnect.
 #[tauri::command]
 async fn host_install(name: String) -> Result<(), String> {
@@ -1062,7 +1068,7 @@ pub fn run() {
                 w.app_handle().exit(0);
             }
         })
-        .invoke_handler(tauri::generate_handler![daemon_call, host_check, host_install, host_forget, host_pair, host_connect, host_disconnect, quit, open_url, md_file_action, reveal_dir, shortcuts, badge, attention, forget_secret, save_paste, forget_paste, notify_pane, withdraw, pick_files, pick_folder, resolve_paths, copy_text, paste_text, shot_window, list_dir, list_commands, shell_history, git_branches, npm_scripts, proc_list, system_lang, take_opened])
+        .invoke_handler(tauri::generate_handler![daemon_call, host_check, host_names, host_install, host_forget, host_pair, host_connect, host_disconnect, quit, open_url, md_file_action, reveal_dir, shortcuts, badge, attention, forget_secret, save_paste, forget_paste, notify_pane, withdraw, pick_files, pick_folder, resolve_paths, copy_text, paste_text, shot_window, list_dir, list_commands, shell_history, git_branches, npm_scripts, proc_list, system_lang, take_opened])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|app, ev| {

@@ -48,6 +48,7 @@
     appVer = "",
     hostUpd = {},
     onHostUpdate = () => {},
+    onHostLogin = () => {},
     onHostWaitEnd = () => {},
   }: {
     cfg: Config;
@@ -81,7 +82,8 @@
     onHostRename?: (name: string, label: string) => void;
     appVer?: string;
     hostUpd?: Record<string, { state: "wait" | "busy" | "error"; err?: string }>; // FR-114: updating a host's gembala
-    onHostUpdate?: (name: string, wait: boolean) => void;
+    onHostUpdate?: (name: string) => void; // opens the update dialog
+    onHostLogin?: (name: string) => void;
     onHostWaitEnd?: (name: string) => void;
   } = $props();
 
@@ -1545,6 +1547,7 @@
         {#if hostErr}<div class="errs" role="alert"><span>{hostErr}</span></div>{/if}
         <section>
           {#each hosts as h (h.name)}
+            {@const hu = hostUpd[h.name]}
             {@const sub = [h.label ? h.name : "", hostVer[h.name] ? `gembala ${hostVer[h.name]}` : "", h.bin && h.bin !== "gembala" ? h.bin : ""].filter(Boolean).join(" · ")}
             <div class="row">
               <span>
@@ -1554,6 +1557,7 @@
                     onkeydown={(e) => { if (e.key === "Enter") saveHostName(); else if (e.key === "Escape") (e.stopPropagation(), (hostName = null)); }} onblur={saveHostName} />
                 {:else}{h.label || h.name}{/if} <span class="st {hostStateCls(h.state)}">{t(`set.host.st.${h.state}`)}</span></span>
                 {#if sub}<small>{sub}</small>{/if}
+                {#if hu}<small>{hu.state === "busy" ? t("set.host.updBusy") : hu.state === "wait" ? t("set.host.updWaiting") : hu.err}</small>{/if}
               </span>
               {#if hostDelAsk === h.name}
                 <span class="acts">
@@ -1563,12 +1567,18 @@
                 </span>
               {:else}
                 <span class="acts">
-                  {#if h.state === "lost" || h.state === "outdated"}
+                  {#if h.state === "login"}<button class="mini pri" onclick={() => onHostLogin(h.name)}>{t("set.host.login")}</button>{/if}
+                  {#if hu?.state === "wait"}
+                    <button class="mini" onclick={() => onHostWaitEnd(h.name)}>{t("hostm.updCancel")}</button>
+                  {:else if hu?.state !== "busy" && h.state === "ok" && hostVer[h.name] && newer(appVer, hostVer[h.name])}
+                    <button class="mini" onclick={() => onHostUpdate(h.name)}>{t("set.host.upd")}</button>
+                  {/if}
+                  {#if h.state === "lost" || h.state === "outdated" || h.state === "login"}
                     <button class="mini" onclick={() => onReconnect(h.name)}>{t("set.host.reconnect")}</button>
                   {/if}
                   <button class="mini" onclick={() => (hostName = { host: h.name, to: h.label || h.name })}>{t("set.host.rename")}</button>
-                  <button class="mini" onclick={() => onHostOff(h.name, h.state !== "off")}>{t(h.state === "off" ? "set.host.turnOn" : "set.host.turnOff")}</button>
                   <button class="mini danger" onclick={() => (hostDelAsk = h.name)}>{t("set.host.remove")}</button>
+                  <input type="checkbox" role="switch" checked={h.state !== "off"} onchange={(e) => onHostOff(h.name, !e.currentTarget.checked)} aria-label={t("set.host.use", { host: h.label || h.name })} title={t("set.host.useSub")} />
                 </span>
               {/if}
             </div>
@@ -1586,26 +1596,6 @@
           {@const pl = hostPairs[h.name]}
           {@const hs = hostStats[h.name]}
           {@const au = hostAuto[h.name]}
-          {@const old = !!hostVer[h.name] && newer(appVer, hostVer[h.name])}
-          {@const hu = hostUpd[h.name]}
-          {#if old || hu}
-            <!-- FR-114 (TECH 62.7): the daemon there is older than this app -->
-            <h4>{t("set.host.upd", { host: h.label || h.name })}</h4>
-            <section>
-              <div class="row">
-                <span class="grow">
-                  {t("set.host.updVer", { old: hostVer[h.name] ?? "?", ver: appVer })}
-                  <small>{hu?.state === "busy" ? t("set.host.updBusy") : hu?.state === "wait" ? t("set.host.updWaiting") : hu?.err ? hu.err : t(hs ? "set.host.updSub" : "set.host.updSubOld")}</small>
-                </span>
-                {#if hu?.state === "wait"}
-                  <button class="mini" onclick={() => onHostWaitEnd(h.name)}>{t("common.cancel")}</button>
-                {:else if hu?.state !== "busy"}
-                  <button class="mini" onclick={() => onHostUpdate(h.name, true)}>{t("set.host.updWait")}</button>
-                {/if}
-                {#if hu?.state !== "busy"}<button class="mini danger" onclick={() => onHostUpdate(h.name, false)}>{t("set.host.updNow")}</button>{/if}
-              </div>
-            </section>
-          {/if}
           {#if hs || au}
             <!-- FR-125: what the machine can carry, and whether its daemon comes back after a restart -->
             <h4>{t("set.host.machine", { host: h.label || h.name })}</h4>
