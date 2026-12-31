@@ -646,6 +646,47 @@ fn pane_mati_duluan_saat_ram_habis() {
     assert_eq!(adj(&d.child.id().to_string()), adj("self"), "the daemon's own value must not change");
 }
 
+/// FR-50 on a profile pane (`$SHELL -l -c '( agent ); ...; exec $SHELL -l'`, no job control): bash up to 5.1 keeps a forked copy
+/// of itself between the pane shell and the agent, and a TERM to that copy left the agent running.
+#[test]
+fn pane_kill_menghentikan_agent_di_dalam_subshell() {
+    for (i, shell) in ["/bin/bash", "/bin/zsh", "/bin/dash"].into_iter().enumerate() {
+        if !std::path::Path::new(shell).exists() {
+            eprintln!("skipped: no {shell}");
+            continue;
+        }
+        let d = start_env(&format!("killsub{i}"), 3600, &[("SHELL", std::path::Path::new(shell))]);
+        let mut ui = Cli::ui(&d);
+        // a duration nothing else uses, so `ps` finds exactly this process
+        let secs = format!("{}{i}", 100_000 + std::process::id());
+        let agent = format!("/bin/sleep {secs}");
+        let alive = || {
+            let ps = Command::new("ps").args(["-axww", "-o", "args="]).output().unwrap();
+            String::from_utf8_lossy(&ps.stdout).lines().any(|l| l.trim() == agent)
+        };
+        let cmd = format!("( export A=1; '/bin/sleep' '{secs}' ); s=$?; exec \"$SHELL\" -l");
+        let pane = ui.call("pane.create", json!({"cmd": cmd}))["result"]["pane"].as_u64().unwrap();
+        let t0 = Instant::now();
+        while !alive() {
+            assert!(t0.elapsed() < Duration::from_secs(20), "{shell}: the agent never started");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let name = ui.call("pane.info", json!({"pane": pane}))["result"]["name"].clone();
+        assert_eq!(ui.call("pane.kill", json!({"pane": pane}))["result"]["stopped"], true, "{shell}");
+        let t0 = Instant::now();
+        while alive() && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let left = alive();
+        if left {
+            let _ = Command::new("pkill").args(["-f", &format!("^{agent}$")]).status();
+        }
+        assert!(!left, "{shell}: the agent is still running after pane.kill");
+        assert_eq!(name, "sleep", "{shell}: the pane must report the agent, not the shell around it");
+        assert!(ui.call("pane.list", json!({}))["result"].as_array().unwrap().contains(&json!(pane)), "{shell}: the pane shell stays");
+    }
+}
+
 fn exited_within(d: &mut Daemon, within: Duration) -> bool {
     let t0 = Instant::now();
     while t0.elapsed() < within {

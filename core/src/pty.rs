@@ -166,7 +166,23 @@ pub fn busy(master: &File, shell: i32) -> Option<(i32, bool)> {
     if fg > 0 && fg != shell {
         return Some((fg, true));
     }
-    children(shell).first().map(|&c| (c, false))
+    children(shell).first().map(|&c| (past_forks(shell, c), false))
+}
+
+/// bash up to 5.1 (macOS, Ubuntu 22.04) runs `( export …; agent )` as shell → forked shell → agent, where zsh, dash, and
+/// bash 5.2 exec the agent in the fork. A fork that never exec'd still has its parent's argv: step over it, so a signal,
+/// the name, and the cwd are the agent's.
+fn past_forks(shell: i32, mut pid: i32) -> i32 {
+    let argv = args_of(shell);
+    // bounded: pids can be reused while we walk
+    for _ in 0..8 {
+        if argv.is_empty() || args_of(pid) != argv {
+            break;
+        }
+        let Some(&next) = children(pid).first() else { break };
+        pid = next;
+    }
+    pid
 }
 
 /// FR-40: terminal waiting for a password = canonical (line) mode but echo off, the `sudo`/`read -s` pattern.
