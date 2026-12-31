@@ -4117,3 +4117,34 @@ fn pair_challenge_only_on_headless() {
     let mut c = Cli::ui(&d);
     assert_eq!(c.call("pair.list", json!({}))["error"]["code"], "not_headless");
 }
+
+/// FR-116 (TECH 73.4): model/effort/context belong to the pane whose status line sent them (identity from `hello`);
+/// a new session empties the context; the UI hears a change only when the 5-step value moves.
+#[test]
+fn fr116_model_konteks_per_pane() {
+    let (_d, mut ui, a, b, mut ca, _cb) = agent_pair("fr116");
+    let info = |ui: &mut Cli, p: u64| ui.call("pane.info", json!({"pane": p}))["result"].clone();
+    let metas = |ui: &mut Cli| std::mem::take(&mut ui.events).into_iter().filter(|e| e["event"] == "pane.meta").collect::<Vec<_>>();
+    info(&mut ui, a);
+    metas(&mut ui);
+    // a forged `pane` in the params doesn't move it to b
+    assert!(ca.call("usage", json!({"pane": b, "model": "Opus 5.5", "effort": "high", "ctx": 41})).get("result").is_some());
+    let ia = info(&mut ui, a);
+    assert_eq!((ia["model"].as_str(), ia["effort"].as_str(), ia["ctx"].as_u64()), (Some("Opus 5.5"), Some("high"), Some(41)), "{ia}");
+    let ib = info(&mut ui, b);
+    assert!(ib["model"].is_null() && ib["effort"].is_null() && ib["ctx"].is_null(), "{ib}");
+    let ev = metas(&mut ui);
+    assert_eq!((ev.len(), ev[0]["params"]["pane"].as_u64()), (1, Some(a)), "{ev:?}");
+    // 41 -> 42 stays at 40: no event; 44 rounds to 45: one event; unknown effort and a bad ctx are ignored
+    ca.call("usage", json!({"ctx": 42}));
+    ca.call("usage", json!({"effort": "turbo", "ctx": 400}));
+    info(&mut ui, a);
+    assert!(metas(&mut ui).is_empty(), "same 5-step value");
+    ca.call("usage", json!({"ctx": 44}));
+    info(&mut ui, a);
+    assert_eq!(metas(&mut ui).len(), 1);
+    // a new session: context unknown again, model kept
+    assert!(ca.call("hook", json!({"agent": "omp", "status": "start"})).get("result").is_some());
+    let ia = info(&mut ui, a);
+    assert_eq!((ia["model"].as_str(), ia["ctx"].is_null()), (Some("Opus 5.5"), true), "{ia}");
+}
