@@ -4156,6 +4156,35 @@ fn host_tidurin_pane_yang_hidup() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// FR-125, SEC-4/5: a message may not wake a sleeping pane its sender could not write to. None of these start.
+#[test]
+fn host_pesan_tidak_bangunin_tanpa_izin() {
+    let dir = std::env::temp_dir().join(format!("gbl-{}-hostacl", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let a = "00000000000000a1";
+    assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
+    let rec = |n: u8, name: &str, ws: &str, policy: &str, muted: bool| json!({"key": format!("00000000000000c{n}"), "name": name, "aliases": [], "agent": "claude",
+        "workspace": ws, "cwd": null, "session": null, "status": "idle", "state": "tidur", "since": 1, "policy": policy, "muted": muted, "born": {"profile": "claude"}});
+    let list = [rec(1, "lain", "w2", "auto", false), rec(2, "tolak", "w1", "deny", false), rec(3, "tanya", "w1", "confirm", false), rec(4, "bisu", "w1", "auto", true)];
+    std::fs::write(dir.join("cfg/panes.json"), json!({"panes": list}).to_string()).unwrap();
+    let mut x = Bridge::open(&dir);
+    assert!(x.hello(1, a).get("result").is_some());
+    for (name, code) in [("lain", "acl_denied"), ("tolak", "acl_denied"), ("tanya", "target_asleep"), ("bisu", "target_asleep")] {
+        let out = dir.join(format!("{name}.txt"));
+        let cmd = format!("{} send {name} halo > {} 2>&1", env!("CARGO_BIN_EXE_gembala"), out.display());
+        x.call("pane.create", json!({"cmd": cmd, "workspace": "w1"}));
+        let t0 = Instant::now();
+        while !std::fs::read_to_string(&out).unwrap_or_default().contains(code) {
+            assert!(t0.elapsed() < Duration::from_secs(15), "{name}: {}", std::fs::read_to_string(&out).unwrap_or_default());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    assert_eq!(x.call("host.panes", json!({}))["result"]["asleep"].as_array().map(Vec::len), Some(4));
+    let _ = x.call("daemon.stop", json!({}));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// FR-125 (TECH 68.2): a host's panes outlive its daemon on disk. After a restart they are listed asleep, nothing runs
 /// on its own, and `host.wake` brings one back under the same history key and name.
 #[test]

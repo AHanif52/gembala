@@ -21,7 +21,7 @@ pub fn born(p: &Value) -> Value {
     BORN.iter().filter(|k| !p[**k].is_null()).map(|k| (k.to_string(), p[*k].clone())).collect::<serde_json::Map<_, _>>().into()
 }
 
-fn record(pane: &Pane) -> Value {
+fn record(st: &State, id: u64, pane: &Pane) -> Value {
     // the agent has exited (`agent_done`): what is left is its shell, and waking it must not start the agent again.
     // Not so when it went away mid-turn (`cut`): that session is the one to come back to, and it reads `keputus`.
     let cut = pane.cut.load(Ordering::Relaxed);
@@ -39,6 +39,9 @@ fn record(pane: &Pane) -> Value {
         "cwd": pane.cwd().map(|c| c.to_string_lossy().into_owned()),
         "session": if shell { None } else { pane.session.lock().unwrap().clone() },
         "status": if cut { "working" } else { *pane.status.lock().unwrap() },
+        // SEC-5: who may write to this pane is the user's choice and has to survive the sleep
+        "policy": pane.policy.lock().unwrap().name(),
+        "muted": st.engine.lock().unwrap().muted.contains(&id),
         "born": born,
     })
 }
@@ -51,8 +54,8 @@ pub fn save(st: &State) {
     if !st.headless {
         return;
     }
-    let live: Vec<Arc<Pane>> = st.panes.lock().unwrap().values().filter(|p| p.terminal().is_ok() && !p.closing.load(Ordering::Relaxed)).cloned().collect();
-    let mut list: Vec<Value> = live.iter().map(|p| record(p)).collect();
+    let live: Vec<(u64, Arc<Pane>)> = st.panes.lock().unwrap().iter().filter(|(_, p)| p.terminal().is_ok() && !p.closing.load(Ordering::Relaxed)).map(|(id, p)| (*id, p.clone())).collect();
+    let mut list: Vec<Value> = live.iter().map(|(id, p)| record(st, *id, p)).collect();
     list.sort_by(|a, b| a["key"].as_str().cmp(&b["key"].as_str()));
     list.extend(st.asleep.lock().unwrap().iter().cloned());
     let text = json!({"panes": list}).to_string();
@@ -96,10 +99,14 @@ fn sleep(st: &Arc<State>, p: &Value) -> Res {
     if pane.terminal().is_err() || pane.closing.load(Ordering::Relaxed) {
         return Err("no_such_pane");
     }
-    let mut rec = record(&pane);
+    let mut rec = record(st, id, &pane);
     let busy = matches!(rec["status"].as_str(), Some("working" | "blocked"));
     if busy && p["force"].as_bool() != Some(true) {
         return Err("busy");
+    }
+    // a queued message or an awaited reply would be lost: both hold on to the pane id
+    if p["force"].as_bool() != Some(true) && st.engine.lock().unwrap().involved(id) {
+        return Err("messages_open");
     }
     rec["state"] = json!(if busy { "keputus" } else { "tidur" });
     rec["since"] = json!(unix_now());
@@ -109,46 +116,96 @@ fn sleep(st: &Arc<State>, p: &Value) -> Res {
     Ok(json!({"key": pane.key}))
 }
 
+/// Start a sleeper again through `pane.create`: same name, aliases, folder, workspace, history and agent session.
+fn start(st: &Arc<State>, rec: &Value, p: &Value) -> Res {
+    let session = rec["session"].as_str();
+    // an agent without a known session would start a new one: only when the user asked for exactly that
+    if rec["agent"] != "shell" && session.is_none() && p["fresh"].as_bool() != Some(true) {
+        return Err("no_session");
+    }
+    let mut q = rec["born"].clone();
+    for k in ["name", "aliases", "cwd", "workspace"] {
+        q[k] = rec[k].clone();
+    }
+    q["history"] = rec["key"].clone();
+    q["over"] = p["over"].clone(); // the RAM guard's warning, clicked through
+    q["rows"] = p["rows"].clone();
+    q["cols"] = p["cols"].clone();
+    if let Some(s) = session {
+        q["session"] = json!(s);
+        // Claude asleep before its first prompt has no transcript: `--resume` would exit at once ("No
+        // conversation found"), so that one starts under the same id instead
+        let home = std::env::var_os("HOME").unwrap_or_default();
+        q["resume"] = json!(rec["agent"] != "claude" || claude_saved(Path::new(&home), s));
+    }
+    let out = create_pane(st, &q, &[])?;
+    let id = out["pane"].as_u64().ok_or("no_such_pane")?;
+    if let Some(pane) = st.panes.lock().unwrap().get(&id) {
+        // the stricter of what the profile says now and what the pane had: `panes.json` can't loosen it
+        let had = rec["policy"].as_str().and_then(msg::Policy::parse);
+        let mut now = pane.policy.lock().unwrap();
+        if had == Some(msg::Policy::Deny) || (had == Some(msg::Policy::Confirm) && *now == msg::Policy::Auto) {
+            *now = had.unwrap();
+        }
+    }
+    if rec["muted"] == true {
+        st.engine.lock().unwrap().muted.insert(id);
+    }
+    Ok(out)
+}
+
+/// The record leaves the list before its pane starts, so two requests at once can't start it twice; it returns when
+/// the start fails.
+fn wake(st: &Arc<State>, key: &str, p: &Value) -> Res {
+    let rec = {
+        let mut asleep = st.asleep.lock().unwrap();
+        let i = asleep.iter().position(|r| r["key"] == key).ok_or("no_such_pane")?;
+        asleep.remove(i)
+    };
+    let out = start(st, &rec, p);
+    if out.is_err() {
+        st.asleep.lock().unwrap().push(rec);
+    }
+    save(st);
+    out
+}
+
+/// A message for a pane that is asleep wakes it: `None` = no sleeper has that name (or old name). Access is decided
+/// before anything starts (SEC-4, SEC-5): another workspace or `deny` is `acl_denied`; a pane that asks the user first
+/// (`confirm`) or is muted stays asleep, `target_asleep`. The RAM guard applies as for any agent a pane asks for.
+// ponytail: a full host answers `ram_tight`/`ram_full` instead of TECH 69.4's queue on disk; the sender tries again
+pub fn wake_named(st: &Arc<State>, name: &str, from_ws: &str) -> Option<Result<(u64, Arc<Pane>), &'static str>> {
+    let rec = st.asleep.lock().unwrap().iter().find(|r| r["name"] == name || r["aliases"].as_array().is_some_and(|a| a.iter().any(|x| x == name))).cloned()?;
+    if rec["workspace"] != from_ws || rec["policy"] == "deny" {
+        return Some(Err("acl_denied"));
+    }
+    if rec["policy"] != "auto" || rec["muted"] == true || rec["agent"] == "shell" || st.engine.lock().unwrap().paused {
+        return Some(Err("target_asleep"));
+    }
+    Some(wake(st, rec["key"].as_str()?, &Value::Null).and_then(|out| {
+        let id = out["pane"].as_u64().ok_or("no_such_pane")?;
+        Ok((id, st.panes.lock().unwrap().get(&id).cloned().ok_or("no_such_pane")?))
+    }))
+}
+
 pub fn method(st: &Arc<State>, m: &str, p: &Value) -> Res {
     if !st.headless {
         return Err("not_headless");
     }
-    if m == "host.panes" {
-        return Ok(json!({"asleep": *st.asleep.lock().unwrap()}));
-    }
-    if m == "host.sleep" {
-        return sleep(st, p);
-    }
-    let key = p["key"].as_str().ok_or("bad_params")?;
-    let rec = st.asleep.lock().unwrap().iter().find(|r| r["key"] == key).cloned().ok_or("no_such_pane")?;
-    let out = match m {
-        "host.forget" => json!({}),
-        "host.wake" => {
-            let session = rec["session"].as_str();
-            // an agent without a known session would start a new one: only when the user asked for exactly that
-            if rec["agent"] != "shell" && session.is_none() && p["fresh"].as_bool() != Some(true) {
-                return Err("no_session");
+    match m {
+        "host.panes" => Ok(json!({"asleep": *st.asleep.lock().unwrap()})),
+        "host.sleep" => sleep(st, p),
+        "host.wake" => wake(st, p["key"].as_str().ok_or("bad_params")?, p),
+        "host.forget" => {
+            let key = p["key"].as_str().ok_or("bad_params")?;
+            let n = st.asleep.lock().unwrap().len();
+            st.asleep.lock().unwrap().retain(|r| r["key"] != key);
+            if st.asleep.lock().unwrap().len() == n {
+                return Err("no_such_pane");
             }
-            let mut q = rec["born"].clone();
-            for k in ["name", "aliases", "cwd", "workspace"] {
-                q[k] = rec[k].clone();
-            }
-            q["history"] = json!(key);
-            q["over"] = p["over"].clone(); // the RAM guard's warning, clicked through
-            q["rows"] = p["rows"].clone();
-            q["cols"] = p["cols"].clone();
-            if let Some(s) = session {
-                q["session"] = json!(s);
-                // Claude asleep before its first prompt has no transcript: `--resume` would exit at once ("No
-                // conversation found"), so that one starts under the same id instead
-                let home = std::env::var_os("HOME").unwrap_or_default();
-                q["resume"] = json!(rec["agent"] != "claude" || claude_saved(Path::new(&home), s));
-            }
-            create_pane(st, &q, &[])?
+            save(st);
+            Ok(json!({}))
         }
-        _ => return Err("unknown_method"),
-    };
-    st.asleep.lock().unwrap().retain(|r| r["key"] != key);
-    save(st);
-    Ok(out)
+        _ => Err("unknown_method"),
+    }
 }

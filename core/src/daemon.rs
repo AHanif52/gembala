@@ -3213,7 +3213,8 @@ fn deliver_loop(st: Arc<State>) {
             // FR-75: the task for a pane opened from a card waits while its agent starts (status "idle" from launch,
             // trust prompt, hooks not up yet); nothing is written to it before that (SEC-6)
             // FR-77: an approved message to a pane opened in the last 2 minutes (Atur pakai AI brief) waits the same way
-            let opening = q.approved && (to.helper_of.lock().unwrap().is_some() || to.started.elapsed() < Duration::from_secs(120));
+            // FR-125: on a host any message can be the one that woke its pane, so all of them wait
+            let opening = (q.approved || st.headless) && (to.helper_of.lock().unwrap().is_some() || to.started.elapsed() < Duration::from_secs(120));
             let up = to.started.elapsed();
             let ready = to.hooked.load(Ordering::Relaxed) || up >= HELPER_MAX || (up >= HELPER_GRACE && to.last_out.lock().unwrap().elapsed() >= HELPER_QUIET);
             if opening && !ready {
@@ -3401,7 +3402,18 @@ fn pane_method_connected(st: &Arc<State>, me: u64, method: &str, p: &Value, conn
             let name = p["to"].as_str().ok_or("bad_params")?;
             let (model, effort) = model_effort(p)?;
             validate_model_effort(model, effort)?;
-            let Some((to_id, to)) = st.by_name(name) else { return ask_open(st, me, &my_name, &my_ws, name, p) };
+            // FR-125: a pane asleep on a host is woken by the message for it, which waits in the queue until it is up
+            let mut woken = false;
+            let found = match st.by_name(name) {
+                Some(x) => Some(x),
+                None => {
+                    msg::sanitize(p["body"].as_str().ok_or("bad_params")?)?; // nothing starts for a message that can't go
+                    let x = hostpanes::wake_named(st, name, &my_ws).transpose()?;
+                    woken = x.is_some();
+                    x
+                }
+            };
+            let Some((to_id, to)) = found else { return ask_open(st, me, &my_name, &my_ws, name, p) };
             to.messaging()?;
             if to_id == me {
                 return Err("bad_params");
@@ -3421,7 +3433,7 @@ fn pane_method_connected(st: &Arc<State>, me: u64, method: &str, p: &Value, conn
             // FR-92: a child of the owner's task (before the send: a refusal ends it right away)
             let from_key = st.panes.lock().unwrap().get(&me).map(|f| f.key.clone()).unwrap_or_default();
             st.engine.lock().unwrap().tasks.attach(&tracked, &from_key, &to.key, history::now());
-            let mut r = try_send(st, m, p["queue"].as_bool() == Some(true), false);
+            let mut r = try_send(st, m, woken || p["queue"].as_bool() == Some(true), false);
             // FR-96: an accepted or queued request is followed until it has an end
             if matches!(r["result"].as_str(), Some("accepted" | "queued")) {
                 st.engine.lock().unwrap().track(&tracked);

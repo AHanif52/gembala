@@ -225,6 +225,7 @@ export default {
   "err.names": "a list of names",
   "err.line_too_long": "message too long",
   "err.max_panes": "Pane limit reached ([limits] max_panes)",
+  "err.messages_open": "This pane still has a queued message or waits for a reply. Put it to sleep after that.",
   "err.ram_tight": "The host is low on RAM, this agent was not started",
   "err.ram_full": "The host's RAM is full of agents. Put one to sleep first.",  "err.name_taken": "That name's already taken",
   "err.no_picker": "no file picker",

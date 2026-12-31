@@ -2883,7 +2883,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       dead[pane] = true;
       if (meta[pane]) meta[pane].status = undefined;
     } catch (e) {
-      barError[pane] = errText(e);
+      say(errText(e));
     }
   }
 

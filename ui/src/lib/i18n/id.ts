@@ -222,6 +222,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "err.names": "daftar nama",
   "err.line_too_long": "pesan kepanjangan",
   "err.max_panes": "Batas jumlah pane tercapai ([limits] max_panes)",
+  "err.messages_open": "Pane ini masih punya pesan yang antre atau nunggu balasan. Tidurin sesudah beres.",
   "err.ram_tight": "RAM host udah mepet, agent ini belum dinyalain",
   "err.ram_full": "RAM host udah penuh sama agent. Tidurin satu dulu.",  "err.name_taken": "Nama itu udah dipakai",
   "err.no_picker": "nggak ada pemilih file",
