@@ -11,6 +11,7 @@
   import { lineDiff } from "./diff";
   import { shortFp, type HostItem, type PairList } from "./hosts";
   import RecipeSummary from "./RecipeSummary.svelte";
+  import PhoneSettings from "./PhoneSettings.svelte";
   import type { AiAsk, AiDraft } from "./harness";
   import { errText, loc, t, tn, tOr } from "./i18n/state.svelte";
   import { combo, isMac, keyText, modLabel, quitKey } from "./keys.svelte";
@@ -246,7 +247,7 @@
     await invoke("quit");
   }
 
-  const SECTIONS = ["umum", "tampilan", "agent", "pintasan", "toolbar", "harness", "telegram", "host", "keamanan", "proses", "versi", "diagnostik"] as const;
+  const SECTIONS = ["umum", "tampilan", "agent", "pintasan", "toolbar", "harness", "telegram", "mobile", "tailscale", "host", "keamanan", "proses", "versi", "diagnostik"] as const;
   // FR-114: paired devices and remote daemon version per connected SSH host
   let hostPairs = $state<Record<string, PairList>>({});
   let hostVer = $state<Record<string, string>>({});
@@ -1468,6 +1469,8 @@
           {#if tgErr || tg.error}<span class="m err" role="alert">{tgErr || errText(tg.error)}</span>{/if}
           <p class="warnbox">⚠ {t("set.tg.risk")}</p>
         {/if}
+      {:else if sec === "mobile" || sec === "tailscale"}
+        <PhoneSettings page={sec} onpage={(p) => (sec = p)} ontelegram={() => (sec = "telegram")} />
       {:else if sec === "host"}
         <!-- FR-114 / SEC-44: SSH hosts and paired devices (mockups 46 + 47) -->
         <h4>

@@ -1,0 +1,351 @@
+<script lang="ts">
+  // Settings > Gembala Mobile and Tailscale (Gembala.pen 129, 146, 147; FR-123, FR-124). Both read the same two states
+  // from the daemon, so they are one component with two pages. Everything here is the UI channel's: a phone can't do it.
+  import { onMount } from "svelte";
+  import { invoke } from "@tauri-apps/api/core";
+  import { listen } from "@tauri-apps/api/event";
+  import { call } from "./daemon";
+  import { errText, loc, t } from "./i18n/state.svelte";
+  import { isMac } from "./keys.svelte";
+
+  let { page, onpage, ontelegram }: { page: "mobile" | "tailscale"; onpage: (p: "mobile" | "tailscale") => void; ontelegram: () => void } = $props();
+
+  type Phone = { id: string; name: string; since: number; seen: number; online: boolean };
+  type Door = { on: boolean; open: boolean; busy: boolean; write: boolean; port: number; error: string | null; phones: Phone[]; invite: { url: string; qr: string[]; secs: number } | null; pending: { name: string; words: string[]; mac: boolean; phone: boolean } | null };
+  type Peer = { name: string; os: string; online: boolean; path: "" | "direct" | "relay" };
+  type Ts = { state: "missing" | "stopped" | "login" | "on"; name?: string; ip?: string; user?: string; serve?: boolean; peers?: Peer[] };
+
+  let door = $state<Door | null>(null);
+  let ts = $state<Ts | null>(null);
+  let err = $state("");
+  let until = $state(0);
+  let now = $state(Date.now());
+  let dropAsk = $state("");
+  let copied = $state(false);
+
+  const left = $derived(door?.invite ? Math.max(0, Math.round((until - now) / 1000)) : 0);
+  const ready = $derived(ts?.state === "on");
+  const phoneOs = (o: string) => /android|ios/i.test(o);
+  const steps = $derived([ts != null && ts.state !== "missing", ready, !!door?.open, !!door?.phones.length]);
+
+  function take(d: Door) {
+    door = d;
+    if (d.invite) until = Date.now() + d.invite.secs * 1000;
+  }
+  async function act(method: string, params: Record<string, unknown> = {}) {
+    err = "";
+    dropAsk = "";
+    try {
+      const r = await call(method, params);
+      if (r && "phones" in r) take(r);
+    } catch (e) {
+      err = errText(String(e));
+    }
+  }
+  const check = () => act("tailscale.check");
+  const day = (s: number) => new Date(s * 1000).toLocaleDateString(loc(), { day: "numeric", month: "short", year: "numeric" });
+  /** one path for the whole code: a run of dark modules per row */
+  const qr = (rows: string[]) => rows.flatMap((r, y) => [...r.matchAll(/1+/g)].map((m) => `M${m.index} ${y}h${m[0].length}v1h-${m[0].length}z`)).join("");
+
+  onMount(() => {
+    const off = listen<any>("daemon", ({ payload }) => {
+      if (payload.host && payload.host !== "local") return;
+      if (payload.event === "mobile.changed") {
+        const opened = payload.params?.open !== door?.open;
+        take(payload.params);
+        if (opened) void check();
+      }
+      if (payload.event === "tailscale.changed") ts = payload.params;
+    });
+    void act("mobile.status");
+    void check();
+    const tick = setInterval(() => (now = Date.now()), 1000);
+    return () => {
+      clearInterval(tick);
+      void off.then((f) => f());
+      // the code is for whoever is looking at this page
+      if (door?.invite || door?.pending) void call("mobile.cancel").catch(() => {});
+    };
+  });
+</script>
+
+{#snippet openBtn()}
+  {#if ts?.state === "missing"}
+    <button class="mini pri" onclick={() => invoke("open_url", { url: "https://tailscale.com/download" })}>{t("set.ts.get")}</button>
+  {:else if isMac}
+    <button class="mini" class:pri={!ready} onclick={() => act("tailscale.open")}>{t("set.ts.open")}</button>
+  {/if}
+{/snippet}
+
+{#snippet doorSwitch()}
+  <input type="checkbox" role="switch" aria-label={t("set.mob.on")} checked={!!door?.on} disabled={!door || door.busy || (!ready && !door.on)}
+    onchange={(e) => act("mobile.on", { on: e.currentTarget.checked })} />
+{/snippet}
+
+{#if err || door?.error}<div class="errs" role="alert">{err || errText(door?.error ?? "")}</div>{/if}
+
+{#if page === "mobile"}
+  <p class="note">{t("set.mob.intro")}</p>
+  <section>
+    <div class="row">
+      <span>{t("set.mob.on")}<small>{door?.busy ? t("set.mob.busy") : ready || door?.on ? t("set.mob.onSub") : t("set.mob.needTs")}</small></span>
+      {#if ready || door?.on}{@render doorSwitch()}{:else}<button class="mini pri" onclick={() => onpage("tailscale")}>{t("set.mob.setup")}</button>{/if}
+    </div>
+  </section>
+
+  {#if door?.open}
+    <h4>{t("set.mob.add")}</h4>
+    <section>
+      {#if door.pending}
+        <div class="pend">
+          <b>{t("set.mob.wants", { name: door.pending.name })}</b>
+          <small>{t("set.mob.same")}</small>
+          <div class="words">{#each door.pending.words as w}<span>{w}</span>{/each}</div>
+          <div class="acts">
+            <button class="mini" onclick={() => act("mobile.cancel")}>{t("set.mob.differ")}</button>
+            <button class="mini pri" disabled={door.pending.mac} onclick={() => act("mobile.approve", { words: [...(door?.pending?.words ?? [])] })}>{t(door.pending.mac ? "set.mob.waitPhone" : "set.mob.match")}</button>
+          </div>
+        </div>
+      {:else if door.invite && left > 0}
+        {@const n = door.invite.qr.length}
+        <div class="qr">
+          <svg viewBox="-3 -3 {n + 6} {n + 6}" role="img" aria-label={t("set.mob.qr")} shape-rendering="crispEdges"><path fill="#fff" d="M-3-3h{n + 6}v{n + 6}h-{n + 6}z" /><path d={qr(door.invite.qr)} /></svg>
+          <div>
+            <ol>
+              <li>{t("set.mob.s1")}</li>
+              <li>{t("set.mob.s2")}</li>
+              <li>{t("set.mob.s3")}</li>
+            </ol>
+            <small>{t("set.mob.left", { t: `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}` })}</small>
+            <div class="acts">
+              <button class="mini" onclick={() => (invoke("copy_text", { text: door?.invite?.url }), (copied = true), setTimeout(() => (copied = false), 1500))}>{t(copied ? "set.mob.copied" : "set.mob.copy")}</button>
+              <button class="mini" onclick={() => act("mobile.cancel")}>{t("common.cancel")}</button>
+            </div>
+          </div>
+        </div>
+      {:else}
+        <div class="row">
+          <span>{t("set.mob.new")}<small>{t("set.mob.newSub")}</small></span>
+          <button class="mini pri" onclick={() => act("mobile.invite")}>{t("set.mob.show")}</button>
+        </div>
+      {/if}
+    </section>
+  {/if}
+
+  {#if door?.phones.length}
+    <h4>{t("set.mob.list")}</h4>
+    <section>
+      {#each door.phones as p (p.id)}
+        <div class="row">
+          <span>{p.name}<small>{p.online ? t("set.mob.online") : t("set.mob.seen", { d: day(p.seen) })} · {t("set.mob.since", { d: day(p.since) })}</small></span>
+          <button class="mini danger" onclick={() => (dropAsk === p.id ? act("mobile.remove", { id: p.id }) : (dropAsk = p.id))}>{t(dropAsk === p.id ? "set.mob.dropSure" : "set.mob.drop")}</button>
+        </div>
+      {/each}
+    </section>
+  {/if}
+
+  {#if door?.on || door?.phones.length}
+    <h4>{t("set.mob.rules")}</h4>
+    <section>
+      <div class="row">
+        <span>{t("set.mob.path")}<small>{t("set.mob.pathSub")}</small></span>
+        <button class="mini" onclick={() => onpage("tailscale")}>{t(ready ? "set.ts.st.on" : "set.mob.check")}</button>
+      </div>
+      <div class="row">
+        <span>{t("set.mob.write")}<small>{t("set.mob.writeSub")}</small></span>
+        <input type="checkbox" role="switch" aria-label={t("set.mob.write")} checked={door.write} onchange={(e) => act("mobile.write", { on: e.currentTarget.checked })} />
+      </div>
+    </section>
+  {/if}
+  <p class="warnbox">{t("set.mob.cant")}</p>
+{:else}
+  <p class="note">{t("set.ts.intro")}</p>
+  {#if ready}
+    <section>
+      <div class="row">
+        <span>{t("set.ts.acct")}<small>{[ts?.user, ts?.name, ts?.ip].filter(Boolean).join(" · ")}</small></span>
+        {@render openBtn()}
+      </div>
+      <div class="row">
+        <span>{t("set.mob.on")}<small>{door?.open ? t("set.ts.doorOn", { port: door.port }) : t("set.ts.doorOff")}</small></span>
+        {@render doorSwitch()}
+      </div>
+      {#if door?.open && ts?.serve === false && !door.busy}
+        <div class="row"><span>{t("set.ts.noServe")}<small>{t("set.ts.noServeSub")}</small></span><button class="mini pri" onclick={() => act("mobile.on", { on: true })}>{t("set.ts.again")}</button></div>
+      {/if}
+    </section>
+    {#if ts?.peers?.length}
+      <h4>{t("set.ts.peers")}</h4>
+      <section>
+        {#each ts.peers as p}
+          <div class="row" class:off={!p.online}>
+            <span>{p.name}<small>{phoneOs(p.os) ? t("set.ts.phone") : p.os}</small></span>
+            <span class="state">{!p.online ? t("set.ts.offline") : p.path ? t(`set.ts.${p.path}`) : t("set.ts.online")}</span>
+          </div>
+        {/each}
+      </section>
+    {/if}
+    <h4>{t("set.ts.guard")}</h4>
+    <section>
+      <div class="row"><span>{t("set.ts.g1")}<small>{t("set.ts.g1Sub")}</small></span><span class="state">{t("set.ts.always")}</span></div>
+      <div class="row"><span>{t("set.ts.g2")}<small>{t("set.ts.g2Sub")}</small></span><span class="state">{t("set.ts.always")}</span></div>
+    </section>
+  {:else if ts}
+    <section>
+      {#each ["1", "2", "3", "4"] as const as k, i}
+        <div class="row" class:off={!steps[i] && steps.indexOf(false) !== i}>
+          <span>{steps[i] ? "✓" : k} · {t(`set.ts.s${k}`)}<small>{t(k === "2" && !isMac ? "set.ts.s2Linux" : `set.ts.s${k}Sub`)}</small></span>
+          {#if !steps[i] && steps.indexOf(false) === i}
+            <span class="acts">{@render openBtn()}<button class="mini" onclick={check}>{t("set.ts.check")}</button></span>
+          {/if}
+        </div>
+      {/each}
+    </section>
+    <p class="warnbox">{t("set.ts.tg")} <button class="link" onclick={ontelegram}>{t("set.ts.tgOpen")}</button></p>
+  {:else}
+    <p class="note">{t("set.ts.checking")}</p>
+  {/if}
+{/if}
+
+<style>
+  /* the row look is Settings' own (scoped there); kept to what these two pages use */
+  section {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 9px 12px;
+  }
+  .row + .row {
+    border-top: 1px solid var(--line);
+  }
+  .row.off {
+    opacity: 0.55;
+  }
+  .row > span:first-child {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  small,
+  .note,
+  .state {
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.35;
+  }
+  .state,
+  .mini {
+    flex: none;
+    white-space: nowrap;
+  }
+  h4 {
+    margin: 18px 0 8px;
+    font-size: 13px;
+  }
+  .mini {
+    padding: 4px 8px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--bg);
+    color: var(--fg);
+    font: inherit;
+  }
+  .mini.pri {
+    border-color: var(--pri-bg, #3b82f6);
+    color: var(--pri-bg, #3b82f6);
+  }
+  .mini.danger {
+    color: var(--tx-red, #ef4444);
+  }
+  .mini:disabled {
+    opacity: 0.5;
+  }
+  .link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--pri-bg, #3b82f6);
+    font: inherit;
+  }
+  .acts {
+    display: flex;
+    gap: 6px;
+  }
+  .errs,
+  .warnbox {
+    margin: 0 0 12px;
+    padding: 10px 12px;
+    border: 1px solid #b45309;
+    border-radius: 6px;
+    font-size: 12px;
+  }
+  .warnbox {
+    margin: 18px 0 0;
+    border-color: var(--line);
+    color: var(--muted);
+  }
+  .qr {
+    display: flex;
+    gap: 18px;
+    align-items: center;
+    padding: 14px;
+  }
+  .qr svg {
+    flex: none;
+    width: 190px;
+    height: 190px;
+    border-radius: 6px;
+  }
+  .qr > div,
+  .pend {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .pend {
+    padding: 14px;
+  }
+  ol {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+    padding-left: 18px;
+  }
+  .words {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .words span {
+    padding: 6px 12px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--bg);
+    font: 600 15px "SF Mono", Menlo, monospace;
+  }
+  input[role="switch"] {
+    flex: none;
+    width: 28px;
+    height: 16px;
+    margin: 0;
+    border-radius: 999px;
+    background: var(--line) radial-gradient(circle 6px, #ffffff 99%, transparent 100%) no-repeat 2px center / 12px 12px;
+    appearance: none;
+    -webkit-appearance: none;
+  }
+  input[role="switch"]:checked {
+    background-color: var(--pri-bg, #3b82f6);
+    background-position: right 2px center;
+  }
+  input[role="switch"]:disabled {
+    opacity: 0.5;
+  }
+</style>
