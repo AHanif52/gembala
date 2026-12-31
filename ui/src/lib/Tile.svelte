@@ -1078,9 +1078,9 @@
     height: max(14px, calc(var(--rh, 20px) - 3px));
     padding: 0 9px;
     line-height: 1;
-    border: 1px solid var(--line);
+    border: 1px solid transparent;
     border-radius: 5px;
-    background: var(--card);
+    background: var(--field);
     color: var(--fg);
     font: 11px system-ui, -apple-system, sans-serif;
     pointer-events: auto;
@@ -1200,9 +1200,9 @@
   }
   .bacts-in button {
     padding: 2px 8px;
-    border: 1px solid var(--line);
+    border: 1px solid transparent;
     border-radius: 5px;
-    background: var(--card);
+    background: var(--field);
     color: var(--fg);
     font: inherit;
     cursor: pointer;

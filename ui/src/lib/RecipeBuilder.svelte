@@ -11,7 +11,7 @@
   import RecipeSummary from "./RecipeSummary.svelte";
   import {
     MAX_CHAIN, NAME_MAX, PASSES, addAgent, customStep, formErrors, addStep, canAddAgent, canMove, diagsFor, diagsRecipe, dropIndex, modelOf, moveAgent, moveStep, removeAgent, removeStep, same,
-    setModel, setPrimary, simulate, skipped, slugId, used, type BRecipe, type BStep, type Diag, type LibAgent, type StepForm,
+    setModel, setPrimary, skipped, slugId, used, type BRecipe, type BStep, type Diag, type LibAgent, type StepForm,
   } from "./recipe-builder";
 
   let { id, tpl = "", names = {}, simple = false, profiles = [], active = true, onclose, onstate = () => {}, onformulate = async () => null, onopenpane = () => {}, onduplicate = () => {} }: {
@@ -60,7 +60,6 @@
   /// the stage whose full settings are open (backups with their models, time, gate, instruction): from the card's ⋯
   let sel = $state<string | null>(null);
   /// pen 86 "Gimana kalau": all fine, the first work agent at its limit, or a check that fails
-  let scenario = $state<"ok" | "limit" | "fail">("ok");
   /// the "+" slot between two cards a library click fills; null = before Ship
   let insertAt = $state<number | null>(null);
   let menu = $state<string | null>(null);
@@ -344,12 +343,9 @@
   $effect(() => {
     if (rec && sel && !rec.steps.some((s) => s.id === sel)) sel = null;
   });
-  /// the agent the "limit" scenario takes out: Execute's first (else the first agent of the first stage that has one)
+  /// "Cek resep": the agent a limit would take out: Execute's first (else the first agent of the first stage that has one)
   const limited = $derived(rec ? ((rec.steps.find((s) => s.id === "execute") ?? rec.steps.find((s) => s.agents.length))?.agents[0] ?? null) : null);
-  const limitStep = $derived(rec?.steps.find((s) => s.id === "execute" && s.agents[0] === limited) ?? rec?.steps.find((s) => s.agents[0] === limited && !s.human));
-  const sim = $derived(rec ? simulate(rec.steps, scenario === "limit" ? limited : null) : []);
-  const movedN = $derived(sim.filter((r) => r.moved).length);
-  /// who does Execute in the "limit" case: a check that had that agent moves off it
+  /// who does Execute when that agent is out: a check that had this one moves off it
   const simWorker = $derived(rec?.steps.find((s) => s.id === "execute")?.agents.find((a) => a !== limited) ?? "");
   const execName = $derived(rec ? stepName(rec.steps.find((s) => s.id === "execute") ?? rec.steps[0]) : "");
   const gates = $derived(rec ? rec.steps.filter((s) => s.gate || s.human) : []);
@@ -394,10 +390,9 @@
 {#snippet card(s: BStep, i: number)}
   {@const errs = diagsFor(diags, s.id)}
   {@const a0 = s.agents[0]}
-  {@const r = sim[i]}
   {@const ship = s.human && i === (rec?.steps.length ?? 0) - 1}
-  <!-- pen 86: a stage card with its agent and model; the "what if" row marks the cards that change agent -->
-  <div class="scard" class:ship class:err={errs.length > 0} class:moved={r?.moved} class:lifted={drag?.scope === "flow" && drag.from === i} class:open={sel === s.id} bind:this={cardEls[i]}>
+  <!-- pen 86: a stage card with its agent, model and backups -->
+  <div class="scard" class:ship class:err={errs.length > 0} class:lifted={drag?.scope === "flow" && drag.from === i} class:open={sel === s.id} bind:this={cardEls[i]}>
     <div class="top">
       {#if ship}
         <span class="lockt">🔒 {t("rb.alwaysLast")}</span>
@@ -430,12 +425,7 @@
           {#if flags(a0).model || flags(a0).effort}<button class="pick pbtn" aria-label={t("rb.setTitle", { name: stepName(s) })} onclick={() => (sel = sel === s.id ? null : s.id)}>
             <span class="grow">{[flags(a0).model ? s.model || t("rb.default") : "", flags(a0).effort ? s.effort || t("rb.default") : ""].filter(Boolean).join(", ")}</span>▾</button>{/if}
         </span>
-        {#if r?.moved}
-          <span class="mv">→ {r.agent ? label(r.agent) : t("rb.sim.nobody")}</span>
-          <small class="mv">{r.why === "worker" ? t("rb.sim.worker", { agent: short(simWorker), step: execName }) : r.agent ? (s.agents.indexOf(r.agent) === 1 ? t("rb.sim.first") : t("rb.sim.next")) : t("rb.sim.stops")}</small>
-        {:else}
-          <small class="note">{s.agents.length > 1 ? t("rb.backups", { list: s.agents.slice(1).map(short).join(", ") }) : t("rb.noBackup")}</small>
-        {/if}
+        <small class="note">{s.agents.length > 1 ? t("rb.backups", { list: s.agents.slice(1).map(short).join(", ") }) : t("rb.noBackup")}</small>
       {/if}
       <div class="foot">
         {#if s.output || s.kind === "work"}<span class="out">{s.output || t("rb.diff")}</span>{/if}
@@ -528,15 +518,8 @@
 
         <section class="alur">
           {#if !compact}
-            <div class="what" role="group" aria-label={t("rb.sim.title")}>
-              <b>{t("rb.sim.title")}</b>
-              <span class="seg">
-                <button class:on={scenario === "ok"} onclick={() => (scenario = "ok")}>{t("rb.sim.ok")}</button>
-                {#if limited}<button class:on={scenario === "limit"} onclick={() => (scenario = "limit")}>{t("rb.sim.limit", { agent: short(limited), step: limitStep ? stepName(limitStep) : "" })}</button>{/if}
-                <button class:on={scenario === "fail"} onclick={() => (scenario = "fail")}>{t("rb.sim.fail")}</button>
-              </span>
-              {#if scenario === "limit"}<span class="mvn">{movedN ? t("rb.sim.moved", { n: movedN }) : t("rb.sim.none")}</span>{/if}
-            </div>
+            <!-- pen 86 (1 Jan 2027): the "what if" switch is gone from the pen, the row is just the title -->
+            <div class="what"><b>{t("rb.order")}</b></div>
           {/if}
           {#if compact}
             <div class="rtab">
@@ -571,7 +554,7 @@
               {#if drag?.scope === "flow" && drag.ok && drag.slot === rec.steps.length}<div class="dropv" aria-hidden="true"><span>{t("rb.drop")}</span></div>{/if}
             </div>
           {/if}
-          <p class="rule" class:hot={scenario === "fail"}>↻ {scenario === "fail" ? t("rb.sim.failText", { n: rec.max_rounds, step: execName }) : (checkSteps.length ? t("rb.rule", { n: rec.max_rounds, step: execName, from: stepName(checkSteps[0]) }) : t("rb.ruleNoCheck"))}</p>
+          <p class="rule">↻ {checkSteps.length ? t("rb.rule", { n: rec.max_rounds, step: execName, from: stepName(checkSteps[0]) }) : t("rb.ruleNoCheck")}</p>
         </section>
 
         {#if chainStep}
@@ -998,10 +981,6 @@
   .scard.ship {
     cursor: default;
   }
-  .scard.moved {
-    border-color: var(--need-btn);
-    background: var(--need-bg);
-  }
   .kindw {
     color: var(--muted);
     font-size: 12px;
@@ -1037,13 +1016,6 @@
     padding-top: 12px;
     border-top: 1px solid var(--line);
   }
-  .mv {
-    color: var(--tx-amber);
-    font-size: 12px;
-  }
-  span.mv {
-    font-weight: 600;
-  }
   .foot {
     display: flex;
     align-items: center;
@@ -1078,12 +1050,6 @@
     align-items: center;
     gap: 12px;
     margin-bottom: 12px;
-  }
-  .mvn {
-    color: var(--tx-amber);
-  }
-  .rule.hot {
-    color: var(--tx-amber);
   }
   .two {
     display: grid;

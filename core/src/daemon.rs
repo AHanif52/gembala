@@ -1895,6 +1895,12 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
             let data = pane.last_output.lock().unwrap().clone();
             Ok(json!({"data": B64.encode(&data), "bytes": data.len()}))
         }
+        "pane.peek" => {
+            // pen 81: the last lines of a harness stage's screen as redacted text, without subscribing to its output
+            let pane = st.pane(p)?;
+            let n = p["lines"].as_u64().unwrap_or(8).clamp(1, 20) as usize;
+            Ok(json!({"text": scrub(st, &pane.terminal()?.view.lock().unwrap().0.tail(n))}))
+        }
         "pane.rename" => {
             // FR-3: lowercase, digits, '-', max 32, unique
             let pane = st.pane(p)?;

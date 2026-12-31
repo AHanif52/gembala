@@ -291,6 +291,25 @@ fn attach_ulang_tidak_menggandakan_output() {
     assert_eq!(out.matches("SATU-2").count(), 1, "{out}");
 }
 
+/// pen 81: pane.peek reads the last screen lines as text and does not subscribe the caller to the pane's output
+#[test]
+fn peek_reads_screen_without_subscribing() {
+    let d = start("peek");
+    let mut ui = Cli::ui(&d);
+    let pane = ui.call("pane.create", json!({"rows": 24, "cols": 80}))["result"]["pane"].as_u64().unwrap();
+    ui.call("pane.write", json!({"pane": pane, "data": B64.encode("echo PEEK-$((1+2))\r")}));
+    let t0 = Instant::now();
+    let text = loop {
+        let t = ui.call("pane.peek", json!({"pane": pane, "lines": 4}))["result"]["text"].as_str().unwrap_or("").to_string();
+        if t.contains("PEEK-3") || t0.elapsed() > Duration::from_secs(10) {
+            break t;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(text.contains("PEEK-3") && text.lines().count() <= 4, "{text}");
+    assert!(ui.events.iter().all(|e| e["event"] != "pane.output"), "peek subscribed");
+}
+
 /// SEC-20 lapis 2 (TECH 21.8): on a kernel without a Landlock scope the UI channel is the path socket, and a peer that
 /// carries an injection library is refused even with the right secret (SO_PEERPIDFD pins the pid for the /proc read).
 #[cfg(target_os = "linux")]
