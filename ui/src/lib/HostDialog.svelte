@@ -230,7 +230,7 @@
       {:else if check?.install && view.os !== "Darwin"}
         <p class="sub">{errText(check.install)}</p>
       {/if}
-      {#if installErr}<p class="sub">{errText(installErr)}</p>{/if}
+      {#if installErr}<p class="err" role="alert">{errText(installErr)}</p>{/if}
       <p class="sub">{t("host.card.installNote")}</p>
     </div>
   {:else if view.card === "outdated"}
@@ -250,7 +250,7 @@
       {:else if check?.install && view.os !== "Darwin"}
         <p class="sub">{errText(check.install)}</p>
       {/if}
-      {#if installErr}<p class="sub">{errText(installErr)}</p>{/if}
+      {#if installErr}<p class="err" role="alert">{errText(installErr)}</p>{/if}
     </div>
   {:else if view.card === "linger"}
     <div class="box warn">
@@ -408,6 +408,9 @@
   .box .sub {
     color: var(--muted);
   }
+  .box .err {
+    color: var(--tx-red, #dc2626);
+  }
   .box.bad {
     border-color: var(--tx-red, #dc2626);
   }
@@ -469,7 +472,7 @@
     border-top: 1px solid var(--line);
   }
   .pick button.sel {
-    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    background: color-mix(in srgb, var(--accent, #3b82f6) 16%, transparent);
   }
   .pick span {
     min-width: 0;

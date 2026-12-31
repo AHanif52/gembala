@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cleanConsoles, evaluateHostFlow, hostQuiet, installCmd, sshTarget, hostNameOk, needsInteractiveSsh, parseHostVersion, ramLine, shortFp } from "./hosts.ts";
+import { agentFits, cleanConsoles, evaluateHostFlow, hostQuiet, installCmd, sshTarget, hostNameOk, needsInteractiveSsh, parseHostVersion, ramLine, shortFp } from "./hosts.ts";
 
 test("hostNameOk rejects invalid and reserved names", () => {
   assert.equal(hostNameOk("devbox"), true);
@@ -138,4 +138,10 @@ test("FR-114: what an ssh config entry and the install command say", () => {
   assert.equal(sshTarget({ name: "nas", user: "aufa", addr: "", via: "" }), "aufa@nas");
   assert.equal(sshTarget({ name: "nas", user: "", addr: "", via: "" }), "");
   assert.match(installCmd("devbox", "0.1.19"), /^ssh devbox '[^']*v0\.1\.19\/gembala-0\.1\.19-linux-\$\(uname -m\)\.tar\.gz[^']*'$/);
+});
+
+test("FR-125: an agent is only installed where it leaves a gigabyte free", () => {
+  assert.equal(agentFits("claude", { available: 2 * 1024 ** 3 }), true);
+  assert.equal(agentFits("claude", { available: 1.5 * 1024 ** 3 }), false);
+  assert.equal(agentFits("claude", null), true);
 });

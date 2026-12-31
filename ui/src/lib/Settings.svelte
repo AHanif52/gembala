@@ -9,7 +9,7 @@
   import { pretty, type Account, type Agent, type Config, type Profile, type Ui } from "./config";
   import { newer, type Upd } from "./update";
   import { lineDiff } from "./diff";
-  import { DISK_LOW, gb, ramLine, shortFp, type Consoles, type HostItem, type HostStats, type PairList } from "./hosts";
+  import { agentFits, agentMb, DISK_LOW, gb, ramLine, shortFp, type Consoles, type HostItem, type HostStats, type PairList } from "./hosts";
   import RecipeSummary from "./RecipeSummary.svelte";
   import type { AiAsk, AiDraft } from "./harness";
   import { errText, loc, t, tn, tOr } from "./i18n/state.svelte";
@@ -49,6 +49,7 @@
     hostUpd = {},
     onHostUpdate = () => {},
     onHostLogin = () => {},
+    onHostAgent = () => {},
     onHostWaitEnd = () => {},
   }: {
     cfg: Config;
@@ -84,6 +85,7 @@
     hostUpd?: Record<string, { state: "wait" | "busy" | "error"; err?: string }>; // FR-114: updating a host's gembala
     onHostUpdate?: (name: string) => void; // opens the update dialog
     onHostLogin?: (name: string) => void;
+    onHostAgent?: (host: string, a: { name: string; install: string }) => void; // opens a pane there with the command typed
     onHostWaitEnd?: (name: string) => void;
   } = $props();
 
@@ -280,7 +282,7 @@
     hostName = null;
   }
   let devDelAsk = $state("");
-  const hostStateCls = (s: HostItem["state"]) => (s === "ok" ? "approved" : s === "outdated" ? "broken" : "changed");
+  const hostStateCls = (s: HostItem["state"]) => (s === "ok" ? "approved" : s === "outdated" ? "broken" : s === "off" ? "" : "changed");
   const pairDate = (since: number) => (since ? new Date(since * 1000).toLocaleDateString(loc(), { day: "numeric", month: "short", year: "numeric" }) : "");
   async function loadHostPairs(name: string) {
     const [pl, info] = await Promise.all([
@@ -293,6 +295,16 @@
     const [stats, auto] = await Promise.all([call("host.stats", {}, name).catch(() => null), call("host.autostart", {}, name).catch(() => null)]);
     if (stats?.ram && stats?.agents) hostStats = { ...hostStats, [name]: stats };
     if (auto) hostAuto = { ...hostAuto, [name]: auto };
+    if (stats) void loadHostAgents(name);
+  }
+  type HostAgent = { agent: string; name: string; installed: boolean; version?: string | null; install: string };
+  let hostAgents = $state<Record<string, HostAgent[]>>({});
+  let agentsBusy = $state("");
+  async function loadHostAgents(name: string, refresh = false) {
+    agentsBusy = name;
+    const l = await call("agents.detect", { refresh }, name).catch(() => null);
+    if (Array.isArray(l)) hostAgents = { ...hostAgents, [name]: l };
+    agentsBusy = "";
   }
   /// FR-125: write (or remove) the host's systemd user unit, so its daemon comes back after a restart
   async function setAutostart(host: string, on: boolean) {
@@ -1578,7 +1590,7 @@
                   {/if}
                   <button class="mini" onclick={() => (hostName = { host: h.name, to: h.label || h.name })}>{t("set.host.rename")}</button>
                   <button class="mini danger" onclick={() => (hostDelAsk = h.name)}>{t("set.host.remove")}</button>
-                  <input type="checkbox" role="switch" checked={h.state !== "off"} onchange={(e) => onHostOff(h.name, !e.currentTarget.checked)} aria-label={t("set.host.use", { host: h.label || h.name })} title={t("set.host.useSub")} />
+                  <input type="checkbox" role="switch" class="hostsw" checked={h.state !== "off"} onchange={(e) => onHostOff(h.name, !e.currentTarget.checked)} aria-label={t("set.host.use", { host: h.label || h.name })} title={t("set.host.useSub")} />
                 </span>
               {/if}
             </div>
@@ -1596,6 +1608,22 @@
           {@const pl = hostPairs[h.name]}
           {@const hs = hostStats[h.name]}
           {@const au = hostAuto[h.name]}
+          {#if hostAgents[h.name]}
+            <!-- FR-125 (TECH 69.10): nothing is installed by itself; the maker's own command, typed into a pane there -->
+            <h4>
+              {t("set.host.agents", { host: h.label || h.name })}<span class="hint">{t("set.host.agentsSub")}</span>
+              <button class="mini" disabled={agentsBusy === h.name} onclick={() => loadHostAgents(h.name, true)}>{t(agentsBusy === h.name ? "host.connecting" : "set.host.agentsCheck")}</button>
+            </h4>
+            <section>
+              {#each hostAgents[h.name] as a (a.agent)}
+                {@const fits = agentFits(a.agent, hs?.disk)}
+                <div class="row">
+                  <span class="grow">{a.name}<small>{a.installed ? a.version || t("set.host.agentOn") : fits ? t(a.install.startsWith("npm") ? "set.host.agentNode" : "set.host.agentSize", { mb: agentMb(a.agent) }) : t("set.host.agentFull", { mb: agentMb(a.agent) })}</small></span>
+                  {#if !a.installed}<button class="mini" disabled={!fits} onclick={() => onHostAgent(h.name, a)}>{t("set.host.agentGo")}</button>{/if}
+                </div>
+              {/each}
+            </section>
+          {/if}
           {#if hs || au}
             <!-- FR-125: what the machine can carry, and whether its daemon comes back after a restart -->
             <h4>{t("set.host.machine", { host: h.label || h.name })}</h4>
@@ -2183,6 +2211,10 @@
     color: var(--muted);
     font-size: 12px;
     font-weight: 400;
+  }
+  .hostsw {
+    align-self: center;
+    margin-left: 6px;
   }
   .hostname {
     width: 180px;

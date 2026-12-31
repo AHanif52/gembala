@@ -30,7 +30,7 @@
     <ul>
       {#each panes as p (p.pane)}
         <li>
-          <span class="two">{p.title}<small>{p.busy ? `${p.name}, ${p.busy}` : t("hup.noCmd", { pane: p.name })}</small></span>
+          <span class="two">{p.title}<small>{p.what ? `${p.name}, ${p.what}` : t("hup.noCmd", { pane: p.name })}</small></span>
           <span class="st" class:on={!isQuiet(p)}>{t(isQuiet(p) ? "hup.quiet" : p.status === "blocked" ? "hup.blocked" : "hup.working")}</span>
         </li>
       {/each}
@@ -124,12 +124,15 @@
     flex: none;
   }
   .st.on {
-    color: var(--accent);
+    color: var(--accent, #3b82f6);
   }
   legend {
     padding: 0;
     margin-bottom: 8px;
     font-weight: 600;
+  }
+  input {
+    accent-color: var(--accent, #3b82f6);
   }
   label {
     display: flex;
@@ -144,7 +147,7 @@
     margin-top: 8px;
   }
   label.sel {
-    border-color: var(--accent);
+    border-color: var(--accent, #3b82f6);
   }
   .acts {
     display: flex;
@@ -161,8 +164,8 @@
     cursor: pointer;
   }
   button.pri {
-    border-color: var(--accent);
-    background: var(--accent);
+    border-color: var(--accent, #3b82f6);
+    background: #2563eb;
     color: #fff;
   }
 </style>

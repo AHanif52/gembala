@@ -3946,11 +3946,19 @@ fn trust_watch(st: &State, id: u64, pane: &Pane, on: bool) -> bool {
 fn type_into(st: &State, id: u64, pane: &Pane, data: &[u8]) -> Result<(), &'static str> {
     (&pane.terminal()?.master).write_all(data).map_err(|_| "io")?;
     *pane.typed_at.lock().unwrap() = Some(std::time::Instant::now());
-    if by_hand(data) {
+    if sent(data) {
+        pane.draft.store(false, Ordering::Relaxed);
+    } else if by_hand(data) {
         pane.draft.store(true, Ordering::Relaxed);
     }
     set_status(st, id, pane, "idle", Some("done"));
     Ok(())
+}
+
+/// Enter, Ctrl+C or Ctrl+U: nothing typed is left waiting. A `!command` or `/clear` never reads as "working", so the
+/// status alone would keep it as a draft for good.
+fn sent(data: &[u8]) -> bool {
+    matches!(data, b"\x03" | b"\x15") || (data.ends_with(b"\r") && data != b"\x1b\r" && data != b"\\\r")
 }
 
 /// Input a person made, not xterm by itself (answers to the program's queries, focus and mouse reports). Arrow keys look

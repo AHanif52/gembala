@@ -12,7 +12,7 @@ export type HostCheck = {
 };
 
 /// one pane running on a host, for the update dialog
-export type HostPane = { pane: number; title: string; name: string; status?: string; busy?: string | null };
+export type HostPane = { pane: number; title: string; name: string; status?: string; busy?: string | null; what?: string };
 export type SshHost = { name: string; user: string; addr: string; via: string };
 export const sshTarget = (h: SshHost) => (h.addr || h.user ? `${h.user ? `${h.user}@` : ""}${h.addr || h.name}` : "");
 
@@ -284,6 +284,13 @@ export function evaluateHostFlow(input: HostFlowInput): HostFlowView {
 
 /// FR-125: `host.stats` of a connected host, sizes in bytes. A host older than this method has none.
 export type HostStats = { ram: { total: number; available: number }; agents: { suggested: number; max: number }; asleep: number; idle_sleep?: number; disk?: { total: number; available: number } | null; panes: { pane: number; rss: number }[] };
+
+/// Program size in MB per agent (measured 31 Dec 2026). An installer keeps the old version beside the new one, and 1 GB
+/// stays free: TECH 69.10. Unknown = 300.
+const AGENT_MB: Record<string, number> = { claude: 317, codex: 291, omp: 212, opencode: 172, commandcode: 261 };
+export const agentFits = (agent: string, disk?: { available: number } | null): boolean =>
+  !disk || disk.available >= ((AGENT_MB[agent] ?? 300) * 2 + 1024) * 1024 ** 2;
+export const agentMb = (agent: string) => AGENT_MB[agent] ?? 300;
 
 /// Under this much free disk a host starts no agent (hoststats.rs)
 export const DISK_LOW = 500 * 1024 ** 2;

@@ -162,7 +162,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const hostOld = (name: string) => hostState[name] === "ok" && !!hostVer[name] && !!appVer && newer(appVer, hostVer[name]);
   const hostPanes = (name: string): HostPane[] =>
     Object.keys(meta).map(Number).filter((p) => !dead[p] && !asleep[p] && hostOf(p)?.name === name)
-      .map((pane) => ({ pane, title: paneLabel(pane), name: meta[pane].name, status: meta[pane].status, busy: meta[pane].busy }));
+      .map((pane) => ({ pane, title: wss.flatMap((w) => w.tabs).find((x) => panes(x.tree).includes(pane))?.title || meta[pane].cwd?.split("/").pop() || paneLabel(pane),
+        name: meta[pane].name, status: meta[pane].status, busy: meta[pane].busy, what: (meta[pane].status && agentName(meta[pane].profile)) || meta[pane].busy || "" }));
   function hostMenu(e: MouseEvent, name: string) {
     e.preventDefault();
     const st = hostShown(name);
@@ -971,6 +972,21 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       await redetect();
     }
     installing = false;
+  }
+
+  /// FR-125 (TECH 69.10): the same on a host. The command is typed, not run: Enter stays with the user
+  async function installOnHost(host: string, a: Pick<Agent, "name" | "install">) {
+    settingsOpen = false;
+    let wi = wss.findIndex((w) => w.host === host);
+    if (wi < 0) {
+      wss.push({ id: uid(), name: labelOf(host), root: "~", tabs: [], color: nextColor(wss), host });
+      wi = wss.length - 1;
+    }
+    const id = await newTab(undefined, wi);
+    const t = wss[wi].tabs.find((x) => panes(x.tree).includes(id));
+    if (t) t.title = tt("wel.installTab", { name: a.name });
+    if (editorShown(id)) draft[id] = a.install;
+    else toShell(id, a.install, false);
   }
 
   /// FR-59: attachments in the editor = quoted paths inserted into the text (+ button, file drag, ⌘V image)
@@ -3597,6 +3613,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         const [rec] = cleanSleepers([payload.params.sleeper]);
         if (rec && meta[payload.params.pane]) slept(payload.params.pane, rec);
       }
+      if (payload.event === "host.low" && payload.host) say(tt("host.ramLow", { host: labelOf(payload.host) }));
       if (payload.event === "console.changed" && payload.host) setConsoles(payload.host, payload.params);
       if (payload.event === "msg.event") (onMsgEvent(payload.params), refreshMsgs().then(sweep));
       if (payload.event === "harness.state") onRun(payload.params);
@@ -4957,7 +4974,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     oninstall={(a: Pick<Agent, "name" | "install">) => ((settingsOpen = false), installInTerminal(a))} onguide={(agent: string) => (GUIDE[agent] ? () => (linkAsk = GUIDE[agent]) : undefined)}
     onresetHints={() => { helperTip = true; hintReset += 1; try { localStorage.removeItem(TIP_KEY); } catch {} }} onwhatsnew={() => (settingsOpen = false, openWhatsNew())}
     hosts={hosts.map((h) => ({ name: h.name, bin: h.bin ?? "", state: hostShown(h.name), label: h.label }))} {hostsStart} onHostsStart={(on: boolean) => (hostsStart = on)} onHostOff={setHostOff} onHostRename={renameHost} onAddHost={() => ((settingsOpen = false), (hostAsk = true))}
-    {consoles} {appVer} {hostUpd} onHostUpdate={(n: string) => (hostUpdAsk = n)} onHostLogin={(n: string) => ((settingsOpen = false), hostTerminal(`ssh ${n} true`))} onHostWaitEnd={(n: string) => delete hostUpd[n]} onRemoveHost={removeHost} onReconnect={(n: string) => { const h = hosts.find((x) => x.name === n); if (h) void connectHost(h); }} />
+    {consoles} {appVer} {hostUpd} onHostUpdate={(n: string) => (hostUpdAsk = n)} onHostAgent={installOnHost} onHostLogin={(n: string) => ((settingsOpen = false), hostTerminal(`ssh ${n} true`))} onHostWaitEnd={(n: string) => delete hostUpd[n]} onRemoveHost={removeHost} onReconnect={(n: string) => { const h = hosts.find((x) => x.name === n); if (h) void connectHost(h); }} />
 {/if}
 {#if hostAsk}
   <HostDialog {appVer} known={hosts.map((h) => h.name)} onTerminal={hostTerminal} onClose={() => (hostAsk = false)}
@@ -6060,6 +6077,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .hostg .hst.ok::before {
     color: #22c55e;
   }
+  .hostg .hst.off::before,
   .hostg .hst.connecting::before {
     color: var(--muted);
   }

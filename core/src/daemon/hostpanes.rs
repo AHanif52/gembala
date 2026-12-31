@@ -134,11 +134,17 @@ const BY_ID: [&str; 5] = ["claude", "codex", "omp", "commandcode", "agy"];
 // ponytail: a timer inside the agent (Claude's scheduled wake-ups) can't be seen from outside and stops with it; the
 // setting can be turned off per host, a per-pane switch when someone needs it
 pub fn idle(st: &Arc<State>, low: &mut u32) {
-    let mins = st.idle_sleep.load(Ordering::Relaxed);
-    if !st.headless || mins == 0 {
+    if !st.headless {
         return;
     }
     *low = if hoststats::mem().is_some_and(|(_, a)| a < hoststats::SPARE) { *low + 1 } else { 0 };
+    if *low == 2 {
+        ui_broadcast(st, &line(json!({"event": "host.low", "params": {}}))); // TECH 69.4: once per squeeze
+    }
+    let mins = st.idle_sleep.load(Ordering::Relaxed);
+    if mins == 0 {
+        return;
+    }
     let quiet = Duration::from_secs(60 * if *low >= 2 { 1 } else { mins });
     let panes: Vec<(u64, Arc<Pane>)> = st.panes.lock().unwrap().iter().map(|(id, p)| (*id, p.clone())).collect();
     for (id, pane) in &panes {
@@ -309,6 +315,12 @@ mod tests {
         }
         for own in [&b"\x1b[I"[..], b"\x1b[O", b"\x1b[?1;2c", b"\x1b[<0;3;4M", b"\x1b]11;rgb:00/00/00\x07", b"\x1b[A"] {
             assert!(!by_hand(own), "{own:?}");
+        }
+        for gone in [&b"\r"[..], b"/clear\r", b"\x03", b"\x15"] {
+            assert!(sent(gone), "{gone:?}");
+        }
+        for kept in [&b"a"[..], b"\x1b\r", b"\\\r", b"\x1b[200~dua\rbaris\x1b[201~"] {
+            assert!(!sent(kept), "{kept:?}");
         }
     }
 }
