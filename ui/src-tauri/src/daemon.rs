@@ -1082,7 +1082,8 @@ mod tests {
 
         let raw = b"Welcome banner\n{\"ssh\":true,\"gembala\":\"/usr/local/bin/gembala\",\"version\":\"gembala 0.1.18\",\"linger\":\"yes\",\"os\":\"Linux\"}\n";
         let got = parse_host_check(raw).unwrap();
-        assert_eq!(got, json!({"ssh": true, "gembala": "/usr/local/bin/gembala", "version": "gembala 0.1.18", "linger": "yes", "os": "Linux"}));
+        // a check without `arch`: nothing is installed on a guess
+        assert_eq!(got, json!({"ssh": true, "gembala": "/usr/local/bin/gembala", "version": "gembala 0.1.18", "linger": "yes", "os": "Linux", "arch": "", "own": false, "install": "host_arch"}));
 
         let weird = parse_host_check(b"{\"ssh\":true,\"linger\":\"weird\"}\n").unwrap();
         assert_eq!(weird["linger"], "unknown");

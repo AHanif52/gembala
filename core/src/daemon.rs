@@ -32,7 +32,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::Duration;
 
@@ -289,6 +289,8 @@ static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
 
 struct State {
     panes: Mutex<HashMap<u64, Arc<Pane>>>,
+    /// Held (read) from a terminal pane's spawn until it is in `panes`. Taken before `panes`, never while holding it.
+    starting: RwLock<()>,
     next: AtomicU64,
     secret: Option<String>,
     /// FR-114: started by `gembala bridge` on a host, no UI launched it; its UI channel takes paired Macs only (SEC-44)
@@ -418,6 +420,7 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
     }
     let st = Arc::new(State {
         panes: Mutex::default(),
+        starting: RwLock::default(),
         next: AtomicU64::new(1),
         secret,
         headless,
@@ -2219,6 +2222,8 @@ fn create_pane(st: &Arc<State>, p: &Value, extra_args: &[String]) -> Res {
         Some(k) if history::hex16(k) && !held(k) => k.to_string(),
         _ => new_secret().map_err(|_| "io")?[..16].to_string(),
     };
+    // SEC-3: the process runs before its pane is listed; until the insert below nobody is identified (see `pane_of_pid`)
+    let starting = st.starting.read().unwrap();
     let pty = Pty::spawn(cmd, rows, cols, &env, cwd.as_deref(), bash.then_some(st.hooks.dir.as_path())).map_err(|_| "spawn_failed")?;
     let id = st.next.fetch_add(1, Ordering::Relaxed);
     let pane = Arc::new(make_pane(st, p, PaneKind::Terminal(Box::new(Terminal {
@@ -2250,6 +2255,7 @@ fn create_pane(st: &Arc<State>, p: &Value, extra_args: &[String]) -> Res {
         None => pane.terminal()?.view.lock().unwrap().0.feed(&history::render(&prev)),
     }
     st.panes.lock().unwrap().insert(id, pane.clone());
+    drop(starting);
     hostpanes::save(st);
     // FR-79: a replacement pane (rerun, daemon restart) brings its name and aliases from the layout (untrusted);
     // a name another pane is using becomes an alias, the newest one
@@ -4757,7 +4763,9 @@ impl State {
 
     /// SEC-3: the peer PID is traced through parent processes up to the pane session. Agent tools often create a new
     /// session (e.g. Claude Code's Bash), so the peer's `getsid` alone isn't enough.
+    /// Waits for panes that are being started: their process may already ask, and "no pane" would let it on the UI channel.
     fn pane_of_pid(&self, mut pid: i32) -> Option<u64> {
+        drop(self.starting.write().unwrap());
         let panes = self.panes.lock().unwrap();
         for _ in 0..64 {
             if pid <= 1 {
