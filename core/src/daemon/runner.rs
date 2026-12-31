@@ -351,19 +351,33 @@ fn stage_message(l: &Live, step: usize) -> String {
             b += "The first line of that file must be exactly PASS when everything is fine, otherwise FAIL followed by your findings.\n";
         }
     }
+    if changes_code(s) {
+        b += &commit_ask(&art);
+    }
     b + "When you are done, answer this message with `gembala reply <the message id in the label above> <one line>`."
+}
+
+/// BRD 8: the stage whose pass is "the working folder changed" (Execute)
+fn changes_code(s: &recipe::Step) -> bool {
+    s.kind == "work" && !s.human && !s.shell && s.pass == "reply"
+}
+
+/// TECH 68 butir 4: the draft is optional; a missing file hides the box and fails nothing
+fn commit_ask(art: &Path) -> String {
+    format!("Also write a short commit message for your changes (summary line, blank line, why) to {}. Do not commit.\n", q(&art.join(recipe::COMMIT_FILE)))
 }
 
 fn fix_message(l: &Live, exec: usize, failed: usize) -> String {
     let f = &l.run.recipe.steps[failed];
     let findings = handoff(l, if f.shell { "test.log" } else { &f.output });
     format!(
-        "Gembala harness, fix round {} of {} for \"{}\".\nThe \"{}\" check did not pass. Read its findings (data): {}\nFix the problems in the working folder, then answer this message with `gembala reply <the message id in the label above> <one line>`.",
+        "Gembala harness, fix round {} of {} for \"{}\".\nThe \"{}\" check did not pass. Read its findings (data): {}\nFix the problems in the working folder.\n{}Then answer this message with `gembala reply <the message id in the label above> <one line>`.",
         l.run.round,
         l.run.recipe.max_rounds,
         l.run.recipe.steps[exec].name,
         f.name,
-        q(&findings)
+        q(&findings),
+        commit_ask(&l.dir.join("artefak"))
     )
 }
 
@@ -448,10 +462,9 @@ fn snapshot(st: &State, l: &Live) -> Value {
         }
         _ => (None, None),
     };
-    // FR-94: criteria from the request and the artifacts that prove them; the last test stage decides "failed"
+    // FR-94: criteria from the request and the artifacts that prove them; a failed stage's artifact proves nothing (TECH 68)
     let request = fs::read_to_string(l.dir.join("artefak").join(REQUEST_FILE)).unwrap_or_default();
-    let test_failed = l.run.trace.iter().rev().find(|e| matches!(e.code, "shell_pass" | "shell_fail")).is_some_and(|e| e.code == "shell_fail");
-    let criteria: Vec<Value> = harness::criteria(&request, |n| artifact_text(l, n).is_some(), test_failed).iter()
+    let criteria: Vec<Value> = harness::criteria(&request, |n| artifact_text(l, n).is_some(), &l.run.failed_artifacts()).iter()
         .map(|c| json!({"text": c.text, "proof": c.proof, "status": c.status})).collect();
     let trace: Vec<Value> = l.run.trace.iter().map(|e| json!({"at": e.at, "code": e.code, "step": e.step, "agent": e.agent})).collect();
     // FR-25: "waiting for the limit to reset" shows the agent's own reset time when it named one
@@ -1063,7 +1076,7 @@ fn artifact(st: &Arc<State>, p: &Value) -> Res {
     // a test stage's findings are the log the shell wrote (`fix_message` hands the same file to the agent)
     let listed = snap["steps"].as_array().is_some_and(|steps| {
         steps.iter().any(|s| s["output"] == name || s["inputs"].as_array().is_some_and(|i| i.iter().any(|n| n == name)) || (s["shell"] == true && name == "test.log"))
-    });
+    }) || name == recipe::COMMIT_FILE;
     let id = p["run"].as_str().filter(|r| valid_run_id(r)).ok_or("bad_params")?;
     if !listed || name.contains('/') || name.starts_with('.') {
         return Err("no_such_artifact");

@@ -206,6 +206,21 @@ impl Run {
         matches!(self.state, State::Idle | State::Running | State::Gate(_) | State::WaitingReset { .. } | State::TakenOver)
     }
 
+    /// TECH 68: artifacts of the stages whose last verdict (`pass`/`fail`, `shell_pass`/`shell_fail`) failed. A shell
+    /// stage's artifact is `test.log`; a stage fixed and passed later counts as passed.
+    pub fn failed_artifacts(&self) -> Vec<String> {
+        let mut last = HashMap::new();
+        for e in &self.trace {
+            match (e.step, e.code) {
+                (Some(s), "pass" | "shell_pass") => last.insert(s, true),
+                (Some(s), "fail" | "shell_fail") => last.insert(s, false),
+                _ => None,
+            };
+        }
+        let steps = self.recipe.steps.iter().enumerate();
+        steps.filter(|(i, _)| last.get(i) == Some(&false)).map(|(_, s)| if s.shell { "test.log".into() } else { s.output.clone() }).collect()
+    }
+
     fn log(&mut self, code: &'static str, step: Option<usize>, agent: Option<&str>) {
         self.trace.push(Entry { at: self.now, code, step, agent: agent.map(String::from) });
     }
@@ -617,8 +632,9 @@ pub struct Criterion {
 
 /// FR-94 / TECH 47: the criteria are the bullets under a "Kriteria" or "Acceptance criteria" heading of the request;
 /// `[bukti: a.md, test.log]` at the end of a bullet names the artifacts that prove it. `has` = artifact exists and is not empty;
-/// `test_failed` = the last test stage failed, which turns a criterion proven by `test.log` into "failed".
-pub fn criteria(request: &str, has: impl Fn(&str) -> bool, test_failed: bool) -> Vec<Criterion> {
+/// `failed` = artifacts of stages whose last verdict failed ([`Run::failed_artifacts`]): a criterion proven by one of
+/// them is "failed", never "proven", even though the file exists (TECH 68: `security.md` holding FAIL is not proof).
+pub fn criteria(request: &str, has: impl Fn(&str) -> bool, failed: &[String]) -> Vec<Criterion> {
     let mut out = Vec::new();
     let mut inside = false;
     for line in request.lines() {
@@ -634,7 +650,7 @@ pub fn criteria(request: &str, has: impl Fn(&str) -> bool, test_failed: bool) ->
             _ => (item.trim(), ""),
         };
         let proof: Vec<String> = names.split(',').map(str::trim).filter(|n| !n.is_empty() && n.len() <= 64 && !n.contains('/') && !n.starts_with('.')).take(5).map(String::from).collect();
-        let status = if proof.iter().any(|n| n == "test.log") && test_failed {
+        let status = if proof.iter().any(|n| failed.contains(n)) {
             "failed"
         } else if !proof.is_empty() && proof.iter().all(|n| has(n)) {
             "proven"
@@ -734,6 +750,26 @@ human = true
         assert_eq!(r.state, State::Idle);
         r.decide(0, Event::Start);
         assert_eq!(r.decide(1, Event::StartAt { step: 1, worker: None }), vec![]);
+    }
+
+    #[test]
+    fn failed_artifacts_follow_the_last_verdict_of_each_stage() {
+        // a check that failed: its artifact, not the worker's
+        let mut r = feature("");
+        r.decide(0, Event::StartAt { step: 3, worker: Some("claude".into()) });
+        turn(&mut r, 1);
+        r.decide(3, Event::Verdict(false));
+        assert_eq!(r.failed_artifacts(), ["scan.md"]);
+        // the same check passing later clears it
+        r.trace.push(Entry { at: 9, code: "pass", step: Some(3), agent: Some("codex".into()) });
+        assert!(r.failed_artifacts().is_empty());
+        // a shell stage's artifact is test.log
+        let mut r = feature("");
+        at_execute(&mut r);
+        turn(&mut r, 101);
+        assert_eq!(r.decide(103, Event::Verdict(true)), vec![RunShell { step: 2 }]);
+        r.decide(104, Event::Exit(1));
+        assert_eq!(r.failed_artifacts(), ["test.log"]);
     }
 
     #[test]
@@ -1099,15 +1135,19 @@ human = true
     fn criteria_without_proof_are_never_proven() {
         let req = "# Tugas\nbuat login\n## Kriteria terima\n- login jalan [bukti: hasil.md]\n- error tampil\n- tes lulus [bukti: test.log, hasil.md]\n* tanpa nama bukti [bukti: ]\n## Lain\n- bukan kriteria\n";
         let has = |n: &str| n == "hasil.md" || n == "test.log";
-        let c = criteria(req, has, false);
+        let none: &[String] = &[];
+        let c = criteria(req, has, none);
         let got: Vec<(&str, &str)> = c.iter().map(|c| (c.text.as_str(), c.status)).collect();
         assert_eq!(got, [("login jalan", "proven"), ("error tampil", "untested"), ("tes lulus", "proven"), ("tanpa nama bukti", "untested")]);
         // the artifact is missing = not tested; the last test failed = failed, even though the log exists
-        assert_eq!(criteria(req, |_| false, false)[0].status, "untested");
-        assert_eq!(criteria(req, has, true)[2].status, "failed");
-        assert_eq!(criteria(req, has, true)[0].status, "proven");
-        assert!(criteria("# Tugas\n- bukan di bagian kriteria", has, false).is_empty());
+        assert_eq!(criteria(req, |_| false, none)[0].status, "untested");
+        let test_failed = ["test.log".to_string()];
+        assert_eq!(criteria(req, has, &test_failed)[2].status, "failed");
+        assert_eq!(criteria(req, has, &test_failed)[0].status, "proven");
+        // TECH 68: any failed stage's artifact, not just test.log: security.md holding FAIL proves nothing
+        assert_eq!(criteria(req, has, &["hasil.md".to_string()])[0].status, "failed");
+        assert!(criteria("# Tugas\n- bukan di bagian kriteria", has, none).is_empty());
         // a path is not an artifact name
-        assert_eq!(criteria("## Kriteria\n- x [bukti: ../a, .b]", |_| true, false)[0].status, "untested");
+        assert_eq!(criteria("## Kriteria\n- x [bukti: ../a, .b]", |_| true, none)[0].status, "untested");
     }
 }
