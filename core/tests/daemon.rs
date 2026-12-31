@@ -891,6 +891,14 @@ fn md_write_of_a_big_file_goes_through() {
     let r = ui.call("md.write", json!({"pane": pane, "path": "big.md", "hash": opened["hash"], "text": text}));
     assert_eq!(r["result"]["conflict"], false, "{r}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    // FR-126: the Folder panel lists the pane's folder; a secret file is listed blocked and md.read refuses it
+    std::fs::write(dir.join("token.json"), "{}").unwrap();
+    let l = ui.call("dir.list", json!({"pane": pane}));
+    let names: Vec<&str> = l["result"]["entries"].as_array().unwrap_or_else(|| panic!("{l}")).iter().map(|e| e["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["big.md", "token.json"], "{l}");
+    assert_eq!(l["result"]["entries"][1]["blocked"], true, "{l}");
+    assert_eq!(ui.call("md.read", json!({"pane": pane, "path": "token.json"}))["error"]["code"], "not_supported");
+    assert_eq!(ui.call("dir.list", json!({"pane": pane, "path": ".."}))["error"]["code"], "outside_cwd");
 }
 
 /// FR-4: an agent hook inside a pane changes only that pane's status; the UI is told through `pane.status`.

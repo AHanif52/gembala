@@ -985,6 +985,12 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
             if m == "md.read" { md::read(&cwd, workspace.as_deref(), path) }
             else { md::write(&cwd, workspace.as_deref(), path, p["hash"].as_str().ok_or("bad_params")?, p["text"].as_str().ok_or("bad_params")?) }
         }
+        // FR-126: Folder panel, same roots and rules as `md.read` (TECH 71.1)
+        "dir.list" => {
+            let pane = st.pane(p)?;
+            let cwd = pane.cwd().ok_or("io")?;
+            md::list(&cwd, md_workspace(&pane).as_deref(), p["path"].as_str(), p["hidden"].as_bool() == Some(true))
+        }
         "cc.create" => structured::create(st, p),
         "cc.run" => structured::run(st, p),
         "cc.cancel" => structured::cancel(st, p),
