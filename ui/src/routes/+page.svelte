@@ -1048,11 +1048,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     }
   }
 
-  // FR-59: a focused pane with the editor shown = cursor to the editor
-  $effect(() => {
-    const f = tab?.focus;
-    if (f !== undefined && editorShown(f)) setTimeout(() => document.querySelector<HTMLTextAreaElement>(`[data-editor="${f}"]`)?.focus(), 0);
-  });
+  // jalur1 butir 1: no auto-focus of the editor; a blinking <textarea> caret costs ~2.7 CPU points. The first printable key
+  // typed in the terminal moves focus to the editor (ontype), or the user clicks it.
 
   // FR-57: `@` at the start of a pane prompt = list of other agents; picking one = send bar in that pane
   // editor = the list is triggered from the input editor (FR-59), not from typing in the terminal
@@ -3907,7 +3904,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                   draft[pane] = text;
                   document.querySelector<HTMLTextAreaElement>(`[data-editor="${pane}"]`)?.focus();
                 }}
-                onfocusin={() => editorShown(pane) && setTimeout(() => document.querySelector<HTMLTextAreaElement>(`[data-editor="${pane}"]`)?.focus(), 0)}
+                onfocusin={() => {}}
                 ontype={(text: string) => {
                   if (!editorShown(pane)) return false;
                   draft[pane] = (draft[pane] ?? "") + text;
