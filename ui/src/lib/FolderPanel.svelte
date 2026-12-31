@@ -2,7 +2,7 @@
   /// FR-126 Panel Folder (TECH 71.3, pen 102): read-only list of the focused pane's folder, on this Mac or a host.
   /// The daemon (`dir.list`) decides what's inside the roots and what's secret; this only shows it.
   import { invoke } from "@tauri-apps/api/core";
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import ContextMenu, { type MenuAt, type MItem } from "./ContextMenu.svelte";
   import Icon from "./Icon.svelte";
   import { i18n, t, tn } from "./i18n/state.svelte";
@@ -46,7 +46,7 @@
 
   // reload on pane, folder, and the hidden switch; while following, on the terminal's cd (no polling, TECH 71.3)
   $effect(() => { void [pane, dir, hidden]; load(); });
-  let lastCwd = cwd;
+  let lastCwd = untrack(() => cwd); // the folder at open; the effect below reacts to the next cd
   $effect(() => {
     if (cwd === lastCwd) return;
     lastCwd = cwd;
