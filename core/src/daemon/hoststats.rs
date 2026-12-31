@@ -88,9 +88,51 @@ pub fn stats(st: &State) -> Res {
     }))
 }
 
+const SPARE: u64 = 150 << 20;
+/// What one more agent is taken to need. // ponytail: fixed; TECH 69.4 wants the median of this machine's last peaks
+const GUESS: u64 = 350 << 20;
+
+/// FR-125 (TECH 69.4): may one more agent start? `running` = agents alive now, `over` = a person was warned and
+/// clicked through. At the hard limit nothing passes; from the comfortable limit on, or with too little memory left,
+/// only a warned person does.
+pub fn admit(running: u64, total: u64, avail: u64, over: bool) -> Result<(), &'static str> {
+    let (saran, mentok) = limits(total);
+    if running >= mentok {
+        return Err("ram_full");
+    }
+    if !over && (running >= saran || avail < SPARE + GUESS) {
+        return Err("ram_tight");
+    }
+    Ok(())
+}
+
+/// The guard for a pane about to start an agent on a host. A machine whose memory can't be read (not Linux) has none.
+pub fn guard(st: &State, over: bool) -> Result<(), &'static str> {
+    if !st.headless {
+        return Ok(());
+    }
+    let Some((total, avail)) = mem() else { return Ok(()) };
+    let running = st.panes.lock().unwrap().values().filter(|p| p.agent != "shell" && !p.exited.load(Ordering::Relaxed) && !p.closing.load(Ordering::Relaxed)).count();
+    admit(running as u64, total, avail, over)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_more_agent() {
+        let (gb1, plenty) = (953 * MB, 800 * MB);
+        // 1 GB: one agent freely, the second only for a warned person, never a third
+        assert_eq!(admit(0, gb1, plenty, false), Ok(()));
+        assert_eq!(admit(1, gb1, plenty, false), Err("ram_tight"));
+        assert_eq!(admit(1, gb1, plenty, true), Ok(()));
+        assert_eq!(admit(2, gb1, plenty, true), Err("ram_full"));
+        // under the comfortable count but with too little left (150 MB spare + 350 MB for the agent)
+        assert_eq!(admit(0, gb1, 499 * MB, false), Err("ram_tight"));
+        assert_eq!(admit(0, gb1, 499 * MB, true), Ok(()));
+        assert_eq!(admit(0, gb1, 500 * MB, false), Ok(()));
+    }
 
     #[test]
     fn ram_per_host() {

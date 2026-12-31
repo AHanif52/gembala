@@ -2085,6 +2085,11 @@ fn create_pane(st: &Arc<State>, p: &Value, extra_args: &[String]) -> Res {
         return Err("no_picker");
     }
     let agent = prof.as_ref().map_or("shell".to_string(), |x| x.agent.clone());
+    // FR-125: on a host, memory decides how many agents run; `over` is the user clicking through the warning (the
+    // harness runner builds its own params and never sets it)
+    if agent != "shell" {
+        hoststats::guard(st, p["over"].as_bool() == Some(true))?;
+    }
     // FR-102: a Codex login in use gets the 10-minute app-server reading too
     if agent == "codex" {
         usage::note_codex(st);

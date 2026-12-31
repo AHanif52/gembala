@@ -134,6 +134,7 @@ pub fn method(st: &Arc<State>, m: &str, p: &Value) -> Res {
                 q[k] = rec[k].clone();
             }
             q["history"] = json!(key);
+            q["over"] = p["over"].clone(); // the RAM guard's warning, clicked through
             q["rows"] = p["rows"].clone();
             q["cols"] = p["cols"].clone();
             if let Some(s) = session {

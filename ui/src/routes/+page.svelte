@@ -1239,7 +1239,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     // FR-13: the workspace brief goes into the launch hint of every agent in that workspace
     const brief = agent !== "shell" ? w?.brief : undefined;
     // FR-114: a host workspace opens its panes on that host (the reply's id already carries the host's slot)
-    const r = await call("pane.create", { workspace: ws?.id, ...opts, session, account: acct, brief }, w?.host);
+    const r = await ramGuarded(w?.host, (over) => call("pane.create", { workspace: ws?.id, ...opts, session, account: acct, brief, ...over }, w?.host));
     // FR-13: a read-only role on an agent without tool limits = only a hint, flagged in the pane head
     const roleWarn = ["koordinator", "planner", "reviewer"].includes(opts.role as string) && agent !== "claude";
     meta[r.pane] = { profile, cwd: null, agent, name: r.name, aliases: r.aliases, session, sig: sig(profile), acct, roleWarn, hist: r.hist, saver: r.saver === true };
@@ -2829,6 +2829,24 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     }
   }
 
+  /// FR-125: the host's RAM guard. `ram_tight` = more agents than the machine carries comfortably: the user is told
+  /// and may go on (`over`); cancel and `ram_full` (the hard limit) end as that error for the caller.
+  let ramAsk = $state<{ host: string; go: (yes: boolean) => void } | null>(null);
+  async function ramGuarded<T>(host: string | undefined, run: (over: { over?: boolean }) => Promise<T>): Promise<T> {
+    try {
+      return await run({});
+    } catch (e) {
+      if (!host || !String(e).includes("ram_tight")) {
+        if (String(e).includes("ram_full")) say(tt("host.ramFull", { host: host ?? "" }));
+        throw e;
+      }
+      const yes = await new Promise<boolean>((go) => (ramAsk = { host, go }));
+      ramAsk = null;
+      if (!yes) throw e;
+      return await run({ over: true });
+    }
+  }
+
   /// FR-125: start a sleeping host pane again: same history, name, folder and agent session, in the same tab.
   /// `fresh` = the host has no session id for its agent and the user chose a new session.
   async function wakePane(old: number, fresh = false) {
@@ -2836,7 +2854,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (!rec || !h || waking[old] === "") return;
     waking[old] = "";
     try {
-      const r = await call("host.wake", { key: rec.key, fresh }, h.name);
+      const r = await ramGuarded(h.name, (over) => call("host.wake", { key: rec.key, fresh, ...over }, h.name));
       meta[r.pane] = { ...meta[old], name: r.name, aliases: r.aliases, hist: r.hist, saver: r.saver === true, sig: sig(rec.profile) };
       for (const w of wss)
         for (const t of w.tabs)
@@ -4801,6 +4819,17 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   </div>
 {/each}
 
+{#if ramAsk}
+  <!-- FR-125: one more agent than the host carries comfortably: the user decides -->
+  <div class="confirm ask over" role="alertdialog" aria-label={tt("host.ramTitle", { host: ramAsk.host })}>
+    <b class="ctitle">{tt("host.ramTitle", { host: ramAsk.host })}</b>
+    <span>{tt("host.ramBody", { host: ramAsk.host })}</span>
+    <span class="acts">
+      <button class="mini" onclick={() => ramAsk?.go(false)}>{tt("common.cancel")}</button>
+      <button class="mini danger" onclick={() => ramAsk?.go(true)}>{tt("host.ramGo")}</button>
+    </span>
+  </div>
+{/if}
 {#if quitAsk}
   <!-- also opened from Settings > General (z-index 10): sits above it (9 Nov: covered, Esc first to see it) -->
   <div class="confirm ask over" role="alertdialog" aria-label={tt("quit.aria")}>
