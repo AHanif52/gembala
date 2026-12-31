@@ -117,9 +117,11 @@ jobs:
         run: npm ci --ignore-scripts
       - working-directory: ui
         run: npm run tauri build -- --bundles deb
-      # here because this job already has the app's system libraries, sidecar and compiled dependencies
+      # here because this job already has the app's system libraries and sidecar; a debug build, because a release build
+      # ignores GEMBALA_RUNDIR and the paste test would write to the real run folder
       - name: App tests
-        run: cargo test -q --release -p ui
+        if: matrix.os == 'ubuntu-22.04'
+        run: cargo test -q -p ui
       # AppImage stays off until its three runtime problems are solved (TECH 21 "AppImage ditunda")
       - name: Check .deb contents
         run: scripts/deb-check.sh contents target/release/bundle/deb/*.deb
