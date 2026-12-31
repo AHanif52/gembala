@@ -475,7 +475,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "msg.holdAll": "Tahan semua kiriman",
   "msg.holdNote": "agent tetap jalan",
   "msg.close": "Tutup laci",
-  "msg.agents": "Agent di workspace ini",
+  "msg.agents": "Kiriman yang masuk ke",
   "msg.untracked": "tidak dilacak",
   "msg.lastTask": "tugas terakhir: {task}",
   "msg.readable": "boleh dibaca agent",

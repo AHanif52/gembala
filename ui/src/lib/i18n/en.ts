@@ -480,7 +480,7 @@ export default {
   "msg.holdAll": "Hold all messages",
   "msg.holdNote": "agents keep working",
   "msg.close": "Close drawer",
-  "msg.agents": "Agents in this workspace",
+  "msg.agents": "Who accepts messages",
   "msg.untracked": "not tracked",
   "msg.lastTask": "last task: {task}",
   "msg.readable": "agents can read it",
