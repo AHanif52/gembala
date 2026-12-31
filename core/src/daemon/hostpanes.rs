@@ -138,7 +138,10 @@ pub fn method(st: &Arc<State>, m: &str, p: &Value) -> Res {
             q["cols"] = p["cols"].clone();
             if let Some(s) = session {
                 q["session"] = json!(s);
-                q["resume"] = json!(true);
+                // Claude asleep before its first prompt has no transcript: `--resume` would exit at once ("No
+                // conversation found"), so that one starts under the same id instead
+                let home = std::env::var_os("HOME").unwrap_or_default();
+                q["resume"] = json!(rec["agent"] != "claude" || claude_saved(Path::new(&home), s));
             }
             create_pane(st, &q, &[])?
         }
