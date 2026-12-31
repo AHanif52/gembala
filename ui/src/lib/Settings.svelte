@@ -540,6 +540,7 @@
     tpls = lib?.templates ?? [];
   }
   let ai = $state<{ target: AiAsk["target"]; id: string; fresh: string; ask: string; profile: string; model: string; section: string; file: string } | null>(null);
+  const agentProfiles = $derived(cfg.values.profiles.filter((p) => p.agent !== "shell"));
   /// pen 180 "Dirumusin pakai": the models the picked agent offers (models.list); empty = its own default only
   const aiAgent = $derived(agentProfiles.find((p) => p.id === ai?.profile)?.agent ?? "");
   let aiModels = $state<{ id: string; label: string }[]>([]);
@@ -550,7 +551,6 @@
   });
   let reviewToml = $state(false); // FR-119 pen 79: summary or the TOML diff, one at a time
   let review = $state<{ id: string; who?: string; ask?: string; draft?: AiDraft; text: string; current: string; hash: string; errors: any[]; warnings: any[]; full?: any } | null>(null);
-  const agentProfiles = $derived(cfg.values.profiles.filter((p) => p.agent !== "shell"));
   const chain = (r: Rec) => (r.recipe?.steps ?? []).map((s) => s.name || s.id).join(" → ");
   async function loadRecipes() {
     recipes = (await call("recipe.list").catch(() => [])) as Rec[];
@@ -1706,7 +1706,7 @@
           <div class="row"><span>{t("set.sec.net")}<small>{t("set.sec.netSub")}</small></span><span class="m">{[tg?.state === "on" ? "Telegram" : "", cfg.values.update?.check !== false ? "GitHub" : ""].filter(Boolean).join(" · ") || t("set.sec.off")}</span></div>
           {@render link(t("set.nav.telegram"), t("set.desc.telegram"), () => go("telegram"))}
           {@render link(t("set.nav.host"), t("set.desc.host"), () => go("host"), String(hosts.length || ""))}
-          {@render link(t("set.nav.versi"), t("set.desc.versi"), () => go("versi"))}
+          {@render link(t("set.nav.diagnostik"), t("set.desc.diagnostik"), () => go("diagnostik"))}
         </section>
         <h4>{t("set.sec.behind")}<span class="hint">{t("set.sec.behindHint")}</span></h4>
         <section>
@@ -1754,31 +1754,21 @@
           </div>
         </section>
         {@render more("set.moreIs.keamanan")}
-      {:else if sec === "versi"}
+      {:else if sec === "diagnostik" && sub}
+        <!-- FR-119 pen 179: Diagnostik › Lanjutan, how Gembala was installed, the local network check, and where its files are -->
+        <h4>{t("set.diag.verH")}</h4>
         <section>
-          <div class="row"><span>{t("set.diag.versions")}</span><span class="m">{version} · {daemon?.daemon ?? t("set.diag.unknown")} · {daemon?.proto ?? t("set.diag.unknown")}</span></div>
           <div class="row"><span>{t("set.upd.via")}</span><span class="m">{upd?.brew ? "Homebrew" : t("set.upd.source")}</span></div>
           <div class="row">
-            <span>{t("set.diag.release")}<small>{updLine}</small></span>
-            <span class="acts">
-              <button class="mini" onclick={() => call("update.check").catch(() => {})}>{t("set.upd.check")}</button>
-              <button class="mini" onclick={() => invoke("open_url", { url: "https://github.com/AHanif52/gembala/releases" })}>{t("set.diag.releaseBtn")}</button>
-            </span>
+            <span>{t("set.diag.releasePage")}<small>{t("set.diag.releasePageSub")}</small></span>
+            <button class="mini" aria-label={t("set.diag.releasePage")} onclick={() => invoke("open_url", { url: "https://github.com/AHanif52/gembala/releases" })}>{t("common.open")}</button>
           </div>
-          <div class="row"><span>{t("set.upd.auto")}<small>{t("set.upd.autoSub")}</small></span><input type="checkbox" role="switch" aria-label={t("set.upd.auto")} checked={cfg.values.update?.check !== false} onchange={(e) => set("check" as keyof Ui, e.currentTarget.checked as never, "update")} /></div>
           {#if daemon?.polkit !== undefined}
             <div class="row">
               <span>{t("set.diag.polkit")}<small>{daemon.polkit ? t("set.diag.polkitOn") : t("set.diag.polkitOff")}</small></span>
               <span class="m">{daemon.polkit ? "polkit" : "—"}</span>
             </div>
           {/if}
-          <div class="row"><span>{t("set.diag.whatsNew")}</span><button class="mini" onclick={onwhatsnew}>{t("set.diag.whatsNew")}</button></div>
-        </section>
-      {:else}
-        <section>
-          <div class="row"><span>{t("set.diag.cfgFile")}</span><span class="m">{cfg.path}</span></div>
-          <div class="row"><span>{t("set.diag.cfgState")}</span><span class="m">{cfg.errors.length ? tn("set.diag.problems", cfg.errors.length) : t("set.sec.clean")}</span></div>
-          <div class="row"><span>{t("set.diag.sock")}<small>{t("set.diag.sockSub")}</small></span><span class="m">$TMPDIR/gembala</span></div>
         </section>
         <h4>{t("set.diag.lan")}</h4>
         <section>
@@ -1792,6 +1782,35 @@
             {#if lan.out}<small role="status">{lan.out}</small>{/if}
           </div>
         </section>
+        <h4>{t("set.diag.fileH")}</h4>
+        <section>
+          <div class="row"><span>{t("set.diag.sock")}<small>{t("set.diag.sockSub")}</small></span><span class="m">$TMPDIR/gembala</span></div>
+          <div class="row"><span>{t("set.diag.cfgFile")}</span><span class="m" aria-label={t("set.diag.cfgFile")}>{cfg.path}</span></div>
+          <div class="row"><span>{t("set.diag.cfgState")}</span><span class="m">{cfg.errors.length ? tn("set.diag.problems", cfg.errors.length) : t("set.sec.clean")}</span></div>
+        </section>
+      {:else}
+        <!-- FR-119 pen 121: one health card from what the app knows (versions, protocol, config); nothing is guessed -->
+        {@const same = !!daemon?.daemon && daemon.daemon === version}
+        {@const okAll = same && daemon?.proto != null && !cfg.errors.length}
+        <section class="health" class:bad={!okAll}>
+          <span class="hsum"><Icon name={okAll ? "check" : "pulse"} size={16} /><b>{okAll ? t("set.diag.allOk") : t("set.diag.notOk")}</b></span>
+          <ul>
+            <li class:no={!same}><span>{same ? t("set.diag.vSame") : t("set.diag.vDiff")}</span><span class="m">{daemon?.daemon ?? t("set.diag.unknown")}</span></li>
+            <li class:no={daemon?.proto == null}><span>{t("set.diag.proto")}</span><span class="m">{daemon?.proto ?? t("set.diag.unknown")}</span></li>
+            <li class:no={!!cfg.errors.length}><span>{cfg.errors.length ? tn("set.diag.problems", cfg.errors.length) : t("set.diag.cfgOk")}</span><span class="m">config.toml</span></li>
+          </ul>
+        </section>
+        <h4>{t("set.diag.verH")}</h4>
+        <section>
+          <div class="row">
+            <span>Gembala {version}<small>{updLine}</small></span>
+            <span class="acts">
+              <button class="mini" onclick={onwhatsnew}>{t("set.diag.whatsNew")}</button>
+              <button class="mini" onclick={() => call("update.check").catch(() => {})}>{t("set.upd.check")}</button>
+            </span>
+          </div>
+          <div class="row"><span>{t("set.upd.auto")}<small>{t("set.upd.autoSub")}</small></span><input type="checkbox" role="switch" aria-label={t("set.upd.auto")} checked={cfg.values.update?.check !== false} onchange={(e) => set("check" as keyof Ui, e.currentTarget.checked as never, "update")} /></div>
+        </section>
         <h4>{t("set.diag.agents")}</h4>
         <section>
           {#each Object.values(meta) as m}
@@ -1803,11 +1822,15 @@
             <div class="row"><span>{t("msg.noPanes")}</span></div>
           {/each}
         </section>
-        <h4>{t("set.diag.help")}</h4>
+        <h4>{t("set.diag.help")}<button class="lnk" onclick={() => go("diagnostik", "more")}>{t("set.more")}<Icon name="right" size={12} /></button></h4>
         <section>
           <div class="row">
             <span>{t("set.diag.bug")}<small>{t("rep.settingSub")}</small></span>
             <button class="mini" onclick={onreport}>{t("rep.title")}…</button>
+          </div>
+          <div class="row">
+            <span>{t("set.diag.ownFiles")}</span>
+            <button class="mini" onclick={() => invoke("md_file_action", { action: "text", path: cfg.path }).catch((e) => (failed = String(e)))}>config.toml</button>
           </div>
           {#if resetAsk}
             <div class="row" role="alert">
@@ -2641,6 +2664,52 @@
     margin-left: auto;
     color: var(--fg);
     font-weight: 400;
+  }
+  .health {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+    padding: 14px 16px;
+  }
+  .health .hsum {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 8px;
+    color: var(--tx-green);
+  }
+  .health.bad .hsum {
+    color: var(--tx-amber);
+  }
+  .health .hsum b {
+    color: var(--fg);
+    font-size: 15px;
+  }
+  .health ul {
+    display: flex;
+    flex: 1.4;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 12.5px;
+  }
+  .health li {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .health li::before {
+    content: "✓";
+    color: var(--tx-green);
+  }
+  .health li.no::before {
+    content: "!";
+    color: var(--tx-amber);
+  }
+  .health li > span:first-child {
+    flex: 1;
   }
   h4 > .lnk {
     display: inline-flex;

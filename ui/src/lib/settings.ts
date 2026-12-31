@@ -2,14 +2,14 @@
 // parts and the `start` values other screens pass, so they stay as they were.
 import type { IconName } from "./Icon.svelte";
 
-export const SECTIONS = ["umum", "tampilan", "pintasan", "toolbar", "agent", "harness", "keamanan", "telegram", "host", "proses", "versi", "diagnostik"] as const;
+export const SECTIONS = ["umum", "tampilan", "pintasan", "toolbar", "agent", "harness", "keamanan", "telegram", "host", "proses", "diagnostik"] as const;
 export type Section = (typeof SECTIONS)[number];
 
 export const GROUPS: { id: string; items: [Section, IconName][] }[] = [
   { id: "app", items: [["umum", "sliders"], ["tampilan", "palette"], ["pintasan", "keyboard"], ["toolbar", "bar"]] },
   { id: "agent", items: [["agent", "bot"], ["harness", "workflow"], ["keamanan", "shield"]] },
   { id: "link", items: [["telegram", "phone"], ["host", "server"]] },
-  { id: "system", items: [["proses", "cpu"], ["versi", "tag"], ["diagnostik", "pulse"]] },
+  { id: "system", items: [["proses", "cpu"], ["diagnostik", "pulse"]] },
 ];
 /// FR-97: the machine-room pages stay out of Simple mode
 export const FULL_ONLY: Section[] = ["proses", "diagnostik"];
@@ -32,8 +32,8 @@ export const INDEX: Record<string, string[]> = {
   telegram: ["set.nav.telegram", "set.tg.away", "set.tg.snipOn", "set.tg.skip"],
   host: ["set.host.title", "set.host.autostart"],
   proses: ["set.proc.panes", "set.general.stop"],
-  versi: ["set.upd.auto", "set.diag.whatsNew"],
-  diagnostik: ["set.diag.lan", "set.diag.agents", "set.diag.cfgFile", "set.diag.reset"],
+  diagnostik: ["set.upd.auto", "set.diag.agents", "set.diag.reset"],
+  "diagnostik/more": ["set.diag.releasePage", "set.diag.lan", "set.diag.cfgFile"],
 };
 
 /// settings whose label, or page name, has every typed word
