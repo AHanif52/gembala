@@ -78,7 +78,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     readable?: boolean; // SEC-21
     hist?: string; // FR-62: history key from the daemon, sent again when this pane comes back (rerun, daemon restart)
     from?: { boot: string; pane: number }; // FR-62: old pane (previous daemon) of a pane without `hist` (daemon from before keys)
-    limit?: { reset_at: number | null; at_reset: boolean; left: number; queued: number } | null; // FR-93: the agent's own hook said it hit a limit
+    limit?: { reset_at: number | null; at_reset: boolean; left: number; queued: number; held?: { id: string; from: string; preview: string }[] } | null; // FR-93: the agent's own hook said it hit a limit
     limitAt?: number; // when the UI first saw `limit`
     loginStep?: string | null; // FR-32: next step as text when the agent's login failed
     ended?: { resume: string | null }; // FR-56: finished agent block with buttons, gone once a new process runs
@@ -643,14 +643,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       await new Promise((r) => setTimeout(r, 500));
       const r = await call("git.worktree_remove", { dir, force }).catch((e) => ({ error: String(e?.message ?? e) }));
       if (r.error) return say(r.error === "pane_in_worktree" ? tt("err.pane_in_worktree") : tt("wt.removeFailed", { why: errText(r.error, r.args) }));
-      if (r.dirty) return void (wtDel = { wi, dir, files: r.dirty });
+      // pen 107: the daemon's per-file status and line counts; an older daemon sends only the paths
+      if (r.dirty) return void (wtDel = { wi, dir, files: r.files ?? r.dirty.map((path: string) => ({ path, st: "", add: null, del: null })) });
       say(tt("wt.removed", { dir: home(dir) }));
     };
     wtDel = null;
     await go(false);
     wtForce = () => go(true);
   }
-  let wtDel = $state<{ wi: number; dir: string; files: string[] } | null>(null);
+  let wtDel = $state<{ wi: number; dir: string; files: { path: string; st: string; add: number | null; del: number | null }[] } | null>(null);
   let wtForce: () => void = () => {};
   // FR-13: role templates (pen screen 17): one pane per role in a new tab, the workspace brief goes into the launch hint
   // name/desc: tpl.<key>, tpl.<key>Desc; role label: tpl.role.<label key> + number; role id goes to the daemon as is;
@@ -4369,6 +4370,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 <span class="chead">⌛ <b>{tt("limit.title", { agent: agentName(meta[pane].profile) })}</b></span>
                 <small>{lim.reset_at ? tt("limit.when", { at: resetClock(lim.reset_at) }) : tt("limit.whenUnknown")}</small>
                 {#if lim.queued}<b class="lheld">{tt("limit.heldShort", { n: lim.queued })}</b>{/if}
+                <!-- pen 92: what is held, sender and a short preview (the daemon's redacted 80 characters) -->
+                {#if lim.held?.length}<div class="lmsgs">{#each lim.held as h (h.id)}<span><small>{tt("limit.heldFrom", { from: h.from || tt("limit.heldYou") })}</small> {h.preview}</span>{/each}</div>{/if}
                 <span class="lopts">
                   <!-- no reset time from the agent = nothing to wait for, so no "send at reset" (user decision 15 Nov) -->
                   {#if lim.reset_at || lim.at_reset}<button class="lopt" class:on={lim.at_reset} onclick={() => limitAct(pane, "reset")}><b>⏱ {lim.at_reset ? tt("limit.atResetOn") : tt("limit.atReset")}</b><small>{lim.reset_at ? tt("limit.atResetSub", { at: resetClock(lim.reset_at) }) : ""}</small></button>{/if}
@@ -4860,7 +4863,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       <!-- FR-119 pen 107: question title, one row per lost file, what stays -->
       <b title={home(wtDel.dir)}>{tt("wtdel.title", { dir: wtDel.dir.split("/").pop() ?? "" })}</b>
       <span class="m">{ttn("wtdel.sub", wtDel.files.length)}</span>
-      <div class="wfiles">{#each wtDel.files.slice(0, 30) as f (f)}<code>{f}</code>{/each}{#if wtDel.files.length > 30}<span class="m">{ttn("chg.more", wtDel.files.length - 30)}</span>{/if}</div>
+      <div class="wfiles">{#each wtDel.files.slice(0, 30) as f (f.path)}<span class="wf"><b class="wst st-{f.st}">{f.st}</b><code>{f.path}</code>{#if f.add}<i class="wadd">+{f.add}</i>{/if}{#if f.del}<i class="wdel">-{f.del}</i>{/if}</span>{/each}{#if wtDel.files.length > 30}<span class="m">{ttn("chg.more", wtDel.files.length - 30)}</span>{/if}</div>
       <span class="wkeep">{@render icon("branch")} {tt("wtdel.keep")}</span>
       <span class="acts">
         <button class="mini" onclick={() => (wtDel = null)}>{tt("common.cancel")}</button>
@@ -6505,6 +6508,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .card.limit .chead { display: flex; align-items: center; gap: 8px; }
   .card.limit > small { color: var(--muted); }
   .card.limit .lheld { margin-top: 6px; font-size: 13px; }
+  .card.limit .lmsgs { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .card.limit .lmsgs > span { padding: 7px 10px; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card.limit .lmsgs > span + span { border-top: 1px solid var(--line); }
+  .card.limit .lmsgs small { color: var(--muted); margin-right: 6px; }
   .card.limit .lopts { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin-top: 6px; }
   .card.limit .lopt { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
   .card.limit .lopt.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--bg)); }
@@ -6739,6 +6746,39 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   .wfiles > * + * {
     border-top: 1px solid var(--line);
+  }
+  .wf {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+  .wf code {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .wst {
+    width: 12px;
+    font: 600 12px ui-monospace, monospace;
+    color: var(--tx-amber);
+  }
+  .wst.st-A {
+    color: var(--tx-green);
+  }
+  .wst.st-D {
+    color: var(--tx-red);
+  }
+  .wadd,
+  .wdel {
+    font: 12px ui-monospace, monospace;
+    font-style: normal;
+  }
+  .wadd {
+    color: var(--tx-green);
+  }
+  .wdel {
+    color: var(--tx-red);
   }
   .wkeep {
     display: flex;

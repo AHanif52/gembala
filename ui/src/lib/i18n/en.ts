@@ -1157,6 +1157,8 @@ export default {
   "limit.whenUnknown": "Its reset time isn't known; held for 5 hours at most.",
   "limit.held": "{n} message(s) for this pane are held, not lost. You pick what happens next:",
   "limit.heldShort": "{n} messages held, not lost",
+  "limit.heldFrom": "from {from}",
+  "limit.heldYou": "you",
   "limit.atResetSub": "Goes by itself at {at}.",
   "limit.retrySub": "In case the limit lifted early.",
   "limit.atReset": "Send at reset",

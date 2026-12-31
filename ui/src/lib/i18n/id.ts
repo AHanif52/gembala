@@ -1144,6 +1144,8 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "limit.whenUnknown": "Jam reset-nya belum ketahuan; ditahan maksimal 5 jam.",
   "limit.held": "{n} pesan buat pane ini ditahan, nggak hilang. Lu yang milih lanjutnya:",
   "limit.heldShort": "{n} pesan ditahan, nggak hilang",
+  "limit.heldFrom": "dari {from}",
+  "limit.heldYou": "lu",
   "limit.atResetSub": "Jalan sendiri jam {at}.",
   "limit.retrySub": "Kalau limitnya udah kebuka duluan.",
   "limit.atReset": "Kirim pas reset",
