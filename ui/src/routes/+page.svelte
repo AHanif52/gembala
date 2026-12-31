@@ -461,7 +461,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     return { st, icon: END_ICON[seen ? "done" : st], text: words ? (st === "blocked" ? needWord(p) : `${word} ${age}`.trim()) : age || word };
   }
   const boxDot = (p: number, dot: string) => (meta[p]?.limit && dot !== "blocked" && dot !== "approve" ? "stuck" : dot);
-  const hostName = (p: number) => hostOf(p)?.name ?? tt("host.thisMac");
+  const hostName = (p: number) => { const h = hostOf(p); return h ? hostLabel(h) : tt("host.thisMac"); };
   /// FR-116 item 5. A helper that moves to another workspace loses its owner (moveTab), so today only the host can differ
   const relLink = (w: Ws, owner: number, child: number) => crossLink({ ws: w.name, host: hostName(owner) }, { ws: w.name, host: hostName(child) });
   // FR-101 item 1: a hand-split tab lists its agents and busy shells; a helper hangs under the pane that opened it
@@ -2876,7 +2876,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
   /// FR-114: a workspace on a host starts in the host's home (no folder picker: it would show this Mac's folders)
   async function addHostWorkspace(host: string) {
-    wss.push({ id: uid(), name: host, root: "~", tabs: [], color: nextColor(wss), host });
+    wss.push({ id: uid(), name: labelOf(host), root: "~", tabs: [], color: nextColor(wss), host });
     await newTab(undefined, wss.length - 1);
   }
 
@@ -3089,7 +3089,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       // opened elsewhere (another device, the phone): without its record a pane shows no status and its tab closes on sleep
       const infos = await Promise.all(extra.map((pane) => call("pane.info", { pane }).catch(() => null)));
       let w = wss.find((x) => x.host === h.name);
-      if (!w) wss.push((w = { id: uid(), name: h.name, root: "~", tabs: [], color: nextColor(wss), host: h.name }));
+      if (!w) wss.push((w = { id: uid(), name: hostLabel(h), root: "~", tabs: [], color: nextColor(wss), host: h.name }));
       extra.forEach((p, i) => {
         const r = infos[i];
         meta[p] = { profile: r?.profile || r?.agent || "shell", cwd: r?.cwd ?? null, agent: r?.agent ?? "", name: r?.pane_name ?? "", session: r?.session ?? undefined, hist: r?.hist };
@@ -3118,7 +3118,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       return await run({});
     } catch (e) {
       if (!host || !String(e).includes("ram_tight")) {
-        if (String(e).includes("ram_full")) say(tt("host.ramFull", { host: host ?? "" }));
+        if (String(e).includes("ram_full")) say(tt("host.ramFull", { host: labelOf(host ?? "") }));
         throw e;
       }
       const yes = await new Promise<boolean>((go) => (ramAsk = { host, go }));
@@ -4030,7 +4030,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     mdPane={mdPanel && mdDirty ? mdPanel.pane : null} {simple} full={fullscreen} {now} {upd} {updNew} {appVer} width={sideW} foot={sideFoot} fn={sideFn} />
   {#if loadOpen !== null && loads[loadOpen]}
     {@const l = loads[loadOpen]}
-    <LoadCard name={loadOpen || tt("host.thisMac")} load={l} trail={trails[loadOpen] ?? []} own={loadOpen ? l.daemon : sum([l.daemon, appUse])}
+    <LoadCard name={loadOpen ? labelOf(loadOpen) : tt("host.thisMac")} load={l} trail={trails[loadOpen] ?? []} own={loadOpen ? l.daemon : sum([l.daemon, appUse])}
       wss={wss.filter((w) => (w.host ?? "") === loadOpen)} left={left + 10} agentOf={paneAgent} idle={(p) => !stat(p) || stat(p) === "idle"} {title}
       codeOf={(p) => meta[p]?.name ?? ""} onopen={(o) => o || (loadOpen = null)} onpane={(p) => ((loadOpen = null), jumpTo(p))}
       onclosepane={(p) => (jumpTo(p), void askClose(p))} />
@@ -4854,7 +4854,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     <MdPanel pane={mdPanel.pane} path={mdPanel.path} width={mdEditing ? Math.min(innerWidth * 0.7, 900) : panelW} raw={mdRaw} switchAsk={mdSwitchAsk} onswitch={(choice: "save" | "discard" | "cancel", save: () => Promise<boolean>, discard: () => void) => resolveMdSwitch(choice, save, discard)} onmode={(edit: boolean) => (mdEditing = edit)} onraw={() => (mdRaw = !mdRaw)} ondirty={(dirty: boolean) => (mdDirty = dirty)} onopen={(path: string) => openMd(mdPanel!.pane, path)} onsend={() => mdPanel && attach(mdPanel.pane, [mdPanel.path], true)} onclose={() => ((mdPanel = null), (mdRaw = false), (mdEditing = false))} />
   {:else if folderPanel && !dead[folderPanel.pane]}
     {@const fp = folderPanel}
-    <FolderPanel pane={fp.pane} host={hostOf(fp.pane)?.name ?? null} cwd={meta[fp.pane]?.cwd ?? ""} dir={fp.dir} width={panelW}
+    <FolderPanel pane={fp.pane} host={hostOf(fp.pane) ? hostName(fp.pane) : null} cwd={meta[fp.pane]?.cwd ?? ""} dir={fp.dir} width={panelW}
       onnav={(dir: string | null) => (folderPanel = { pane: fp.pane, dir })} onopen={(path: string) => openMd(fp.pane, path)}
       onsend={(path: string) => attach(fp.pane, [path], true)} onclose={() => (folderPanel = null)} />
   {/if}
@@ -5213,9 +5213,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
 {#if ramAsk}
   <!-- FR-125: one more agent than the host carries comfortably: the user decides -->
-  <div class="confirm ask over" role="alertdialog" aria-label={tt("host.ramTitle", { host: ramAsk.host })}>
-    <b class="ctitle">{tt("host.ramTitle", { host: ramAsk.host })}</b>
-    <span>{tt("host.ramBody", { host: ramAsk.host })}</span>
+  <div class="confirm ask over" role="alertdialog" aria-label={tt("host.ramTitle", { host: labelOf(ramAsk.host) })}>
+    <b class="ctitle">{tt("host.ramTitle", { host: labelOf(ramAsk.host) })}</b>
+    <span>{tt("host.ramBody", { host: labelOf(ramAsk.host) })}</span>
     <span class="acts">
       <button class="mini" onclick={() => ramAsk?.go(false)}>{tt("common.cancel")}</button>
       <button class="mini danger" onclick={() => ramAsk?.go(true)}>{tt("host.ramGo")}</button>

@@ -250,7 +250,7 @@
                   {@render tabRow(w, wi, t, false, {
                     dot: ownerDot(asDot(tabStatus(t)), kids.map(helperDot)), kids: kids.length, open: row.open,
                     subs: simple || splitOf(t) ? 0 : (meta[t.focus]?.subagents ?? 0), key: n >= 0 && n < 9 ? combo(`tab.goto.${n + 1}`) : "",
-                    link: crossLink({ ws: w.name, host: w.host ?? tt("host.thisMac") }, { ws: w.name, host: hostName(t.focus) }),
+                    link: crossLink({ ws: w.name, host: hostGroups.find((h) => h.key === (w.host ?? ""))?.name ?? "" }, { ws: w.name, host: hostName(t.focus) }),
                   })}
                   {#if kids.length && !row.open && !splitOf(t)}
                     <!-- FR-119 item 2: folded, a helper that needs the user keeps its own row; the others share one line -->
