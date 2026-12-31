@@ -529,9 +529,15 @@
   .btn:hover {
     background: var(--line);
   }
+  /* FR-119 Saran: the main button is solid blue, radius 8, no tint (same values as the recipe builder) */
   .btn.pri {
     border-color: var(--pri-line);
-    background: rgba(59, 130, 246, 0.15);
+    border-radius: 8px;
+    background: var(--pri-line);
+    color: #fff;
+  }
+  .btn.pri:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--pri-line) 88%, #fff);
   }
   .btn:disabled {
     opacity: 0.5;

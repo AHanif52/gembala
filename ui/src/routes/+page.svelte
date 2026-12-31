@@ -6468,9 +6468,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     color: var(--fg);
     font: inherit;
   }
+  /* FR-119 Saran: the main button is solid blue, radius 8, no tint (same values as the recipe builder) */
   .mini.pri {
     border-color: var(--pri-line);
-    background: rgba(59, 130, 246, 0.15);
+    border-radius: 8px;
+    background: var(--pri-line);
+    color: #fff;
+  }
+  .mini.pri:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--pri-line) 88%, #fff);
   }
   .mini.danger {
     border-color: rgba(220, 38, 38, 0.5);
