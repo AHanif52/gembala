@@ -130,6 +130,24 @@ export function skipped(steps: BStep[], i: number): string[] {
   return s.agents.filter((a) => exec.agents.includes(a));
 }
 
+/// pen 86 "Gimana kalau": who does each stage when agent `out` is at its limit (null = everything fine). The same rule the
+/// daemon applies while running: a check never uses the agent that actually did Execute (BRD 8 rule 4), so a limit on
+/// Execute's agent can move a check too. `moved` against the all-fine run; `agent` null = nobody left, the stage stops.
+/// Ship and test stages have no agent.
+export type SimRow = { agent: string | null; moved: boolean; why: "" | "limit" | "worker" };
+export function simulate(steps: BStep[], out: string | null): SimRow[] {
+  const who = (x: string | null) => {
+    const exec = steps.find((s) => s.id === "execute");
+    const worker = exec?.agents.find((a) => a !== x) ?? null;
+    return steps.map((s) => (s.human || s.shell ? null : (s.agents.find((a) => a !== x && !(s.kind === "check" && a === worker)) ?? null)));
+  };
+  const base = who(null);
+  return who(out).map((agent, i) => {
+    const moved = !!base[i] && agent !== base[i];
+    return { agent, moved, why: !moved ? "" : base[i] === out ? "limit" : "worker" };
+  });
+}
+
 /// the flow shows the agent chain as a one-line summary ("Claude Code › Gemini"), names from `name`
 export const chainText = (agents: string[], name: (a: string) => string) => agents.map(name).join(" › ");
 

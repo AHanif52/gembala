@@ -1,8 +1,9 @@
 <script lang="ts">
   // FR-24, FR-25 (Harness 3b, B2 + B3): the card builder. It is another way to write the same recipe file: the UI keeps
   // the recipe as the daemon's JSON, `recipe.render` turns it into text + problems (nothing is written), and Simpan sends
-  // only the hash of the text the user reviewed (`recipe.save`, SEC-27). Layout follows pen 72 (rework): short stage
-  // cards in a row, the picked stage's settings below them, the step library and the recipe-wide rules on the right.
+  // only the hash of the text the user reviewed (`recipe.save`, SEC-27). Layout follows pen 86/122/123 (rework, the
+  // user's pick over 72): stage cards with their agent and model, "+" and drag-in slots between them, a "what if" row that
+  // replays a limit or a failed check on the cards, the step library and rules below, "Cek resep" on the right.
   import { untrack } from "svelte";
   import { call } from "./daemon";
   import { lineDiff } from "./diff";
@@ -10,7 +11,7 @@
   import RecipeSummary from "./RecipeSummary.svelte";
   import {
     MAX_CHAIN, NAME_MAX, PASSES, addAgent, customStep, formErrors, addStep, canAddAgent, canMove, diagsFor, diagsRecipe, dropIndex, modelOf, moveAgent, moveStep, removeAgent, removeStep, same,
-    setModel, setPrimary, skipped, slugId, used, type BRecipe, type BStep, type Diag, type LibAgent, type StepForm,
+    setModel, setPrimary, simulate, skipped, slugId, used, type BRecipe, type BStep, type Diag, type LibAgent, type StepForm,
   } from "./recipe-builder";
 
   let { id, tpl = "", names = {}, simple = false, profiles = [], active = true, onclose, onstate = () => {}, onformulate = async () => null, onopenpane = () => {}, onduplicate = () => {} }: {
@@ -56,8 +57,12 @@
   let prev = $state<Prev | null>(null);
   let mode = $state<"edit" | "review">("edit");
   let compact = $state(false);
-  /// the stage whose settings show under the cards (its agents and backups, time, gate, instruction)
+  /// the stage whose full settings are open (backups with their models, time, gate, instruction): from the card's ⋯
   let sel = $state<string | null>(null);
+  /// pen 86 "Gimana kalau": all fine, the first work agent at its limit, or a check that fails
+  let scenario = $state<"ok" | "limit" | "fail">("ok");
+  /// the "+" slot between two cards a library click fills; null = before Ship
+  let insertAt = $state<number | null>(null);
   let menu = $state<string | null>(null);
   let tplMenu = $state(false);
   let leaving = $state(false);
@@ -275,6 +280,8 @@
     const grip = e.currentTarget as HTMLElement;
     grip.setPointerCapture(e.pointerId);
     const across = scope === "flow";
+    // a press without a move is a click (a library card's click adds it), not a drop
+    const [x0, y0] = [e.clientX, e.clientY];
     const target = (ev: PointerEvent) => {
       const mids = els().filter(Boolean).map((el) => {
         const r = el.getBoundingClientRect();
@@ -292,7 +299,7 @@
       grip.removeEventListener("pointermove", move);
       grip.removeEventListener("pointerup", end);
       grip.removeEventListener("pointercancel", end);
-      if (ev.type === "pointerup") {
+      if (ev.type === "pointerup" && Math.hypot(ev.clientX - x0, ev.clientY - y0) > 6) {
         const { to } = target(ev);
         if (test(to)) apply(to);
       }
@@ -317,13 +324,38 @@
     if (cust) cust = null;
     else if (leaving) leaving = false;
     else if (menu || tplMenu) (menu = null), (tplMenu = false);
+    else if (insertAt != null) insertAt = null;
+    else if (sel) sel = null;
     else if (mode === "review") mode = "edit";
     else leave();
   }
-  // a picked stage that went away (removed, other template) falls back to the first one an agent works
   $effect(() => {
-    if (rec && !rec.steps.some((s) => s.id === sel)) sel = rec.steps.find((s) => !s.human)?.id ?? null;
+    if (rec && sel && !rec.steps.some((s) => s.id === sel)) sel = null;
   });
+  /// the agent the "limit" scenario takes out: Execute's first (else the first agent of the first stage that has one)
+  const limited = $derived(rec ? ((rec.steps.find((s) => s.id === "execute") ?? rec.steps.find((s) => s.agents.length))?.agents[0] ?? null) : null);
+  const limitStep = $derived(rec?.steps.find((s) => s.agents[0] === limited && !s.human));
+  const sim = $derived(rec ? simulate(rec.steps, scenario === "limit" ? limited : null) : []);
+  const movedN = $derived(sim.filter((r) => r.moved).length);
+  /// who does Execute in the "limit" case: a check that had that agent moves off it
+  const simWorker = $derived(rec?.steps.find((s) => s.id === "execute")?.agents.find((a) => a !== limited) ?? "");
+  const execName = $derived(rec ? stepName(rec.steps.find((s) => s.id === "execute") ?? rec.steps[0]) : "");
+  const gates = $derived(rec ? rec.steps.filter((s) => s.gate || s.human) : []);
+  /// a library card into slot `at` (between cards), or before Ship; a slot after Ship is refused like a drag there
+  function addAt(c: BStep, at: number | null) {
+    if (!rec) return;
+    let next = addStep($state.snapshot(rec.steps) as BStep[], c);
+    const from = next.findIndex((x) => x.id === c.id);
+    if (at != null && from >= 0 && at !== from) next = moveStep(next, from, at);
+    rec.steps = next;
+    insertAt = null;
+  }
+  /// pen 123: a library card dragged onto a slot between the cards
+  const dragLib = (e: PointerEvent, c: BStep) =>
+    rec && !used(rec.steps, c.id) && track(e, "flow", rec.steps.length, () => cardEls, (to) => {
+      const ship = rec!.steps.findIndex((x) => x.human);
+      return ship < 0 || to <= ship;
+    }, (to) => addAt(c, to));
   const chainIdx = $derived(sel ? idxOf(sel) : -1);
   const chainStep = $derived(chainIdx >= 0 ? rec?.steps[chainIdx] : undefined);
 </script>
@@ -333,9 +365,9 @@
 {#snippet card(s: BStep, i: number)}
   {@const errs = diagsFor(diags, s.id)}
   {@const a0 = s.agents[0]}
-  <!-- pen 72: a short card; clicking it opens its settings under the row. Ship is fixed: always last, the user's own -->
-  <div class="scard" class:ship={s.human} class:err={errs.length > 0} class:lifted={drag?.scope === "flow" && drag.from === i} class:open={sel === s.id} bind:this={cardEls[i]}
-    role="button" tabindex="0" aria-pressed={sel === s.id} onclick={() => !s.human && (sel = s.id)} onkeydown={(e) => (e.key === "Enter" || e.key === " ") && !s.human && (e.preventDefault(), (sel = s.id))}>
+  {@const r = sim[i]}
+  <!-- pen 86: a stage card with its agent and model; the "what if" row marks the cards that change agent -->
+  <div class="scard" class:ship={s.human} class:err={errs.length > 0} class:moved={r?.moved} class:lifted={drag?.scope === "flow" && drag.from === i} class:open={sel === s.id} bind:this={cardEls[i]}>
     <div class="top">
       {#if s.human}
         <span class="lockt">🔒 {t("rb.alwaysLast")}</span>
@@ -345,19 +377,39 @@
       {/if}
       <span class="grow"></span>
       {#if errs.length}<span class="pill bad">{errs.length}</span>{/if}
-      {#if !s.human}<button class="mbtn" aria-label={t("rb.more")} onclick={(e) => (e.stopPropagation(), (menu = menu === s.id ? null : s.id))}>⋯</button>{/if}
-      {#if menu === s.id}<div class="menu" role="menu"><button class="danger" role="menuitem" onclick={(e) => (e.stopPropagation(), remove(s.id))}>{t("rb.remove")}</button></div>{/if}
+      {#if !s.human}<button class="mbtn" aria-label={t("rb.more")} onclick={() => (menu = menu === s.id ? null : s.id)}>⋯</button>{/if}
+      {#if menu === s.id}<div class="menu" role="menu">
+        {#if !s.shell}<button role="menuitem" onclick={() => ((sel = s.id), (menu = null))}>{t("rb.setMore")}</button>{/if}
+        <button class="danger" role="menuitem" onclick={() => remove(s.id)}>{t("rb.remove")}</button></div>{/if}
     </div>
     <b class="ttl">{stepName(s)}</b>
     {#if s.human}
       <span class="who1">{t("rb.you")}</span>
-      <small class="note">{t("rb.shipHuman")}</small>
-    {:else if s.shell}
-      <span class="who1">{t("rb.noAgent")}</span>
-      <small class="note">{mins(s.timeout_secs)}</small>
+      <small class="note">{t("rb.shipCard")}</small>
     {:else}
-      <span class="who1">{label(a0)}{s.model ? `, ${s.model}` : ""}</span>
-      <small class="note">{s.gate ? t("rb.gateNote") : s.agents.length > 1 ? t("rb.backups", { list: s.agents.slice(1).map(short).join(", ") }) : t("rb.noBackup")}</small>
+      <small class="kindw">{s.shell ? t("rb.kindw.shell") : s.kind === "check" ? t("rb.kindw.check") : t("rb.kindw.work")}</small>
+      {#if s.shell}
+        <small class="note">{t("rb.noAgent")}</small>
+      {:else}
+        <select class="pick" value={a0} aria-label={t("rb.agent")} onchange={(e) => patch(i, (x) => setPrimary(x, e.currentTarget.value))}>
+          {#each [...new Set([...installed.map((a) => a.agent), ...s.agents])] as a}<option value={a}>{label(a)}</option>{/each}</select>
+        <span class="pair">
+          {#if flags(a0).model}<input class="pick" value={s.model} placeholder={t("rb.modelDefault")} aria-label={t("rb.model")} onchange={(e) => patch(i, (x) => setModel(x, a0, e.currentTarget.value))} />{/if}
+          {#if flags(a0).effort}<select class="pick" value={s.effort} aria-label={t("rb.effort")} onchange={(e) => patch(i, (x) => ({ ...x, effort: e.currentTarget.value }))}>
+            <option value="">{t("rb.effortDefaultShort")}</option>{#each EFFORTS as ef}<option value={ef}>{ef}</option>{/each}</select>{/if}
+        </span>
+        {#if r?.moved}
+          <span class="mv">→ {r.agent ? label(r.agent) : t("rb.sim.nobody")}</span>
+          <small class="mv">{r.why === "worker" ? t("rb.sim.worker", { agent: short(simWorker), step: execName }) : r.agent ? (s.agents.indexOf(r.agent) === 1 ? t("rb.sim.first") : t("rb.sim.next")) : t("rb.sim.stops")}</small>
+        {:else}
+          <small class="note">{s.agents.length > 1 ? t("rb.backups", { list: s.agents.slice(1).map(short).join(", ") }) : t("rb.noBackup")}</small>
+        {/if}
+      {/if}
+      <div class="foot">
+        {#if s.output || s.kind === "work"}<span class="out">{s.output || t("rb.diff")}</span>{/if}
+        <span class="grow"></span>
+        {#if s.gate}<span class="wait">✋ {t("rb.waitsYou")}</span>{:else}<small>{t("rb.maxMins", { n: Math.round(s.timeout_secs / 60) })}</small>{/if}
+      </div>
     {/if}
   </div>
 {/snippet}
@@ -443,6 +495,17 @@
         {#each diagsRecipe(diags) as d}<div class="warn" role="alert">{diagText(d)}</div>{/each}
 
         <section class="alur">
+          {#if !compact}
+            <div class="what" role="group" aria-label={t("rb.sim.title")}>
+              <b>{t("rb.sim.title")}</b>
+              <span class="seg">
+                <button class:on={scenario === "ok"} onclick={() => (scenario = "ok")}>{t("rb.sim.ok")}</button>
+                {#if limited}<button class:on={scenario === "limit"} onclick={() => (scenario = "limit")}>{t("rb.sim.limit", { agent: short(limited), step: limitStep ? stepName(limitStep) : "" })}</button>{/if}
+                <button class:on={scenario === "fail"} onclick={() => (scenario = "fail")}>{t("rb.sim.fail")}</button>
+              </span>
+              {#if scenario === "limit"}<span class="mvn">{movedN ? t("rb.sim.moved", { n: movedN }) : t("rb.sim.none")}</span>{/if}
+            </div>
+          {/if}
           {#if compact}
             <div class="rtab">
               <div class="rh"><span></span><span>#</span><span>{t("rb.col.step")}</span><span>{t("rb.col.chain")}</span><span>{t("rb.col.model")}</span><span>{t("rb.col.time")}</span><span>{t("rb.col.gate")}</span></div>
@@ -466,123 +529,132 @@
           {:else}
             <div class="cards" class:dragging={!!drag}>
               {#each rec.steps as s, i (s.id)}
-                {#if drag?.scope === "flow" && drag.ok && drag.slot === i}<div class="dropv" aria-hidden="true"><span>{t("rb.drop")}</span></div>{/if}
+                {#if drag?.scope === "flow" && drag.ok && drag.slot === i}<div class="dropv" aria-hidden="true"><span>＋ {t("rb.stepN", { n: i + 1 })}</span></div>{/if}
                 {@render card(s, i)}
-                {#if i < rec.steps.length - 1}<i class="wire" aria-hidden="true">›</i>{/if}
+                {#if i < rec.steps.length - 1 && !s.human}
+                  <button class="ins" class:on={insertAt === i + 1} aria-pressed={insertAt === i + 1} title={t("rb.insertHere")} aria-label={t("rb.insertHere")}
+                    onclick={() => (insertAt = insertAt === i + 1 ? null : i + 1)}>+</button>
+                {/if}
               {/each}
               {#if drag?.scope === "flow" && drag.ok && drag.slot === rec.steps.length}<div class="dropv" aria-hidden="true"><span>{t("rb.drop")}</span></div>{/if}
             </div>
           {/if}
-          <p class="rule">↻ {t("rb.rule", { n: rec.max_rounds })}</p>
+          <p class="rule" class:hot={scenario === "fail"}>↻ {scenario === "fail" ? t("rb.sim.failText", { n: rec.max_rounds, step: execName }) : t("rb.rule", { n: rec.max_rounds })}</p>
         </section>
 
-        <div class="below">
-          {#if chainStep}
-            {@const s = chainStep}
-            {@const i = chainIdx}
-            {@const errs = diagsFor(diags, s.id)}
-            <!-- pen 72 "Atur <tahap>": the picked stage. Its fallback chain (FR-25) is edited in place, not in a popover -->
-            <section class="panel set" aria-label={t("rb.setTitle", { name: stepName(s) })}>
-              <div class="sethead">
-                <b>{t("rb.setTitle", { name: stepName(s) })}</b>
-                {#if s.need}<small class="grow">{s.need}</small>{:else}<span class="grow"></span>{/if}
-                <button class="mini ghost" onclick={() => remove(s.id)}>{t("rb.removeStep")}</button>
-              </div>
-              {#each errs as d}<div class="errmsg">{diagText(d)}</div>{/each}
-              {#if s.shell}
-                <p class="hint">{t("rb.shellNote")}</p>
-              {:else}
-                <h4>{t("rb.whoWorks")} <small>{t("rb.chainCount", { n: s.agents.length, max: MAX_CHAIN })}</small></h4>
-                <div class="chainlist">
-                  {#each s.agents as a, j (a)}
-                    <div class="crow" bind:this={rowEls[j]} class:lifted={drag?.scope === "chain" && drag.from === j} class:target={drag?.scope === "chain" && drag.from !== j && drag.slot === j}>
-                      <span class="grip" onpointerdown={(e) => dragAgent(e, i, j)} role="button" tabindex="-1" aria-label={t("rb.grip")}>⠿</span>
-                      <span class="who2"><b>{label(a)}</b> <small>{j === 0 ? t("rb.primaryLong") : t("rb.backupLong", { first: short(s.agents[0]) })}</small></span>
-                      {#if flags(a).model}
-                        <input class="mi" value={modelOf(s, a)} placeholder={t("rb.defaultAgent")} aria-label={t("rb.model")} onchange={(e) => patch(i, (x) => setModel(x, a, e.currentTarget.value))} />
-                      {/if}
-                      {#if flags(a).effort && j === 0}
-                        <select value={s.effort} aria-label={t("rb.effort")} onchange={(e) => patch(i, (x) => ({ ...x, effort: e.currentTarget.value }))}>
-                          <option value="">{t("rb.effortDefault")}</option>{#each EFFORTS as ef}<option value={ef}>{t("rb.effortOf", { e: ef })}</option>{/each}</select>
-                      {/if}
-                      <button class="x" disabled={s.agents.length < 2} aria-label={t("rb.removeAgent")} onclick={() => patch(i, (x) => removeAgent(x, a))}>×</button>
-                      {#if flags(a).cost}<div class="extra">{t("rb.cost")}
-                        <input class="mi sm" inputmode="decimal" value={s.max_cost ?? ""} placeholder={t("rb.noCap")}
-                          onchange={(e) => patch(i, (x) => ({ ...x, max_cost: e.currentTarget.value.trim() === "" || !(+e.currentTarget.value > 0) ? null : +e.currentTarget.value }))} />
-                        <small>{t("rb.costNote")}</small></div>{/if}
-                      {#if skipped(rec.steps, i).includes(a)}<div class="flag">⤳ {t("rb.skipped")}</div>{/if}
-                    </div>
-                  {/each}
-                  <div class="addrow">
-                    <span class="lbl">＋ {t("rb.addBackup")}</span>
-                    {#each (lib?.agents ?? []).filter((x) => !s.agents.includes(x.agent)) as x (x.agent)}
-                      <button class="mini" disabled={!canAddAgent(s, x.agent, lib?.agents ?? [])} title={!x.installed ? t("rb.notInstalled") : s.agents.length >= MAX_CHAIN ? t("rb.chainFull") : ""}
-                        onclick={() => patch(i, (y) => addAgent(y, x.agent, lib?.agents ?? []))}>{label(x.agent)}</button>
-                    {/each}
-                  </div>
+        {#if chainStep}
+          {@const s = chainStep}
+          {@const i = chainIdx}
+          {@const errs = diagsFor(diags, s.id)}
+          <!-- the card's ⋯ "Atur cadangan dan instruksi": its backups with their models, time, gate and instruction -->
+          <section class="panel set" aria-label={t("rb.setTitle", { name: stepName(s) })}>
+            <div class="sethead">
+              <b>{t("rb.setTitle", { name: stepName(s) })}</b>
+              {#if s.need}<small class="grow">{s.need}</small>{:else}<span class="grow"></span>{/if}
+              <button class="x" aria-label={t("common.close")} onclick={() => (sel = null)}>×</button>
+            </div>
+            {#each errs as d}<div class="errmsg">{diagText(d)}</div>{/each}
+            <h4>{t("rb.whoWorks")} <small>{t("rb.chainCount", { n: s.agents.length, max: MAX_CHAIN })}</small></h4>
+            <div class="chainlist">
+              {#each s.agents as a, j (a)}
+                <div class="crow" bind:this={rowEls[j]} class:lifted={drag?.scope === "chain" && drag.from === j} class:target={drag?.scope === "chain" && drag.from !== j && drag.slot === j}>
+                  <span class="grip" onpointerdown={(e) => dragAgent(e, i, j)} role="button" tabindex="-1" aria-label={t("rb.grip")}>⠿</span>
+                  <span class="who2"><b>{label(a)}</b> <small>{j === 0 ? t("rb.primaryLong") : t("rb.backupLong", { first: short(s.agents[0]) })}</small></span>
+                  {#if flags(a).model}
+                    <input class="mi" value={modelOf(s, a)} placeholder={t("rb.defaultAgent")} aria-label={t("rb.model")} onchange={(e) => patch(i, (x) => setModel(x, a, e.currentTarget.value))} />
+                  {:else}<span></span>{/if}
+                  {#if flags(a).effort && j === 0}
+                    <select value={s.effort} aria-label={t("rb.effort")} onchange={(e) => patch(i, (x) => ({ ...x, effort: e.currentTarget.value }))}>
+                      <option value="">{t("rb.effortDefault")}</option>{#each EFFORTS as ef}<option value={ef}>{t("rb.effortOf", { e: ef })}</option>{/each}</select>
+                  {:else}<span></span>{/if}
+                  <button class="x" disabled={s.agents.length < 2} aria-label={t("rb.removeAgent")} onclick={() => patch(i, (x) => removeAgent(x, a))}>×</button>
+                  {#if flags(a).cost}<div class="extra">{t("rb.cost")}
+                    <input class="mi sm" inputmode="decimal" value={s.max_cost ?? ""} placeholder={t("rb.noCap")}
+                      onchange={(e) => patch(i, (x) => ({ ...x, max_cost: e.currentTarget.value.trim() === "" || !(+e.currentTarget.value > 0) ? null : +e.currentTarget.value }))} />
+                    <small>{t("rb.costNote")}</small></div>{/if}
+                  {#if skipped(rec.steps, i).includes(a)}<div class="flag">⤳ {t("rb.skipped")}</div>{/if}
                 </div>
-                <small class="hint">{s.kind === "check" ? t("rb.chainCheck") : t("rb.chainWork")} {t("rb.c9")}</small>
-              {/if}
-
-              <div class="rows">
-                <div class="prow"><span class="grow">{t("rb.timeout")}</span>
-                  <select value={s.timeout_secs} aria-label={t("rb.timeout")} onchange={(e) => patch(i, (x) => ({ ...x, timeout_secs: +e.currentTarget.value }))}>
-                    {#each timeouts(s.timeout_secs) as n}<option value={n}>{mins(n)}</option>{/each}</select></div>
-                {#if !s.shell}
-                  <div class="prow"><span class="grow">{t("rb.stopAfter")}<small>{t("rb.stopAfterSub")}</small></span>
-                    <input type="checkbox" role="switch" checked={s.gate} aria-label={t("rb.stopAfter")} onchange={(e) => patch(i, (x) => ({ ...x, gate: e.currentTarget.checked }))} /></div>
-                {/if}
-                {#if s.output && !simple}<div class="prow"><span class="grow">{t("rb.outFile")}</span><span class="out" title={tOr(`rb.pass.${s.pass || "reply"}`, s.pass)}>{s.pass === "first_line_pass" ? "PASS · " : ""}{s.output}</span></div>{/if}
+              {/each}
+              <div class="addrow">
+                <span class="lbl">＋ {t("rb.addBackup")}</span>
+                {#each (lib?.agents ?? []).filter((x) => !s.agents.includes(x.agent)) as x (x.agent)}
+                  <button class="mini" disabled={!canAddAgent(s, x.agent, lib?.agents ?? [])} title={!x.installed ? t("rb.notInstalled") : s.agents.length >= MAX_CHAIN ? t("rb.chainFull") : ""}
+                    onclick={() => patch(i, (y) => addAgent(y, x.agent, lib?.agents ?? []))}>{label(x.agent)}</button>
+                {/each}
               </div>
+            </div>
+            <small class="hint">{s.kind === "check" ? t("rb.chainCheck") : t("rb.chainWork")} {t("rb.c9")}</small>
+            <div class="rows">
+              <div class="prow"><span class="grow">{t("rb.timeout")}</span>
+                <select value={s.timeout_secs} aria-label={t("rb.timeout")} onchange={(e) => patch(i, (x) => ({ ...x, timeout_secs: +e.currentTarget.value }))}>
+                  {#each timeouts(s.timeout_secs) as n}<option value={n}>{mins(n)}</option>{/each}</select></div>
+              <div class="prow"><span class="grow">{t("rb.stopAfter")}<small>{t("rb.stopAfterSub")}</small></span>
+                <input type="checkbox" role="switch" checked={s.gate} aria-label={t("rb.stopAfter")} onchange={(e) => patch(i, (x) => ({ ...x, gate: e.currentTarget.checked }))} /></div>
+              {#if s.output && !simple}<div class="prow"><span class="grow">{t("rb.outFile")}</span><span class="out" title={tOr(`rb.pass.${s.pass || "reply"}`, s.pass)}>{s.pass === "first_line_pass" ? "PASS · " : ""}{s.output}</span></div>{/if}
+            </div>
+            <h4>{t("rb.instr")}</h4>
+            <textarea class="instr" rows="5" value={s.instruction} aria-label={t("rb.instr")} onchange={(e) => patch(i, (x) => ({ ...x, instruction: e.currentTarget.value }))}></textarea>
+          </section>
+        {/if}
 
-              {#if !s.shell}
-                <h4>{t("rb.instr")}</h4>
-                <textarea class="instr" rows="5" value={s.instruction} aria-label={t("rb.instr")} onchange={(e) => patch(i, (x) => ({ ...x, instruction: e.currentTarget.value }))}></textarea>
-              {/if}
-            </section>
-          {:else}
-            <section class="panel set"><p class="hint">{t("rb.shipNote")}</p></section>
-          {/if}
-
+        <div class="below">
           <div class="side">
             <section class="panel" bind:this={libEl}>
-              <h4>{t("rb.library")}</h4>
+              <h4>{t("rb.library")}{#if insertAt != null} <small>· {t("rb.insertAt", { n: insertAt + 1 })}</small>{/if}</h4>
               <div class="libgrid">
                 {#each lib?.steps ?? [] as c (c.id)}
-                  <button class="li" disabled={used(rec.steps, c.id)} onclick={() => rec && (rec.steps = addStep($state.snapshot(rec.steps) as BStep[], c))}>
+                  <button class="li" disabled={used(rec.steps, c.id)} onpointerdown={(e) => dragLib(e, c)} onclick={() => addAt(c, insertAt)}>
                     <span class="grow"><b>{c.name || c.id}</b>
-                    <small>{used(rec.steps, c.id) ? t("rb.inFlow") : t(`rb.kind.${c.human ? "gate" : c.shell ? "shell" : c.kind === "check" ? "check" : "work"}`)}</small></span>
+                    <small>{used(rec.steps, c.id) ? t("rb.inFlow") : c.human ? t("rb.kind.gate") : c.shell ? t("rb.kindw.shell") : c.kind === "check" ? t("rb.kindw.check") : t("rb.kindw.work")}</small></span>
                     {#if !used(rec.steps, c.id)}<span class="plus" aria-hidden="true">+</span>{/if}</button>
                 {/each}
-                <button class="li cust" onclick={openCustom}><b>✦ {t("rb.custom")}</b><small>{t("rb.customSub")}</small></button>
+                <button class="li cust" onclick={openCustom}><span class="grow"><b>✦ {t("rb.custom")}</b><small>{t("rb.customSub")}</small></span><span class="plus" aria-hidden="true">+</span></button>
               </div>
             </section>
 
+            <div class="two">
+              <section class="panel">
+                <div class="prow"><span class="grow">{t("rb.rounds")}</span>
+                  <select value={rec.max_rounds} aria-label={t("rb.rounds")} onchange={(e) => rec && (rec.max_rounds = +e.currentTarget.value)}>{#each [0, 1, 2, 3] as n}<option value={n}>{t("rb.roundsOf", { n })}</option>{/each}</select></div>
+                <div class="prow"><span class="grow">{t("rb.total")}</span>
+                  <select value={rec.total_secs} aria-label={t("rb.total")} onchange={(e) => rec && (rec.total_secs = +e.currentTarget.value)}>
+                    {#each [...new Set([1800, 3600, 5400, 7200, rec.total_secs])].sort((a, b) => a - b) as n}<option value={n}>{n < 3600 ? t("hn.set.mins", { n: n / 60 }) : t("hn.set.hours", { n: n / 3600 })}</option>{/each}</select></div>
+              </section>
+              <section class="panel">
+                <div class="prow"><span class="grow">{t("rb.onLimit")}</span>
+                  <select value={rec.on_limit} aria-label={t("rb.onLimit")} onchange={(e) => rec && (rec.on_limit = e.currentTarget.value)}>
+                    <option value="fallback">{t("rb.onLimitFallback")}</option>
+                    <option value="wait">{t("rb.onLimitWait")}</option>
+                  </select></div>
+                <div class="prow"><span class="grow">{t("rb.saver")}</span>
+                  <input type="checkbox" role="switch" checked={rec.token_saver} aria-label={t("rb.saver")} onchange={(e) => rec && (rec.token_saver = e.currentTarget.checked)} /></div>
+              </section>
+            </div>
+
             <section class="panel">
-              <h4>{t("rb.recipe")}</h4>
-              <div class="prow"><span class="grow">{t("rb.rounds")}</span>
-                <select value={rec.max_rounds} aria-label={t("rb.rounds")} onchange={(e) => rec && (rec.max_rounds = +e.currentTarget.value)}>{#each [0, 1, 2, 3] as n}<option value={n}>{t("rb.roundsOf", { n })}</option>{/each}</select></div>
-              <div class="prow"><span class="grow">{t("rb.total")}</span>
-                <select value={rec.total_secs} aria-label={t("rb.total")} onchange={(e) => rec && (rec.total_secs = +e.currentTarget.value)}>
-                  {#each [...new Set([1800, 3600, 5400, 7200, rec.total_secs])].sort((a, b) => a - b) as n}<option value={n}>{n < 3600 ? t("hn.set.mins", { n: n / 60 }) : t("hn.set.hours", { n: n / 3600 })}</option>{/each}</select></div>
-              <div class="prow"><span class="grow">{t("rb.saver")}</span>
-                <input type="checkbox" role="switch" checked={rec.token_saver} aria-label={t("rb.saver")} onchange={(e) => rec && (rec.token_saver = e.currentTarget.checked)} /></div>
-              <div class="prow col"><span>{t("rb.trigger")}</span>
+              <h4>{t("rb.trigger")}</h4>
+              <div class="prow col">
                 <div class="chips">
                   {#each ["exit", "timeout", "unknown", "limit"] as k}
                     <button class="chip" class:off={!rec.fallback_on.includes(k)} aria-pressed={rec.fallback_on.includes(k)} onclick={() => toggleFallback(k)}>{rec.fallback_on.includes(k) ? "✓ " : ""}{tOr(`rb.fb.${k}`, k)}</button>
                   {/each}
                 </div>
-                <small>{t("rb.triggerNote")}</small></div>
-              <div class="prow"><span class="grow">{t("rb.onLimit")}</span>
-                <select value={rec.on_limit} aria-label={t("rb.onLimit")} onchange={(e) => rec && (rec.on_limit = e.currentTarget.value)}>
-                  <option value="fallback">{t("rb.onLimitFallback")}</option>
-                  <option value="wait">{t("rb.onLimitWait")}</option>
-                </select></div>
-              <small>{t("rb.onLimitNote")}</small>
-              <div class="hard">{t("rb.hard")}</div>
+                <small>{t("rb.triggerNote")} {t("rb.onLimitNote")}</small></div>
             </section>
           </div>
+
+          <!-- pen 86 "Cek resep": what recipe.render found, then the gates; only what the daemon checks, nothing claimed past it -->
+          <section class="panel check" aria-label={t("rb.check")}>
+            <div class="chk-head"><h4>{t("rb.check")}</h4><span class="grow"></span>
+              <span class={diags.length ? "bad" : "okv"}>{diags.length ? t("rb.errCount", { n: diags.length }) : t("rb.canSave")}</span></div>
+            {#each diags as d}
+              {@const sid = /^step\.([^.]+)/.exec(d.args?.at ?? "")?.[1]}
+              <div class="ck bad"><span aria-hidden="true">✕</span><span class="grow">{#if sid}<b>{stepName(rec.steps[idxOf(sid)] ?? ({ id: sid, name: sid } as BStep))}</b>: {/if}{diagText(d)}</span></div>
+            {/each}
+            {#each warns as w}<div class="ck warnc"><span aria-hidden="true">⚠</span><span class="grow">{diagText(w)}</span></div>{/each}
+            {#if !diags.length && !warns.length}<div class="ck okc"><span aria-hidden="true">✓</span><span class="grow">{t("rb.checkClean")}</span></div>{/if}
+            <div class="ck gate"><span aria-hidden="true">✋</span><span class="grow">{t("rb.gatesN", { n: gates.length })}<small>{gates.map(stepName).join(", ")}</small></span></div>
+          </section>
         </div>
       </div>
     {/if}
@@ -879,6 +951,117 @@
     background: var(--need-bg);
     cursor: default;
   }
+  .scard.moved {
+    border-color: var(--need-btn);
+    background: var(--need-bg);
+  }
+  .kindw {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .pick {
+    width: 100%;
+    box-sizing: border-box;
+    min-width: 0;
+    padding: 5px 8px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--bg);
+    color: var(--fg);
+    font: 12.5px system-ui, -apple-system, sans-serif;
+  }
+  .pair {
+    display: flex;
+    gap: 6px;
+  }
+  .mv {
+    color: var(--tx-amber);
+    font-size: 12px;
+  }
+  span.mv {
+    font-weight: 600;
+  }
+  .foot {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: auto;
+    padding-top: 6px;
+    color: var(--muted);
+  }
+  .wait {
+    color: var(--tx-amber);
+    font-size: 12px;
+  }
+  .ins {
+    flex: none;
+    align-self: center;
+    width: 20px;
+    height: 20px;
+    margin: 0 3px;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    background: var(--card);
+    color: var(--muted);
+    line-height: 1;
+  }
+  .ins.on {
+    border-color: var(--tx-blue);
+    color: var(--tx-blue);
+  }
+  .what {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 12px;
+  }
+  .mvn {
+    color: var(--tx-amber);
+  }
+  .rule.hot {
+    color: var(--tx-amber);
+  }
+  .two {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+  }
+  .check {
+    display: grid;
+    gap: 10px;
+    padding: 12px 14px 14px;
+  }
+  .chk-head {
+    display: flex;
+    align-items: center;
+  }
+  .chk-head h4 {
+    padding: 0;
+  }
+  .okv {
+    color: var(--tx-green);
+    font-size: 12px;
+  }
+  .ck {
+    display: flex;
+    gap: 10px;
+    font-size: 12.5px;
+  }
+  .ck small {
+    display: block;
+    color: var(--muted);
+  }
+  .ck.bad > span:first-child {
+    color: var(--tx-red);
+  }
+  .ck.warnc > span:first-child,
+  .ck.gate > span:first-child {
+    color: var(--tx-amber);
+  }
+  .ck.okc > span:first-child {
+    color: var(--tx-green);
+  }
   .lockt {
     color: var(--tx-amber);
     font-size: 12px;
@@ -1166,7 +1349,7 @@
   }
   .libgrid {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
     gap: 8px;
     padding: 0 14px 14px;
   }
@@ -1193,11 +1376,8 @@
     border: 0;
     color: var(--muted);
   }
-  .li.cust {
-    grid-column: 1 / -1;
-    flex-direction: column;
-    align-items: flex-start;
-    border-color: color-mix(in srgb, var(--tx-blue) 50%, var(--line));
+  .li {
+    touch-action: none;
   }
   .cveil {
     position: absolute; /* over the builder only (its .rpane is fixed), the sidebar stays usable */
