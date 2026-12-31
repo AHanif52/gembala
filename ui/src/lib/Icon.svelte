@@ -28,6 +28,7 @@
     send: "M22 2l-7 20-4-9-9-4ZM22 2 11 13",
     plan: "M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7ZM14 2v4a2 2 0 0 0 2 2h4M9 15l2 2 4-4",
     bot: `M12 8V4H8${box(4, 8, 16, 12)}M2 14h2M20 14h2M15 13v2M9 13v2`,
+    cpu: `${box(4, 4, 16, 16)}${box(9, 9, 6, 6, 1)}M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2`,
     x: "M18 6 6 18M6 6l12 12",
   };
   export type IconName = keyof typeof PATH;

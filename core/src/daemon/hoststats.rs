@@ -7,6 +7,7 @@
 //! (31 Dec 2026) `max - current` said 95 MB while 834 MB was available, 757 MB of it file cache.
 
 use super::*;
+use crate::procs;
 
 const MB: u64 = 1024 * 1024;
 
@@ -40,40 +41,36 @@ pub fn limits(total: u64) -> (u64, u64) {
     (saran, (2 * saran).min(32))
 }
 
-/// resident memory in bytes of every process in session `sid` (a pane's shell and all it started)
-fn session_rss(sid: i32) -> u64 {
-    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(0) as u64;
-    let Ok(dir) = std::fs::read_dir("/proc") else { return 0 };
-    dir.flatten()
-        .filter_map(|e| {
-            let pid = e.file_name().to_str()?.parse::<i32>().ok()?;
-            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-            // after the `(comm)`, which may hold spaces: state ppid pgrp session …
-            let session: i32 = stat.rsplit_once(')')?.1.split_whitespace().nth(3)?.parse().ok()?;
-            if session != sid {
-                return None;
-            }
-            // statm: size resident shared …, in pages
-            std::fs::read_to_string(format!("/proc/{pid}/statm")).ok()?.split_whitespace().nth(1)?.parse::<u64>().ok()
-        })
-        .sum::<u64>()
-        * page
-}
-
 fn disk(path: &Path) -> Option<(u64, u64)> {
     let c = std::ffi::CString::new(path.to_string_lossy().as_bytes()).ok()?;
     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
     (unsafe { libc::statvfs(c.as_ptr(), &mut s) } == 0).then(|| (s.f_blocks as u64 * s.f_frsize as u64, s.f_bavail as u64 * s.f_frsize as u64))
 }
 
+/// a clock that never jumps, for the time between two answers
+fn started() -> std::time::Instant {
+    static AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    *AT.get_or_init(std::time::Instant::now)
+}
+
 pub fn stats(st: &State) -> Res {
-    if !st.headless {
-        return Err("not_headless");
-    }
-    let (total, avail) = mem().ok_or("unsupported")?;
+    // `mem()` stays Linux only: the guard below must not start refusing agents on a Mac
+    #[cfg(target_os = "macos")]
+    let ram = procs::mac_mem();
+    #[cfg(not(target_os = "macos"))]
+    let ram = mem();
+    let (total, avail) = ram.ok_or("unsupported")?;
     let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let (saran, mentok) = limits(total);
-    let panes: Vec<Value> = st.panes.lock().unwrap().iter().filter_map(|(id, p)| Some(json!({"pane": id, "rss": session_rss(p.terminal().ok()?.sid)}))).collect();
+    // the lock is let go before the process table is read
+    let roots: Vec<(u64, i32)> = st.panes.lock().unwrap().iter().filter(|(_, p)| !p.exited.load(Ordering::Relaxed)).map(|(id, p)| (*id, match &p.kind {
+        PaneKind::Terminal(t) => t.sid,
+        PaneKind::Structured(cc) => cc.pid.load(Ordering::Acquire),
+    })).filter(|(_, root)| *root > 0).collect();
+    let all = procs::all();
+    let sums = procs::by_root(&all, &roots.iter().map(|r| r.1).collect::<Vec<_>>());
+    let panes: Vec<Value> = roots.iter().map(|(id, root)| json!({"pane": id, "rss": sums[root].0, "cpu_ms": sums[root].1})).collect();
+    let (own_rss, own_cpu) = procs::one(&all, std::process::id() as i32);
     // the home folder's filesystem; a provider that shows the parent machine's disk here makes this number too large
     let disk = std::env::var_os("HOME").and_then(|h| disk(Path::new(&h)));
     let load: Option<f64> = std::fs::read_to_string("/proc/loadavg").ok().and_then(|l| l.split_whitespace().next()?.parse().ok());
@@ -82,6 +79,11 @@ pub fn stats(st: &State) -> Res {
         "swap": {"total": field(&meminfo, "SwapTotal").unwrap_or(0) * 1024, "free": field(&meminfo, "SwapFree").unwrap_or(0) * 1024},
         "disk": disk.map(|(t, a)| json!({"total": t, "available": a})),
         "load": load,
+        // counters: a client that asks twice gets the share in between (`at` and `cpu_ms` are in ms)
+        "cpu": procs::machine_cpu().map(|(busy, total)| json!({"busy": busy, "total": total})),
+        "cores": thread::available_parallelism().map_or(1, |n| n.get()),
+        "at": started().elapsed().as_millis() as u64,
+        "daemon": {"rss": own_rss, "cpu_ms": own_cpu},
         "agents": {"suggested": saran, "max": mentok},
         "panes": panes,
         "asleep": st.asleep.lock().unwrap().len(),

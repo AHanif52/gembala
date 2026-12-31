@@ -4145,6 +4145,11 @@ fn host_tidurin_pane_yang_hidup() {
     assert!(x.hello(1, a).get("result").is_some());
     let made = x.call("pane.create", json!({"cwd": dir.display().to_string(), "workspace": "kebun"}))["result"].clone();
     let (pane, key) = (made["pane"].clone(), made["hist"].clone());
+    // FR-119 (TECH 70.2): what the machine and the pane use, on macOS too; sizes and times only
+    let s = x.call("host.stats", json!({}))["result"].clone();
+    assert!(s["ram"]["total"].as_u64() > s["ram"]["available"].as_u64() && s["cpu"]["busy"].as_u64() > Some(0) && s["daemon"]["rss"].as_u64() > Some(0), "{s}");
+    let p = s["panes"][0].as_object().unwrap();
+    assert!(p["pane"] == pane && p["rss"].as_u64() > Some(0) && p["cpu_ms"].is_u64() && p.len() == 3, "{s}");
     assert_eq!(x.call("host.sleep", json!({"pane": 999}))["error"]["code"], "no_such_pane");
     assert_eq!(x.call("host.sleep", json!({"pane": pane}))["result"]["key"], key);
     let asleep = x.call("host.panes", json!({}))["result"]["asleep"].clone();

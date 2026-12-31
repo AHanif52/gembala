@@ -20,6 +20,7 @@ mod os;
 mod omp_rpc;
 mod outbox;
 mod pair;
+mod procs;
 mod profile;
 mod pty;
 mod recipe;

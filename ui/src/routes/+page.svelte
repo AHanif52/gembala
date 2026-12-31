@@ -10,6 +10,8 @@ import changelog from "../../../CHANGELOG.md?raw";
 import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew";
   import Sidebar from "$lib/Sidebar.svelte";
   import { AGENTS, GLYPH, type Tab, type Ws } from "$lib/sidebar";
+  import { loadOf, sum, type Load, type Stats, type Use } from "$lib/load";
+  import LoadCard from "$lib/LoadCard.svelte";
   import Changes from "$lib/Changes.svelte";
   import MdPanel from "$lib/MdPanel.svelte";
   import { canSwitch, fileKind } from "$lib/md";
@@ -44,7 +46,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { KINDS, actKey, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind } from "$lib/notice";
   import { frontCard, needPanes, needRows, type GateNeed, type HeldNeed, type MsgNeed, type NeedRow, type OpenNeed, type PaneNeed, type ReplyNeed, type StuckNeed } from "$lib/attention";
   import type { UsageRow } from "$lib/usage";
-  import { cleanGrid, crossLink, GRID_MAX, type GridLine, gridInsert, gridLines, gridMove, gridRatio, gridRects, needsUser, ownerDot, relRows, splitRows, subtabRows, type HelperDot } from "$lib/subtabs";
+  import { cleanGrid, crossLink, GRID_MAX, type GridLine, gridInsert, gridLines, gridMove, gridRatio, gridRects, ownerDot, relRows, splitRows, subtabRows, type HelperDot } from "$lib/subtabs";
   import { resolveLang, waitingReasonKey } from "$lib/i18n";
   import { errText, i18n, loc, t as tt, tn as ttn, tOr } from "$lib/i18n/state.svelte";
   import type { Key } from "$lib/i18n";
@@ -86,6 +88,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     login?: string; // FR-61: "log in to account …" card after the Login button
     saver?: boolean; // FR-27: the token saver is on for this pane (badge in the head)
     subagents?: number; // FR-101 item 1: subagents running, from Claude's SubagentStart/SubagentStop hooks (daemon count)
+    model?: string; // FR-116 stage 2 (TECH 73): from the agent's status line, or what the pane was opened with
+    effort?: string;
+    ctx?: number; // context used, 0-100
     kind?: "commandcode"; // structured pane (no PTY); absent = terminal
     under?: number; // FR-107: the shell pane hidden under this structured pane (not in the tab tree); it comes back when this one closes
     ccModel?: string; // PLAN-CC-PANE: model/effort of the next structured run (empty = profile default)
@@ -340,7 +345,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   // FR-101 item 1: a hand-split tab lists its agents and busy shells; a helper hangs under the pane that opened it
   const splitOf = (t: Tab) => (t.parent ? null : splitRows(panes(t.tree), (p) => !!paneAgent(p), (p) => !!meta[p]?.busy || meta[p]?.status === "blocked"));
   const helperRows = (w: Ws) =>
-    subtabRows(w.tabs, (t) => t.id === tab?.id || needsUser(helperDot(t)) || helperDot(t) === "done", (t, p) => (simple ? 0 : (meta[p ?? t.focus]?.subagents ?? 0)), splitOf);
+    subtabRows(w.tabs, (t) => t.id === tab?.id, (t, p) => (simple ? 0 : (meta[p ?? t.focus]?.subagents ?? 0)), splitOf);
   // FR-101 (4): only tabs on screen hold an xterm; every other tab is detached (the daemon keeps its panes and history),
   // so opening a tab re-attaches it from the daemon snapshot — scroll position and selection start fresh (TECH 24).
   // Phase 2: message drawer, manual send, message engine data from the daemon
@@ -3385,13 +3390,59 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const panes = Object.entries(meta).map(([id, { waitingShell, reason, ...pane }]) => [id, pane] as const);
     const layout = { version: 1, boot, at, side: sideW, panel: panelW, hosts, workspaces: wss, panes: Object.fromEntries(panes) };
     if (!wss.length || !boot) return;
-    const key = JSON.stringify({ ...layout, panes: panes.map(([id, { busy, shell, status, since, git, limit, limitAt, loginStep, subagents, ended, ...p }]) => [id, p]) });
+    const key = JSON.stringify({ ...layout, panes: panes.map(([id, { busy, shell, status, since, git, limit, limitAt, loginStep, subagents, ended, model, effort, ctx, ...p }]) => [id, p]) });
     if (key === savedKey) return;
     savedKey = key;
     const body = JSON.stringify(layout);
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => call("layout.save", { layout: JSON.parse(body) }).catch(() => {}), 500);
   });
+
+  /// FR-116 stage 2: null = unknown, and then the card leaves it out
+  function onPaneMeta(p: number, i: { model?: string | null; effort?: string | null; ctx?: number | null }) {
+    const m = meta[p];
+    if (!m) return;
+    if (m.model !== (i.model || undefined)) m.model = i.model || undefined;
+    if (m.effort !== (i.effort || undefined)) m.effort = i.effort || undefined;
+    if (m.ctx !== (i.ctx ?? undefined)) m.ctx = i.ctx ?? undefined;
+  }
+
+  // FR-119 item 3 (TECH 70.2): what each machine is busy with ("" = this Mac), read every 5 s while the sidebar shows it.
+  // Sederhana shows none, so nothing is read there. A daemon without `host.stats` simply has no numbers.
+  let loads = $state<Record<string, Load>>({});
+  let trails = $state<Record<string, { cpu: number; ram: number }[]>>({}); // 2 minutes = 24 answers
+  let loadOpen = $state<string | null>(null);
+  let appUse = $state<Use>({ cpu: null, rss: 0 }); // Gembala's own window: only read while the card of this Mac is open
+  let rawStats: Record<string, Stats> = {};
+  async function readLoads() {
+    if (document.hidden) return;
+    const names = ["", ...hosts.filter((h) => hostState[h.name] === "ok").map((h) => h.name)];
+    for (const k of Object.keys(loads)) if (!names.includes(k)) delete loads[k], delete rawStats[k], delete trails[k];
+    await Promise.all(names.map(async (k) => {
+      const s: Stats | null = await (k ? call("host.stats", {}, k) : call("host.stats")).catch(() => null);
+      if (!s?.ram || !Array.isArray(s.panes)) return;
+      const l = loadOf(rawStats[k] ?? null, s);
+      rawStats[k] = s;
+      loads[k] = l;
+      if (l.cpu !== null) trails[k] = [...(trails[k] ?? []), { cpu: l.cpu, ram: (l.used / l.total) * 100 }].slice(-24);
+    }));
+    if (loadOpen === "") {
+      const rows = (await invoke<{ role: string; rss_kb: number; cpu: number }[]>("proc_list").catch(() => [])).filter((r) => r.role !== "daemon" && r.role !== "pane");
+      appUse = { rss: rows.reduce((a, r) => a + r.rss_kb * 1024, 0), cpu: rows.reduce((a, r) => a + r.cpu, 0) / (rawStats[""]?.cores ?? 1) };
+    }
+  }
+  $effect(() => {
+    if (!sidebar || simple || !boot) return void ((loadOpen = null), (loads = {}), (trails = {}), (rawStats = {}));
+    untrack(() => void readLoads());
+    // the first answer has no CPU share yet
+    const soon = setTimeout(readLoads, 1000);
+    const timer = setInterval(readLoads, 5000);
+    return () => (clearTimeout(soon), clearInterval(timer));
+  });
+  function openLoad(name: string | null) {
+    loadOpen = name;
+    if (name === "") void readLoads();
+  }
 
   // folder and process of each pane for the tab title, subtitle, and agent icon (FR-52)
   let batchOk = true; // false once the daemon says it has no `pane.infos`
@@ -3456,6 +3507,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (i.session && meta[p].session !== i.session) meta[p].session = i.session; // FR-68
       if ((i.account ?? "") !== (meta[p].accountName ?? "")) meta[p].accountName = i.account || undefined; // FR-61
       if ((i.subagents ?? 0) !== (meta[p].subagents ?? 0)) meta[p].subagents = i.subagents || undefined; // FR-101 item 1
+      onPaneMeta(p, i);
       if ((i.account_id ?? "") !== (meta[p].accountId ?? "")) meta[p].accountId = i.account_id || undefined; // FR-68
       if ((i.owner_id ?? "") !== (meta[p].owner?.id ?? "")) meta[p].owner = i.owner_id ? { name: i.owner, id: i.owner_id } : undefined;
     }
@@ -3487,6 +3539,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       }
       if (payload.event === "pane.status") onStatus(payload.params.pane, payload.params.status, payload.params.shell, payload.params.reason, payload.params.status_at, payload.params.last);
       // a tab whose xterm is detached has no Tile listening for pane.exit
+      if (payload.event === "pane.meta") onPaneMeta(payload.params.pane, payload.params);
       if (payload.event === "pane.exit" && !tiles[payload.params.pane]) onexit(payload.params.pane);
       // the daemon drops a gone pane's open/close cards before this event: reload them, or the card stays on screen
       if (payload.event === "pane.exit") refreshMsgs();
@@ -3609,7 +3662,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const sideFn = {
     acctOf, addHostWorkspace, addWorkspace, agentLabel, ago, asDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
     dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostName, jumpTo, needCountIn, needIcon,
-    needSub, needTitle, needWho, needWord, newTab, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowParams, saveEdit, sendNow,
+    needSub, needTitle, needWho, needWord, newTab, openLoad, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowParams, saveEdit, sendNow,
     showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, statusParts, tabMenu, tabStatus, title, wsMenu, wsPane,
     newTask: () => (newTask = true),
     openFlow: (wi: number) => {
@@ -3678,8 +3731,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
 {#if sidebar}
   <Sidebar bind:wss bind:editing bind:updOpen {at} {meta} {hosts} {hostGroups} {hostState} {hostTry} {runs} {needList} {order} {rtabs} {showKey}
-    {previews} showPreview={!!ui.sidebar_preview} {labels} {dragging} {latestHelper} {helperTip} asking={!!(confirm || picker || askMode || linkAsk)}
+    {previews} showPreview={!!ui.sidebar_preview} {labels} {loads} {loadOpen} {dragging} {latestHelper} {helperTip} asking={!!(confirm || picker || askMode || linkAsk)}
     mdPane={mdPanel && mdDirty ? mdPanel.pane : null} {simple} full={fullscreen} {now} {upd} {updNew} {appVer} width={sideW} foot={sideFoot} fn={sideFn} />
+  {#if loadOpen !== null && loads[loadOpen]}
+    {@const l = loads[loadOpen]}
+    <LoadCard name={loadOpen || tt("host.thisMac")} load={l} trail={trails[loadOpen] ?? []} own={loadOpen ? l.daemon : sum([l.daemon, appUse])}
+      wss={wss.filter((w) => (w.host ?? "") === loadOpen)} left={left + 10} agentOf={paneAgent} idle={(p) => !stat(p) || stat(p) === "idle"} {title}
+      codeOf={(p) => meta[p]?.name ?? ""} onopen={(o) => o || (loadOpen = null)} onpane={(p) => ((loadOpen = null), jumpTo(p))}
+      onclosepane={(p) => (jumpTo(p), void askClose(p))} />
+  {/if}
 {/if}
 {#if bell}
   <!-- FR-76: bell stays available even when the sidebar is hidden. -->

@@ -13,12 +13,13 @@
   import type { RTab } from "$lib/recipe-builder";
   import type { Host, HostState } from "$lib/remote";
   import { AGENTS, paneState, stageBar, statusCounts, type Tab, type Ws } from "$lib/sidebar";
-  import { crossLink, ownerDot, relRows } from "$lib/subtabs";
+  import { gb, sum, type Load } from "$lib/load";
+  import { crossLink, needsUser, ownerDot, relRows } from "$lib/subtabs";
   import { noteLines, upgradeCmd, type Upd } from "$lib/update";
 
   let {
     wss = $bindable(), editing = $bindable(), updOpen = $bindable(),
-    at, meta, hosts, hostGroups, hostState, hostTry, runs, needList, order, rtabs, showKey, previews, showPreview, labels, dragging,
+    at, meta, hosts, hostGroups, hostState, hostTry, runs, needList, order, rtabs, showKey, previews, showPreview, labels, loads, loadOpen, dragging,
     latestHelper, helperTip, asking, mdPane, simple, full, now, upd, updNew, appVer, width, foot, fn,
   }: {
     wss: Ws[];
@@ -38,6 +39,8 @@
     previews: Record<number, string>;
     showPreview: boolean;
     labels: Record<number, string>; // FR-69: what the agent says it is doing
+    loads: Record<string, Load>; // CPU and memory per machine ("" = this Mac); empty in Sederhana
+    loadOpen: string | null; // whose load card is open
     dragging: { kind: "tab" | "ws"; wi: number; ti: number; over: { wi: number; ti: number }; line: { top: number; left: number; width: number } } | null;
     latestHelper: { id: string; parent: string } | null;
     helperTip: boolean;
@@ -58,7 +61,7 @@
   const {
     acctOf, addHostWorkspace, addWorkspace, agentLabel, ago, asDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
     dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostName, jumpTo, needCountIn, needIcon,
-    needSub, needTitle, needWho, needWord, newTab, newTask, openFlow, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowParams, saveEdit, sendNow,
+    needSub, needTitle, needWho, needWord, newTab, newTask, openFlow, openLoad, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowParams, saveEdit, sendNow,
     showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, statusParts, tabMenu, tabStatus, title, wsMenu, wsPane,
   } = fn;
   const ws = $derived(wss[at.ws]);
@@ -78,7 +81,12 @@
     if ((!st || st === "idle") && !seen) return { st: "", text: paneAgent(p) ? tt("side.idle") : "" };
     return { st, icon: ICON[seen ? "done" : st], text: simple ? (st === "blocked" ? needWord(p) : `${word} ${age}`.trim()) : age || word };
   }
-  const boxDot = (p: number, dot: string) => (meta[p]?.limit && dot !== "blocked" && dot !== "approve" ? "stuck" : dot);
+  const pc = (n: number | null) => (n === null ? "" : `${Math.round(n)}%`);
+  /// "2 working, 1 done": the helpers that don't need a look, in one line
+  const calm = (kids: Tab[]) => statusCounts(kids.map((k) => stateOf(k.focus))).counts.map((c) => tt(`side.n.${c.word}`, { n: c.n })).join(", ");
+  /// CPU of everything a workspace runs; only worth a mark when the machine feels it
+  const heavy = (w: Ws) => sum(w.tabs.flatMap((t) => panes(t.tree)).map((p) => loads[w.host ?? ""]?.panes[p]).filter((u) => !!u)).cpu ?? 0;
+  const boxDot =(p: number, dot: string) => (meta[p]?.limit && dot !== "blocked" && dot !== "approve" ? "stuck" : dot);
   const code = (p: number, name: string) => (simple ? "" : [meta[p]?.name && meta[p].name !== name ? meta[p].name : "", meta[p]?.busy && !paneAgent(p) ? meta[p].busy : ""].filter(Boolean).join(" · "));
   /// everything the row has no room for: folder, branch, account, process, shortcut
   function tip(p: number, name: string, root: string, key = "") {
@@ -125,7 +133,7 @@
         </span>
         {#if o.link}<span class="away" role="img" title={tt("rel.link", { from: o.link.from, to: o.link.to })} aria-label={tt("rel.link", { from: o.link.from, to: o.link.to })}><Icon name={o.link.host && o.link.to === tt("host.thisMac") ? "laptop" : "server"} size={11} /></span>{/if}
         {#if o.subs}<span class="away" title={ttn("rel.subagents", o.subs)}><Icon name="bot" />{o.subs}</span>{/if}
-        {#if o.kids}
+        {#if o.kids && (o.open || sp)}
           {@const toggle = (e: Event) => (e.preventDefault(), e.stopPropagation(), (t.helpersOpen = !o.open))}
           <span class="fold relchip" role="button" tabindex="0" aria-expanded={!!o.open} aria-label={tt("rel.toggle", { n: o.kids })} title={tt("rel.toggle", { n: o.kids })}
             onpointerdown={(e) => e.stopPropagation()} ondblclick={(e) => e.stopPropagation()} onclick={toggle} onkeydown={(e) => (e.key === "Enter" || e.key === " ") && toggle(e)}>{o.kids}<Icon name={o.open ? "down" : "right"} size={10} /></span>
@@ -138,6 +146,16 @@
           onclick={(e) => (e.stopPropagation(), closeTabs(wi, [t]))} onkeydown={(e) => e.key === "Enter" && closeTabs(wi, [t])}><Icon name="x" size={12} /></span>
       </span>
       {#if card && text}<span class="task">{text}</span>{/if}
+      {#if card && !simple}
+        {@const m = meta[p]}
+        {@const u = loads[w.host ?? ""]?.panes[p]}
+        <!-- FR-119 item 2: a value nobody reported is left out, never guessed -->
+        {#if ag && (m?.model || m?.ctx !== undefined)}
+          <span class="facts">{#if m.model}<span class="model">{m.model}{m.effort ? ` ${m.effort}` : ""}</span>{/if}
+            {#if m.ctx !== undefined}<span class="ctx" aria-hidden="true"><i style:width="{m.ctx}%"></i></span><span>{tt("side.ctx", { n: m.ctx })}</span>{/if}</span>
+        {/if}
+        {#if u}<span class="facts"><Icon name="cpu" size={11} />{#if u.cpu !== null}<span>CPU {pc(u.cpu)}</span>{/if}<span>RAM {gb(u.rss, loc())}</span></span>{/if}
+      {/if}
     {/if}
   </button>
 {/snippet}
@@ -167,6 +185,10 @@
         <div class="hostg" class:later={!!g.key}>
           <Icon name={g.key ? "server" : "laptop"} size={11} /><span class="hname" title={g.key}>{g.name}</span>
           {#if g.key && st === "ok"}<i class="up" title={tt("host.on")}></i>{:else if g.key}<span class="hst" title={hostTry[g.key]?.why}><Icon name="cut" size={11} />{st === "connecting" ? tt("host.connecting") : st === "outdated" ? tt("host.outdated") : tt("side.cut")}</span>{/if}
+          {#if loads[g.key]}
+            {@const l = loads[g.key]}
+            <button class="hload" title={tt("side.load", { name: g.name })} aria-expanded={loadOpen === g.key} onclick={() => openLoad(loadOpen === g.key ? null : g.key)}>{#if l.cpu !== null}<span>CPU {pc(l.cpu)}</span>{/if}<span>{gb(l.used, loc())}</span></button>
+          {/if}
           <button class="hadd" title={g.key ? tt("host.addWs") : tt("side.addWs")} aria-label={g.key ? tt("host.addWs") : tt("side.addWs")} disabled={st !== "ok"} onclick={() => (g.key ? addHostWorkspace(g.key) : addWorkspace())}><Icon name="plus" /></button>
         </div>
         {#if g.key && st !== "ok" && st !== "connecting"}
@@ -199,6 +221,7 @@
                   <span class="wsgit">{ttn("side.tabs", w.tabs.length)}</span>
                 {/if}
                 <span class="wsend">
+                  {#if w.collapsed && heavy(w) >= 20}<span class="hot"><Icon name="cpu" size={11} />{pc(heavy(w))}</span>{/if}
                   {#if need}<span class="need" title={tt("need.inWs", { n: need })}><Icon name="hand" size={11} />{need}</span>{/if}
                   <!-- FR-44: a folded workspace still shows who is in it and what they are doing -->
                   {#if w.collapsed && !simple}{#each w.tabs.slice(0, 4) as t (t.id)}{@const st = tabStatus(t)}<span class="mini-a" title={title(t)}><AgentBox agent={paneAgent(t.focus)} dot={paneAgent(t.focus) || st ? boxDot(t.focus, asDot(st)) : ""} off={paneCut(t.focus)} /></span>{/each}{#if w.tabs.length > 4}<span>+{w.tabs.length - 4}</span>{/if}{/if}
@@ -226,6 +249,17 @@
                     subs: simple || splitOf(t) ? 0 : (meta[t.focus]?.subagents ?? 0), key: n >= 0 && n < 9 ? combo(`tab.goto.${n + 1}`) : "",
                     link: crossLink({ ws: w.name, host: w.host ?? tt("host.thisMac") }, { ws: w.name, host: hostName(t.focus) }),
                   })}
+                  {#if kids.length && !row.open && !splitOf(t)}
+                    <!-- FR-119 item 2: folded, a helper that needs the user keeps its own row; the others share one line -->
+                    {@const rest = kids.filter((k) => !needsUser(helperDot(k)))}
+                    <div class="rel">
+                      {#each kids.filter((k) => needsUser(helperDot(k))) as k (k.id)}{@render tabRow(w, wi, k, true, { dot: helperDot(k), link: relLink(w, t.focus, k.focus) })}{/each}
+                      {#if rest.length}
+                        <button class="quiet sum" aria-expanded="false" title={tt("rel.toggle", { n: kids.length })} onclick={() => (t.helpersOpen = true)}>
+                          {#each rest.slice(0, 3) as k (k.id)}<AgentBox agent={paneAgent(k.focus)} dot={boxDot(k.focus, helperDot(k))} off={paneCut(k.focus)} />{/each}<span class="calm">{calm(rest)}</span><Icon name="right" /></button>
+                      {/if}
+                    </div>
+                  {/if}
                   {#if latestHelper?.parent === t.id && !asking}
                     <div class="helper-tip" role="status">
                       {helperTip ? tt("helper.tip", { name: title(t), key: combo("tab.helper.next") }) : tt("helper.ready")}
@@ -514,6 +548,27 @@
     border-radius: 50%;
     background: var(--tx-green);
   }
+  .hload {
+    display: flex;
+    flex: none;
+    gap: 8px;
+    margin: 0 -4px;
+    padding: 2px 4px;
+    border-radius: 4px;
+    font-variant-numeric: tabular-nums;
+  }
+  .hload:hover,
+  .hload[aria-expanded="true"] {
+    background: var(--line);
+    color: var(--fg);
+  }
+  .hot {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--fg);
+    font-weight: 500;
+  }
   .hadd,
   .wsadd {
     display: grid;
@@ -787,6 +842,43 @@
     -webkit-line-clamp: 2;
     line-clamp: 2;
     line-height: 1.35;
+  }
+  .facts {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--muted);
+    font-size: 11px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .model {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ctx {
+    flex: 1;
+    min-width: 24px;
+    height: 4px;
+    overflow: hidden;
+    border-radius: 2px;
+    background: var(--rail);
+  }
+  .ctx i {
+    display: block;
+    height: 100%;
+    border-radius: 2px;
+    background: var(--tx-blue);
+  }
+  .sum {
+    gap: 7px;
+    font-size: 11px;
+  }
+  .calm {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   /* FR-52: tab color = thin line on the left */
   .tab.red { box-shadow: inset 3px 0 0 #ef4444; }
