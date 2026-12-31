@@ -4700,6 +4700,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div class="confirm tpldlg" role="dialog" aria-label={tt("tpl.title")} tabindex="-1" onkeydown={(e) => e.key === "Escape" && (tpl = null)}>
       <span class="thd"><b>{tt("tpl.title")}</b><button class="mini" onclick={() => (tpl = null)} aria-label={tt("common.close")}>×</button></span>
+      <span class="m">{tt("tpl.sub")}</span>
       <div class="tpls">
         {#each TEMPLATES as t, i (t.key)}
           <button class="tplc" class:on={tpl.t === i} onclick={() => pickTemplate(i)}><span>{tt(`tpl.${t.key}` as Key)}</span><span class="m">{tt(`tpl.${t.key}Desc` as Key)}</span></button>
@@ -4709,17 +4710,21 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         <textarea class="edit" bind:value={tpl.task} rows="2" maxlength="4000" placeholder={tt("tpl.taskPh")}></textarea>
         <small class="m">{tt("tpl.taskSub")}</small>
       </label>
+      <!-- FR-119 pen 73: one row per role: agent icon, role and pane name, its limit underneath, agent picker on the right -->
+      <b class="rhead">{tt("tpl.who")}</b>
       <div class="roles">
-        <div class="rrow rh"><span>{tt("tpl.role")}</span><span>Agent</span><span>{tt("tpl.limit")}</span><span>{tt("pane.name")}</span></div>
         {#each tpl.rows as r, i (i)}
           {@const lim = limitOf(r.role, r.prof)}
+          {@const ag = startProfiles[r.prof]?.agent ?? ""}
           <div class="rrow">
-            <span>{roleLabel(r.label)}</span>
-            <select class="edit" bind:value={r.prof}>
-              {#each startProfiles as p, j (p.key)}<option value={j}>{GLYPH[p.agent] ?? "›"} {p.label}</option>{/each}
+            <span class="aico {ag}" aria-hidden="true">{GLYPH[ag] ?? "›"}</span>
+            <span class="rwho">
+              <span class="rtop"><b>{roleLabel(r.label)}</b><input class="rname" bind:value={r.name} aria-label={tt("pane.name")} spellcheck="false" autocapitalize="off" /></span>
+              <span class="lim {lim}" title={!simple && lim === "lock" ? "--disallowedTools" : ""}>{lim === "lock" ? "🔒" : lim === "warn" ? "⚠" : "✎"} {tt(`tpl.lim.${lim}`)}</span>
+            </span>
+            <select class="edit" bind:value={r.prof} aria-label={tt("tpl.role")}>
+              {#each startProfiles as p, j (p.key)}<option value={j}>{p.label}</option>{/each}
             </select>
-            <span class="lim {lim}" title={!simple && lim === "lock" ? "--disallowedTools" : ""}>{tt(`tpl.lim.${lim}`)}</span>
-            <input class="edit" bind:value={r.name} spellcheck="false" autocapitalize="off" />
           </div>
         {/each}
       </div>
@@ -6703,29 +6708,55 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   .tplc.on {
     border-color: var(--accent);
-    background: rgba(59, 130, 246, 0.1);
+    background: var(--pri-bg);
   }
   .roles {
     border: 1px solid var(--line);
-    border-radius: 6px;
+    border-radius: 10px;
     overflow: hidden;
+  }
+  .rhead {
+    font-size: 13px;
   }
   .rrow {
     display: grid;
-    grid-template-columns: 90px 190px 1fr 110px;
+    grid-template-columns: 18px 1fr 180px;
     align-items: center;
-    gap: 10px;
-    padding: 6px 10px;
+    gap: 12px;
+    padding: 10px 14px;
     border-top: 1px solid var(--line);
-    font-size: 12px;
   }
-  .rrow.rh {
+  .rrow:first-child {
     border-top: 0;
-    background: rgba(255, 255, 255, 0.03);
+  }
+  .rrow .rwho {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .rrow .rtop {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .rrow .rname {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
     color: var(--muted);
+    font: 12px "SF Mono", Menlo, monospace;
+    outline: none;
+  }
+  .rrow .rname:focus {
+    color: var(--fg);
   }
   .rrow .edit {
     min-width: 0;
+    font-size: 12px;
+  }
+  .rrow .lim {
     font-size: 12px;
   }
   .lim.lock {
