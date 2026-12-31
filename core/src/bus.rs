@@ -391,6 +391,14 @@ impl Engine {
         self.queues.get(&to).map_or(0, VecDeque::len)
     }
 
+    /// FR-125: messages that need this pane alive: queued for or from it, waiting on a card of the user, a request it has not answered, a reply it waits for
+    pub fn involved(&self, pane: u64) -> bool {
+        self.queues.values().flatten().any(|q| q.msg.to == pane || q.msg.from == pane)
+            || self.limbo.as_ref().is_some_and(|m| m.to == pane || m.from == pane)
+            || self.pending.iter().chain(self.opens.iter().map(|o| &o.msg)).chain(self.closes.iter().map(|c| &c.msg)).any(|m| m.to == pane || m.from == pane)
+            || self.groups.iter().any(|g| g.members.iter().any(|x| x.fin == Fin::Waiting && (g.owner == pane || x.to == pane)))
+    }
+
     pub fn overdue_replies(&mut self) -> Vec<Msg> {
         let old: Vec<Msg> = self.undelivered_replies.values().filter(|m| m.at.elapsed().is_ok_and(|age| age > Duration::from_secs(120))).cloned().collect();
         old.into_iter().filter(|m| self.reply_alerted.insert(m.id.clone())).collect()
@@ -541,6 +549,18 @@ mod tests {
 
     fn waiting(e: &Engine, to: u64, age: Duration) -> Option<&Msg> {
         e.open_requests(to, age).into_iter().next()
+    }
+
+    #[test]
+    fn pane_in_a_conversation_is_involved() {
+        let mut e = Engine::default();
+        let m = msg("m1", 0);
+        assert!(!e.involved(m.to) && !e.involved(m.from));
+        e.queues.entry(m.to).or_default().push_back(Queued { msg: m.clone(), since: Instant::now(), approved: false });
+        assert!(e.involved(m.to) && e.involved(m.from) && !e.involved(999));
+        e.queues.clear();
+        e.track(&m); // typed in, answer still open
+        assert!(e.involved(m.to) && e.involved(m.from));
     }
 
     fn msg(id: &str, hop: u32) -> Msg {

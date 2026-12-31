@@ -625,6 +625,27 @@ fn info_dan_hentikan_proses() {
     assert!(ui.call("pane.list", json!({}))["result"].as_array().unwrap().contains(&json!(pane)), "shell pane tetap hidup");
 }
 
+/// FR-125 (TECH 68.2): out of memory, the kernel takes a pane's process before the daemon. The pane shell gets 500 and
+/// everything in it inherits that; the daemon keeps the value it was started with.
+#[cfg(target_os = "linux")]
+#[test]
+fn pane_mati_duluan_saat_ram_habis() {
+    let adj = |pid: &str| std::fs::read_to_string(format!("/proc/{pid}/oom_score_adj")).unwrap().trim().to_string();
+    let d = start("oom");
+    let mut ui = Cli::ui(&d);
+    let out = d.dir.join("oom-anak");
+    // `sh -c` = a grandchild of the pane shell, where an agent sits
+    let cmd = format!("sh -c 'cat /proc/self/oom_score_adj' > '{0}.tmp' && mv '{0}.tmp' '{0}'", out.display());
+    ui.call("pane.create", json!({"cmd": cmd}));
+    let t0 = Instant::now();
+    while !out.exists() {
+        assert!(t0.elapsed() < Duration::from_secs(20), "the pane command never ran");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(std::fs::read_to_string(&out).unwrap().trim(), "500");
+    assert_eq!(adj(&d.child.id().to_string()), adj("self"), "the daemon's own value must not change");
+}
+
 fn exited_within(d: &mut Daemon, within: Duration) -> bool {
     let t0 = Instant::now();
     while t0.elapsed() < within {
@@ -872,7 +893,8 @@ fn baris_terlalu_panjang_ditutup() {
     let mut ui = Cli::ui(&d);
     let big = format!("{{\"id\":1,\"method\":\"layout.save\",\"params\":{{\"layout\":{{\"x\":\"{}\"}}}}}}\n", "x".repeat(17 * 1024 * 1024));
     let _ = ui.w.write_all(big.as_bytes());
-    let v = ui.recv();
+    // an event (`update.changed`) may come first
+    let v = std::iter::repeat_with(|| ui.recv()).find(|v| v.get("event").is_none()).unwrap();
     assert_eq!(v["error"]["code"], "line_too_long", "{v}");
     let mut rest = String::new();
     assert_eq!(ui.r.read_line(&mut rest).unwrap_or(0), 0, "koneksi harus ditutup");
@@ -4014,7 +4036,10 @@ impl Bridge {
     fn call(&mut self, method: &str, params: Value) -> Value {
         self.id += 1;
         let req = json!({"id": self.id, "method": method, "params": params});
-        writeln!(self.child.stdin.as_mut().unwrap(), "{req}").unwrap();
+        // the bridge may be gone already when the daemon ended this session: the same answer as a closed one
+        if writeln!(self.child.stdin.as_mut().unwrap(), "{req}").is_err() {
+            return Value::Null;
+        }
         loop {
             let mut l = String::new();
             if self.r.read_line(&mut l).unwrap_or(0) == 0 {
@@ -4108,6 +4133,236 @@ fn ssh_bridge_pairing() {
     assert_ne!(ok.call("pair.list", json!({}))["result"]["fp"], fp); // b was approved since `fp`
 
     let _ = ok.call("daemon.stop", json!({}));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// FR-125 (TECH 68.3): `host.sleep` frees a running pane and keeps what wakes it: gone from the pane list, listed
+/// asleep (also after a restart of the daemon), and back under the same history key and name.
+#[test]
+fn host_tidurin_pane_yang_hidup() {
+    let dir = std::env::temp_dir().join(format!("gbl-{}-hostsleep", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let a = "00000000000000a1";
+    assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
+    let mut x = Bridge::open(&dir);
+    assert!(x.hello(1, a).get("result").is_some());
+    let made = x.call("pane.create", json!({"cwd": dir.display().to_string(), "workspace": "kebun"}))["result"].clone();
+    let (pane, key) = (made["pane"].clone(), made["hist"].clone());
+    assert_eq!(x.call("host.sleep", json!({"pane": 999}))["error"]["code"], "no_such_pane");
+    assert_eq!(x.call("host.sleep", json!({"pane": pane}))["result"]["key"], key);
+    let asleep = x.call("host.panes", json!({}))["result"]["asleep"].clone();
+    assert_eq!((&asleep[0]["key"], &asleep[0]["state"], &asleep[0]["name"]), (&key, &json!("tidur"), &made["name"]), "{asleep}");
+    // asleep twice is not a thing: the pane is closing or gone
+    assert_eq!(x.call("host.sleep", json!({"pane": pane}))["error"]["code"], "no_such_pane");
+    let t0 = Instant::now();
+    while x.call("pane.list", json!({}))["result"] != json!([]) {
+        assert!(t0.elapsed() < Duration::from_secs(10), "the slept pane never closed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // its exit did not take the record with it
+    let file = std::fs::read_to_string(dir.join("cfg/panes.json")).unwrap();
+    assert!(file.contains(key.as_str().unwrap()), "{file}");
+    let woke = x.call("host.wake", json!({"key": key}))["result"].clone();
+    assert_eq!((&woke["hist"], &woke["name"]), (&key, &made["name"]), "{woke}");
+    assert_eq!(x.call("host.panes", json!({}))["result"]["asleep"], json!([]));
+    let _ = x.call("daemon.stop", json!({}));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// FR-127, SEC-46: a console gets in with the code only, five tries, never from a pane; it has its own few methods; a new
+/// code, "off" and a kick end it at once and the pane keeps running at its old size.
+#[test]
+fn host_console_kode_dan_hak() {
+    let dir = std::env::temp_dir().join(format!("gbl-{}-console", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let a = "00000000000000a1";
+    assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
+    let mut ui = Bridge::open(&dir);
+    assert!(ui.hello(1, a).get("result").is_some());
+    let enter = |code: Value| {
+        let mut c = Bridge::open(&dir);
+        let r = c.call("hello", json!({"proto": 1, "client": "console", "code": code, "from": "10.0.0.9"}));
+        (c, r)
+    };
+    let err = |code: Value| enter(code).1["error"]["code"].as_str().unwrap_or("in").to_string();
+    // off until the app turns it on
+    assert_eq!(err(json!("x")), "console_off");
+    let made = ui.call("pane.create", json!({"workspace": "kebun", "rows": 40, "cols": 120}))["result"].clone();
+    let on = ui.call("console.enable", json!({"lang": "id"}))["result"].clone();
+    let code = on["code"].as_str().unwrap().to_string();
+    assert_eq!(code.split(' ').count(), 6);
+    let file = std::fs::read_to_string(dir.join("cfg/console.json")).unwrap();
+    assert!(!file.contains(code.split(' ').next().unwrap()) && !on["status"].to_string().contains(&code), "{file}");
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(dir.join("cfg/console.json")).unwrap().permissions()) & 0o777, 0o600);
+    // asking without a code is not a try
+    for _ in 0..7 {
+        assert_eq!(err(Value::Null), "code_required");
+    }
+    // the right code from inside a pane (a pane's env drops GEMBALA_*: without these it would reach the user's own daemon)
+    let out = dir.join("dalam.txt");
+    let cmd = format!("(printf '%s\\n' '{}'; sleep 2) | GEMBALA_RUNDIR='{}' GEMBALA_CONFIG='{}/cfg/config.toml' {} bridge > {}", json!({"id": 1, "method": "hello", "params": {"proto": 1, "client": "console", "code": code}}), dir.display(), dir.display(), env!("CARGO_BIN_EXE_gembala"), out.display());
+    ui.call("pane.create", json!({"cmd": cmd, "workspace": "kebun"}));
+    let t0 = Instant::now();
+    while !std::fs::read_to_string(&out).unwrap_or_default().contains("in_pane") {
+        assert!(t0.elapsed() < Duration::from_secs(15), "{}", std::fs::read_to_string(&out).unwrap_or_default());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let (mut c, r) = enter(json!(format!(" {} ", code.to_uppercase().replace(' ', "-"))));
+    assert_eq!(r["result"]["lang"], "id", "{r}");
+    let l = c.call("console.list", json!({}))["result"].clone();
+    assert!(l["panes"].as_array().unwrap().iter().any(|p| p["name"] == made["name"]), "{l}");
+    for m in ["config.set", "pair.approve", "console.enable", "console.disable", "console.status", "pane.create", "pane.close", "pane.list", "host.sleep", "host.forget", "cc.attach", "msg.list"] {
+        assert_eq!(c.call(m, json!({"pane": made["pane"]}))["error"]["code"], "not_allowed", "{m}");
+    }
+    // open it: this terminal's size, typing works, the app sees who and where
+    let r = c.call("pane.attach", json!({"pane": made["pane"], "rows": 23, "cols": 80}));
+    assert_eq!((&r["result"]["rows"], &r["result"]["cols"]), (&json!(23), &json!(80)), "{r}");
+    let s = ui.call("console.status", json!({}))["result"]["sessions"].clone();
+    assert_eq!((&s[0]["from"], &s[0]["pane"]), (&json!("10.0.0.9"), &made["pane"]), "{s}");
+    let mark = dir.join("ketik.txt");
+    c.call("pane.write", json!({"pane": made["pane"], "data": B64.encode(format!("echo ya > {}\r", mark.display()))}));
+    let t0 = Instant::now();
+    while !mark.exists() {
+        assert!(t0.elapsed() < Duration::from_secs(10), "typing never reached the pane");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // typing in the app takes the size over, an answer xterm sends by itself doesn't
+    assert_eq!(s[0]["size"], json!({"rows": 23, "cols": 80}), "{s}");
+    ui.call("pane.write", json!({"pane": made["pane"], "data": B64.encode("\x1b[?1;2c")}));
+    assert_eq!(ui.call("console.status", json!({}))["result"]["sessions"][0]["size"]["cols"], 80);
+    ui.call("pane.write", json!({"pane": made["pane"], "data": B64.encode("x")}));
+    assert_eq!(ui.call("console.status", json!({}))["result"]["sessions"][0]["size"], Value::Null);
+    // a kick ends this one; the pane lives on at its old size, and the code still works
+    ui.call("console.kick", json!({"id": s[0]["id"]}));
+    assert!(c.call("console.list", json!({})).get("result").is_none());
+    let t0 = Instant::now();
+    loop {
+        let r = ui.call("pane.attach", json!({"pane": made["pane"]}))["result"].clone();
+        if (&r["rows"], &r["cols"]) == (&json!(40), &json!(120)) { break; }
+        assert!(t0.elapsed() < Duration::from_secs(5), "{r}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (mut c, r) = enter(json!(code));
+    assert!(r.get("result").is_some(), "{r}");
+    // a new code ends the open one and the old code
+    let code2 = ui.call("console.enable", json!({}))["result"]["code"].as_str().unwrap().to_string();
+    assert!(c.call("console.list", json!({})).get("result").is_none());
+    for _ in 0..4 {
+        assert_eq!(err(json!(code)), "bad_code");
+    }
+    assert_eq!(err(json!(code)), "console_locked");
+    assert_eq!(err(json!(code2)), "console_locked");
+    // the file changed behind the daemon's back
+    let code3 = ui.call("console.enable", json!({}))["result"]["code"].clone();
+    std::fs::write(dir.join("cfg/console.json"), &file).unwrap();
+    assert_eq!((err(json!(code)), err(code3)), ("console_changed".into(), "console_changed".into()));
+    ui.call("console.disable", json!({}));
+    assert!(!dir.join("cfg/console.json").exists());
+    assert_eq!(err(json!(code2)), "console_off");
+    let log: String = std::fs::read_dir(dir.join("cfg/audit")).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "jsonl")).map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
+    assert!(log.contains("console_open") && log.contains("console_wrong_code") && !log.contains(&code) && !log.contains(&code2), "{log}");
+    let _ = ui.call("daemon.stop", json!({}));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// FR-125, SEC-4/5: a message may not wake a sleeping pane its sender could not write to. None of these start.
+#[test]
+fn host_pesan_tidak_bangunin_tanpa_izin() {
+    let dir = std::env::temp_dir().join(format!("gbl-{}-hostacl", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let a = "00000000000000a1";
+    assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
+    let rec = |n: u8, name: &str, ws: &str, policy: &str, muted: bool| json!({"key": format!("00000000000000c{n}"), "name": name, "aliases": [], "agent": "claude",
+        "workspace": ws, "cwd": null, "session": null, "status": "idle", "state": "tidur", "since": 1, "policy": policy, "muted": muted, "born": {"profile": "claude"}});
+    let list = [rec(1, "lain", "w2", "auto", false), rec(2, "tolak", "w1", "deny", false), rec(3, "tanya", "w1", "confirm", false), rec(4, "bisu", "w1", "auto", true)];
+    std::fs::write(dir.join("cfg/panes.json"), json!({"panes": list}).to_string()).unwrap();
+    let mut x = Bridge::open(&dir);
+    assert!(x.hello(1, a).get("result").is_some());
+    for (name, code) in [("lain", "acl_denied"), ("tolak", "acl_denied"), ("tanya", "target_asleep"), ("bisu", "target_asleep")] {
+        let out = dir.join(format!("{name}.txt"));
+        let cmd = format!("{} send {name} halo > {} 2>&1", env!("CARGO_BIN_EXE_gembala"), out.display());
+        x.call("pane.create", json!({"cmd": cmd, "workspace": "w1"}));
+        let t0 = Instant::now();
+        while !std::fs::read_to_string(&out).unwrap_or_default().contains(code) {
+            assert!(t0.elapsed() < Duration::from_secs(15), "{name}: {}", std::fs::read_to_string(&out).unwrap_or_default());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    assert_eq!(x.call("host.panes", json!({}))["result"]["asleep"].as_array().map(Vec::len), Some(4));
+    let _ = x.call("daemon.stop", json!({}));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// FR-125 (TECH 68.2): a host's panes outlive its daemon on disk. After a restart they are listed asleep, nothing runs
+/// on its own, and `host.wake` brings one back under the same history key and name.
+#[test]
+fn host_ingat_pane_setelah_daemon_mati() {
+    let dir = std::env::temp_dir().join(format!("gbl-{}-hostpanes", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let a = "00000000000000a1";
+    assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
+    let file = dir.join("cfg/panes.json");
+    let saved = || serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap_or_default()).unwrap_or(Value::Null);
+    // the daemon is gone once its bridge closes
+    let stop = |mut x: Bridge| {
+        let _ = x.call("daemon.stop", json!({}));
+        let t0 = Instant::now();
+        while !x.call("pane.list", json!({})).is_null() {
+            assert!(t0.elapsed() < Duration::from_secs(10), "the daemon never stopped");
+        }
+    };
+
+    let mut x = Bridge::open(&dir);
+    assert!(x.hello(1, a).get("result").is_some());
+    assert_eq!(x.call("host.panes", json!({}))["result"]["asleep"], json!([]));
+    let made = x.call("pane.create", json!({"cwd": dir.display().to_string(), "workspace": "kebun"}))["result"].clone();
+    let (key, name) = (made["hist"].as_str().unwrap().to_string(), made["name"].clone());
+    // written when the pane is made, not at the next 15-second save
+    assert_eq!(saved()["panes"][0]["key"], key.as_str());
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
+    // a pane the user closes is forgotten
+    let gone = x.call("pane.create", json!({}))["result"]["pane"].clone();
+    x.call("pane.close", json!({"pane": gone}));
+    let t0 = Instant::now();
+    while saved()["panes"].as_array().is_none_or(|l| l.len() != 1) {
+        assert!(t0.elapsed() < Duration::from_secs(10), "{}", saved());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    stop(x);
+
+    // restart: listed asleep, not running
+    let mut x = Bridge::open(&dir);
+    assert!(x.hello(1, a).get("result").is_some());
+    let asleep = x.call("host.panes", json!({}))["result"]["asleep"].clone();
+    assert_eq!(asleep.as_array().map(Vec::len), Some(1), "{asleep}");
+    assert_eq!((&asleep[0]["key"], &asleep[0]["state"], &asleep[0]["workspace"]), (&json!(key), &json!("tidur"), &json!("kebun")));
+    assert_eq!(x.call("pane.list", json!({}))["result"], json!([]));
+    let woke = x.call("host.wake", json!({"key": key}))["result"].clone();
+    assert_eq!((&woke["hist"], &woke["name"]), (&json!(key), &name), "{woke}");
+    assert_eq!(x.call("host.panes", json!({}))["result"]["asleep"], json!([]));
+    assert_eq!(x.call("host.wake", json!({"key": key}))["error"]["code"], "no_such_pane");
+    stop(x);
+
+    // an agent that was mid-turn is `keputus`; without a session id it is never started as a new session unasked
+    let k2 = "00000000000000b2";
+    std::fs::write(&file, json!({"panes": [
+        {"key": k2, "name": "claude-1", "agent": "claude", "status": "working", "born": {"profile": "claude"}},
+        {"key": "../x", "born": {}}, {"key": k2}
+    ]}).to_string()).unwrap();
+    let mut x = Bridge::open(&dir);
+    assert!(x.hello(1, a).get("result").is_some());
+    let asleep = x.call("host.panes", json!({}))["result"]["asleep"].clone();
+    assert_eq!(asleep.as_array().map(Vec::len), Some(1), "{asleep}");
+    assert_eq!(asleep[0]["state"], "keputus");
+    assert_eq!(x.call("host.wake", json!({"key": k2}))["error"]["code"], "no_session");
+    assert!(x.call("host.forget", json!({"key": k2})).get("result").is_some());
+    assert_eq!(saved()["panes"], json!([]));
+    stop(x);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

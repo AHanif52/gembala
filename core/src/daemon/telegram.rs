@@ -1586,12 +1586,30 @@ fn send_loop(st: Arc<State>, b: Arc<Bot>, rx: Receiver<Out>) {
     }
 }
 
-/// away = locked or idle (TECH 7e); `GEMBALA_TG_AWAY=1|0` forces it for tests
-fn is_away(mins: u64) -> bool {
+/// FR-125 (TECH 69.5): `user.here`. On the Mac: is the user at it? On a host: the app says so about once a minute.
+pub fn here(st: &State) -> Value {
+    if st.headless {
+        *st.here.lock().unwrap() = Some(Instant::now());
+        return json!({});
+    }
+    json!({"here": !is_away(st, values(st)["telegram"]["away_idle_mins"].as_u64().unwrap_or(5))})
+}
+
+/// two missed minutes: the Mac sleeps, is locked, idle or gone
+fn host_away(seen: Option<Duration>) -> bool {
+    seen.is_none_or(|t| t > Duration::from_secs(150))
+}
+
+/// away = locked or idle (TECH 7e); a host has no keyboard and asks the app (`here`); `GEMBALA_TG_AWAY=1|0` forces it for
+/// tests
+fn is_away(st: &State, mins: u64) -> bool {
     match std::env::var("GEMBALA_TG_AWAY").as_deref() {
         Ok("1") => return true,
         Ok("0") => return false,
         _ => {}
+    }
+    if st.headless {
+        return host_away(st.here.lock().unwrap().map(|t| t.elapsed()));
     }
     let run = |args: &[&str]| Command::new("/usr/sbin/ioreg").args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     locked(&run(&["-n", "Root", "-d", "1"])) || idle_secs(&run(&["-c", "IOHIDSystem", "-d", "4"])).is_some_and(|s| s >= mins * 60)
@@ -1606,7 +1624,7 @@ fn watch(st: Arc<State>, b: Arc<Bot>) {
                 return b.set(&st, "error", "file_changed");
             }
             let mins = values(&st)["telegram"]["away_idle_mins"].as_u64().unwrap_or(5);
-            let away = is_away(mins);
+            let away = is_away(&st, mins);
             if away && !b.away.swap(true, Ordering::Relaxed) {
                 flush(&st, &b);
             }
@@ -3130,6 +3148,7 @@ mod tests {
     fn idle_dan_kunci_dari_ioreg() {
         assert_eq!(idle_secs("    | |     \"HIDIdleTime\" = 74107037708\n"), Some(74));
         assert_eq!(idle_secs("nothing"), None);
+        assert!(host_away(None) && host_away(Some(Duration::from_secs(151))) && !host_away(Some(Duration::from_secs(60))));
         assert!(locked(r#""IOConsoleUsers" = ({"CGSSessionScreenIsLocked"=Yes,"kCGSSessionOnConsoleKey"=Yes})"#));
         assert!(!locked(r#""IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes})"#));
     }

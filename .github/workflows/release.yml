@@ -12,7 +12,27 @@ permissions:
   contents: read
 concurrency: release
 jobs:
+  host-linux:
+    # FR-125 (TECH 68.8 step 1): the static musl daemon for hosts. Built before the app, which carries the sha256 of both
+    # and installs nothing else on a host (TECH 62.7).
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -q && sudo apt-get install -yq musl-tools
+      - run: scripts/host-linux.sh out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: host-${{ matrix.os }}
+          path: out/*
+          if-no-files-found: error
   release:
+    needs: host-linux
     runs-on: macos-15 # Apple Silicon, the only arch the cask installs
     timeout-minutes: 60
     steps:
@@ -63,6 +83,21 @@ jobs:
         run: |
           cargo test -q -p gembala
           cd ui && npm ci --ignore-scripts && npm run check && npm test
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.done.outputs.skip != 'true'
+        with:
+          pattern: host-*
+          path: host-assets
+          merge-multiple: true
+      - name: Hashes of the host programs
+        if: steps.done.outputs.skip != 'true'
+        run: |
+          for arch in x86_64 aarch64; do
+            sha=$(cut -d' ' -f1 host-assets/*-linux-$arch.tar.gz.sha256)
+            [ ${#sha} = 64 ] || { echo "no sha256 for $arch"; exit 1; }
+            echo "GEMBALA_HOST_SHA256_$(echo $arch | tr a-z A-Z)=$sha" >> "$GITHUB_ENV"
+          done
+          rm -r host-assets
       - name: Release
         if: steps.done.outputs.skip != 'true'
         env:
@@ -73,3 +108,26 @@ jobs:
       - name: Remove keychain
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/sign.keychain-db" || true
+  host-upload:
+    # added to the release the job above made, or that scripts/rilis.sh made on the owner's Mac (its app has no hashes, so
+    # it offers no install; push the tag and let this file release for that). A signature waits for the owner's key.
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # upload to this repository's release; no other secret is used
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: host-*
+          path: out
+          merge-multiple: true
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # an app out there already carries these hashes: a file that is published stays as it is
+          have=$(gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          for f in out/*; do
+            printf '%s\n' "$have" | grep -qxF "${f##*/}" || gh release upload "$GITHUB_REF_NAME" "$f" -R "$GITHUB_REPOSITORY"
+          done
