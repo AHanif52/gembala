@@ -1297,6 +1297,7 @@ export default {
   "rich.attach": "+ Attach",
   "rich.hint": "Enter sends · Shift+Enter new line · pasting images works",
   "open.title": "{who} isn't open",
+  "open.head": "Wants to open a new pane for {who}",
   "open.ask": "{from} wants to send a task to {who}. Open a new pane and send it?",
   "open.modelEffort": "Model · effort",
   "open.customModel": "Or enter a model ID",

@@ -4339,8 +4339,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
             {:else if stack.front?.kind === "message" && stack.front.m}
               {@const m = stack.front.m}
               <!-- FR-12: card near the target pane; click only (Enter doesn't approve by accident). No message id on screen. -->
-              <div class="card" role="alertdialog" aria-label={tt("msg.pending")}>
-                <span>{simple ? tt("card.msgSimple", { from: whoOf(m.from), to: whoOf(m.to) }) : tt("card.msgFull", { from: m.from, to: m.to })}</span>
+              <div class="card need" role="alertdialog" aria-label={tt("msg.pending")}>
+                <span class="chead">✋ <b>{simple ? tt("card.msgSimple", { from: whoOf(m.from), to: whoOf(m.to) }) : tt("card.msgFull", { from: m.from, to: m.to })}</b></span>
                 <blockquote>{m.body}</blockquote>
                 <span class="acts">
                   <small>{tt("card.approveNote", { to: simple ? whoOf(m.to) : m.to })}</small>
@@ -4352,8 +4352,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
               {@const o = stack.front.o}
               {@const openAgent = agentForOpen(o)}
               <!-- FR-75 (pen screen 15): the same card for every agent; "Buka dan kirim" opens it in this tab -->
-              <div class="card" role="alertdialog" aria-label={tt("open.title", { who: openWho(o) })}>
-                <span>{simple ? tt("open.askSimple", { from: whoOf(o.from), who: openWho(o) }) : tt("open.ask", { from: o.from, who: openWho(o) })}</span>
+              <!-- FR-119 pen 74: amber card (it waits for the user), a short headline, the asker's line underneath -->
+              <div class="card need" role="alertdialog" aria-label={tt("open.title", { who: openWho(o) })}>
+                <span class="chead">✋ <b>{tt("open.head", { who: openWho(o) })}</b></span>
+                <small>{simple ? tt("open.askSimple", { from: whoOf(o.from), who: openWho(o) }) : tt("open.ask", { from: o.from, who: openWho(o) })}</small>
                 <blockquote>{o.body}</blockquote>
                 {#if ["claude", "codex", "omp", "opencode", "gemini", "commandcode", "agy"].includes(openAgent ?? "")}
                   <div class="sub"><span>{tt("open.modelEffort")}</span>
@@ -6381,6 +6383,34 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .card.limit { border-color: color-mix(in srgb, var(--tx-red) 25%, var(--card)); background: color-mix(in srgb, var(--tx-red) 4%, var(--card)); }
   .card.login { border-color: color-mix(in srgb, var(--tx-amber) 25%, var(--card)); background: color-mix(in srgb, var(--tx-amber) 4%, var(--card)); }
   .card select.mini { max-width: 160px; }
+  /* FR-119 pen 74/78: a card that waits for the user's OK is amber, with a headline */
+  .card.need {
+    border-color: var(--dot-amber);
+  }
+  .card.need .chead {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .card.need .chead b {
+    font-size: 14px;
+  }
+  .card.need > small {
+    color: var(--muted);
+  }
+  .card.need blockquote {
+    margin: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+    font: 13px/1.5 "SF Mono", Menlo, monospace;
+  }
+  .card.need .mini.pri {
+    border-color: var(--need-btn);
+    background: var(--need-btn);
+    color: var(--need-fg);
+  }
   .card.offer {
     display: flex;
     align-items: center;

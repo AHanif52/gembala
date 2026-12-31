@@ -1283,6 +1283,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "rich.attach": "+ Lampirkan",
   "rich.hint": "Enter kirim · Shift+Enter baris baru · tempel gambar langsung bisa",
   "open.title": "{who} belum dibuka",
+  "open.head": "Mau buka pane baru buat {who}",
   "open.ask": "{from} mau ngirim tugas ke {who}. Bukain pane baru terus kirim?",
   "open.modelEffort": "Model · effort",
   "open.customModel": "Atau isi ID model",
