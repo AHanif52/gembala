@@ -406,17 +406,18 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   const stepProfiles = $derived((cfg?.values.profiles ?? []).filter((p) => p.agent !== "shell").map((p) => ({ id: p.id, name: p.name, agent: p.agent })));
   /// B4 Tahap kustom: the agent tab "Rumuskan tahap" opens next to the builder, which stays on screen (the page keeps `rshow` on the new `at`)
-  async function formulateStep(key: string, profile: string, need: string) {
+  async function formulateStep(key: string, profile: string, need: string, model = "", effort = "") {
     const wi = wss.findIndex((w) => w.id === rtabs.find((x) => x.key === key)?.ws);
     if (wi < 0) return null;
-    const pane = await newTab(profile, wi).catch(() => 0);
+    // pen 181: the model and effort picked under "Dirumusin pakai" go on the launch (pane.create checks them)
+    const pane = await newTab(profile, wi, undefined, { model: model || undefined, effort: effort || undefined }).catch(() => 0);
     if (!pane) return null;
     const t = wss[wi].tabs[at.tab];
     if (t) t.title = tt("rb.cu.tab");
     showRecipe(key, wi);
     const d = await call("recipe.step_draft_new", { pane, need }).catch(() => null);
     if (!d?.draft) return null;
-    return { draft: d.draft as string, pane, who: `${stepProfiles.find((p) => p.id === profile)?.name ?? profile} · ${meta[pane]?.name ?? ""}` };
+    return { draft: d.draft as string, pane, who: stepProfiles.find((p) => p.id === profile)?.name ?? profile, at: meta[pane]?.name ?? "", brief: (d.brief as string) ?? "" };
   }
   const dropRecipe = (key: string) => ((rtabs = rtabs.filter((x) => x.key !== key)), delete rrefs[key]);
   let flow = $state(false);
@@ -4786,7 +4787,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 <!-- 3b: builder tabs stay mounted (their edits survive a switch to a pane tab) and are only shown while current -->
 {#each rtabs as r (r.key)}
   <div class="rpane" hidden={showKey !== r.key} style:left="{left}px" style:top={sidebar ? "0" : "28px"} style:right="{rightPad}px">
-    <RecipeBuilder id={r.rid} tpl={r.tpl} names={agentNames} {simple} profiles={stepProfiles} active={showKey === r.key} onformulate={(profile, need) => formulateStep(r.key, profile, need)} onopenpane={jumpTo} onduplicate={(rid) => openRecipeTab(rid)} bind:this={rrefs[r.key]}
+    <RecipeBuilder id={r.rid} tpl={r.tpl} names={agentNames} {simple} profiles={stepProfiles} active={showKey === r.key} onformulate={(profile, need, model, effort) => formulateStep(r.key, profile, need, model, effort)} onopenpane={jumpTo} onduplicate={(rid) => openRecipeTab(rid)} bind:this={rrefs[r.key]}
       onstate={(x) => (rtabs = patchRecipe(rtabs, r.key, x))} onclose={() => dropRecipe(r.key)} />
   </div>
 {/each}

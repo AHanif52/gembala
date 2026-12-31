@@ -1625,8 +1625,10 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
                     let draft = new_secret().map_err(|_| "io")?[..16].to_string();
                     let path = drafts_dir(st).join(format!("{draft}.json"));
                     fs::create_dir_all(drafts_dir(st)).map_err(|_| "io")?;
-                    queue_user(st, pane_id, &pane, recipe::step_brief(&need, &path))?;
-                    Ok(json!({"draft": draft, "path": path}))
+                    // pen 181 "Yang dikirim ke Claude": the user sees the exact text their agent got
+                    let brief = recipe::step_brief(&need, &path);
+                    queue_user(st, pane_id, &pane, brief.clone())?;
+                    Ok(json!({"draft": draft, "path": path, "brief": brief}))
                 }
                 // what the agent wrote so far: the card only when every field passed the schema check, else one error per field
                 "recipe.step_draft_get" => {

@@ -26,7 +26,7 @@
     /// agent profiles that can formulate a custom stage (no shell)
     profiles?: { id: string; name: string; agent: string }[];
     /// B4: open the "Rumuskan tahap" tab with the brief; the page keeps this builder on screen. null = it failed
-    onformulate?: (profile: string, need: string) => Promise<{ draft: string; pane: number; who: string } | null>;
+    onformulate?: (profile: string, need: string, model: string, effort: string) => Promise<{ draft: string; pane: number; who: string; at: string; brief: string } | null>;
     onopenpane?: (pane: number) => void;
     /// Duplikat: the id of the copy, to open in a new tab
     onduplicate?: (rid: string) => void;
@@ -215,27 +215,39 @@
 
   const lines = $derived(prev ? lineDiff(prev.base, prev.text) : []);
 
-  // ---- B4: Tahap kustom (pen 25-27). The need goes to an agent tab; its draft file shows up as this form ----
-  type Cust = { need: string; profile: string; agent: string; draft: string; pane: number; who: string; errors: Diag[]; f: StepForm | null; busy: boolean; fail: boolean };
+  // ---- B4: Tahap kustom (pen 181, 182). The need goes to an agent tab; its draft file shows up as this form ----
+  type Cust = { need: string; profile: string; agent: string; model: string; effort: string; draft: string; pane: number; who: string; at: string; brief: string; errors: Diag[]; f: StepForm | null; busy: boolean; fail: boolean };
   const blank = (): StepForm => ({ name: "", kind: "work", instruction: "", output: "", pass: "reply" });
   let cust = $state<Cust | null>(null);
   function openCustom() {
     const p = profiles.find((x) => x.agent === "claude") ?? profiles[0];
-    cust = { need: "", profile: p?.id ?? "", agent: p?.agent ?? installed[0]?.agent ?? "claude", draft: "", pane: 0, who: "", errors: [], f: p ? null : blank(), busy: false, fail: false };
+    cust = { need: "", profile: p?.id ?? "", agent: p?.agent ?? installed[0]?.agent ?? "claude", model: "", effort: "", draft: "", pane: 0, who: "", at: "", brief: "", errors: [], f: p ? null : blank(), busy: false, fail: false };
   }
+  /// "Dirumusin pakai": the models the agent offers (models.list), for the picked profile's agent
+  const custAgent = $derived(profiles.find((x) => x.id === cust?.profile)?.agent ?? "");
+  let custModels = $state<{ id: string; label: string }[]>([]);
+  $effect(() => {
+    const a = custAgent;
+    custModels = [];
+    if (a && flags(a).model) call("models.list", { agent: a }).then((r) => a === custAgent && (custModels = Array.isArray(r?.models) ? r.models : []), () => {});
+  });
   async function formulate() {
     const c = cust;
     if (!c || c.busy || !c.need.trim() || !c.profile) return;
     c.busy = true;
     c.fail = false;
     c.agent = profiles.find((x) => x.id === c.profile)?.agent ?? c.agent;
-    const r = await onformulate(c.profile, c.need.trim()).catch(() => null);
+    const r = await onformulate(c.profile, c.need.trim(), flags(c.agent).model ? c.model : "", flags(c.agent).effort ? c.effort : "").catch(() => null);
     c.busy = false;
     if (!r) return void (c.fail = true);
-    Object.assign(c, { draft: r.draft, pane: r.pane, who: r.who, errors: [] });
+    Object.assign(c, { draft: r.draft, pane: r.pane, who: r.who, at: r.at, brief: r.brief, errors: [] });
   }
-  /// back to the need: the old draft is not read anymore
-  const rework = () => cust && Object.assign(cust, { draft: "", f: null, errors: [] });
+  /// "Rumusin ulang": drop the draft and send the (maybe edited) need again, to a new agent tab
+  function reformulate() {
+    if (!cust) return;
+    Object.assign(cust, { draft: "", f: null, errors: [], brief: "" });
+    void formulate();
+  }
   // the draft file is read every 2 s until it passes the daemon's schema check; a half-written file only shows its errors
   $effect(() => {
     const d = cust?.draft;
@@ -662,54 +674,63 @@
       {@const c = cust}
       <div class="cveil" role="presentation">
         <div class="cdlg" role="dialog" aria-label={t("rb.cu.title")}>
-          <div class="chead"><b>✦ {t("rb.cu.title")}</b><span class="grow"></span>
+          <div class="chead"><span class="grow"><b class="ctitle">{t("rb.cu.title")}</b><small>{t("rb.cu.sub", { agent: label(c.agent) })}</small></span>
             <button class="x" aria-label={t("rb.cu.close")} onclick={() => (cust = null)}>×</button></div>
           <div class="ccols">
             <div class="cleft">
-              <span class="cap">{t("rb.cu.s1")}</span>
-              <p class="hint">{t("rb.cu.need")}</p>
-              <textarea class="cneed" rows="7" bind:value={c.need} aria-label={t("rb.cu.s1")}></textarea>
+              <b>{t("rb.cu.s1")}</b>
+              <small>{t("rb.cu.need")}</small>
+              <textarea class="cneed" rows="8" bind:value={c.need} aria-label={t("rb.cu.s1")}></textarea>
               {#if profiles.length}
-                <span class="cap">{t("rb.cu.with")}</span>
-                <select bind:value={c.profile} aria-label={t("rb.cu.with")}>{#each profiles as p (p.id)}<option value={p.id}>{p.name}</option>{/each}</select>
-                <small>{t("rb.cu.withNote")}</small>
+                <b class="mt">{t("rb.cu.with")}</b>
+                <div class="cpick">
+                  <select bind:value={c.profile} aria-label={t("rb.cu.with")} onchange={() => Object.assign(c, { agent: profiles.find((x) => x.id === c.profile)?.agent ?? c.agent, model: "", effort: "" })}>
+                    {#each profiles as p (p.id)}<option value={p.id}>{p.name}</option>{/each}</select>
+                  {#if flags(c.agent).model}<select bind:value={c.model} aria-label={t("rb.model")}><option value="">{t("rb.modelDefault")}</option>
+                    {#each custModels as m (m.id)}<option value={m.id}>{m.label}</option>{/each}</select>{/if}
+                  {#if flags(c.agent).effort}<select bind:value={c.effort} aria-label={t("rb.effort")}><option value="">{t("rb.effortDefault")}</option>
+                    {#each EFFORTS as ef}<option value={ef}>{t("rb.effortOf", { e: ef })}</option>{/each}</select>{/if}
+                </div>
                 {#if c.fail}<div class="bad" role="alert">{t("rb.cu.askFail")}</div>{/if}
-                <div class="acts"><button class="mini pri" disabled={c.busy || !c.need.trim() || !c.profile || (!!c.draft && !c.f)} onclick={formulate}>✦ {c.busy || (c.draft && !c.f) ? t("rb.cu.going") : t("rb.cu.go")}</button></div>
+                {#if !c.draft}
+                  <div class="acts"><button class="mini pri" disabled={c.busy || !c.need.trim() || !c.profile} onclick={formulate}>✦ {c.busy ? t("rb.cu.going") : t("rb.cu.go")}</button>
+                    {#if !c.f}<button class="mini" onclick={() => (c.f = blank())}>{t("rb.cu.manual")}</button>{/if}</div>
+                {:else if c.f}
+                  <div class="acts"><button class="mini" disabled={c.busy || !c.need.trim()} onclick={reformulate}>↻ {t("rb.cu.again")}</button></div>
+                {/if}
               {:else}<small>{t("rb.cu.noAgent")}</small>{/if}
             </div>
             <div class="cright">
-              <div class="chead2"><span class="cap">{t("rb.cu.s2")}</span><span class="grow"></span>
-                <span class="pill {c.f ? 'chg' : ''}">{c.f ? t("rb.cu.proposal") : c.draft ? t("rb.cu.waiting") : t("rb.cu.idle")}</span></div>
               {#if c.f}
                 {@const f = c.f}
-                <label class="cf"><span class="cap">{t("rb.cu.name")}</span>
+                <div class="chead2"><b class="okt">✓ {c.draft ? t("rb.cu.ready") : t("rb.cu.own")}</b><span class="grow"></span>
+                  {#if c.draft}<small class="amb">{t("rb.cu.proposal")}</small>{/if}</div>
+                <label class="cf"><b>{t("rb.cu.name")}</b>
                   <input bind:value={f.name} class:badf={custErrs.includes("name")} maxlength={NAME_MAX} aria-label={t("rb.cu.name")} /></label>
                 <div class="crow2">
-                  <label class="cf"><span class="cap">{t("rb.cu.kind")}</span>
-                    <select bind:value={f.kind} aria-label={t("rb.cu.kind")}><option value="work">{t("rb.kind.work")}</option><option value="check">{t("rb.kind.check")}</option></select></label>
-                  <label class="cf"><span class="cap">{t("rb.cu.out")}</span>
-                    <input bind:value={f.output} class:badf={custErrs.includes("output")} placeholder={t("rb.cu.noOut")} aria-label={t("rb.cu.out")} /></label>
+                  <label class="cf"><b>{t("rb.cu.kind")}</b>
+                    <select bind:value={f.kind} aria-label={t("rb.cu.kind")}><option value="work">{t("rb.cu.kindWork")}</option><option value="check">{t("rb.cu.kindCheck")}</option></select></label>
+                  <label class="cf"><b>{t("rb.cu.out")}</b>
+                    <input class="mono" bind:value={f.output} class:badf={custErrs.includes("output")} placeholder={t("rb.cu.noOut")} aria-label={t("rb.cu.out")} /></label>
                 </div>
-                <label class="cf"><span class="cap">{t("rb.cu.instr")}</span>
+                <label class="cf"><b>{t("rb.cu.instr")}</b>
                   <textarea rows="5" bind:value={f.instruction} class:badf={custErrs.includes("instruction")} aria-label={t("rb.cu.instr")}></textarea></label>
-                <label class="cf"><span class="cap">{t("rb.cu.pass")}</span>
+                <label class="cf"><b>{t("rb.cu.pass")}</b>
                   <select bind:value={f.pass} class:badf={custErrs.includes("pass")} aria-label={t("rb.cu.pass")}>{#each PASSES as p}<option value={p}>{tOr(`rb.pass.${p}`, p)}</option>{/each}</select></label>
               {:else if c.draft}
-                <div class="cwait">
-                  <div class="cwho"><b>{t("rb.cu.wait", { who: c.who })}</b><span class="grow"></span>
-                    <button class="mini" onclick={() => onopenpane(c.pane)}>{t("rb.cu.openPane")}</button></div>
-                  <p class="hint">{t("rb.cu.waitSub")}</p>
-                  {#each c.errors as d}<div class="warn">{diagText(d)}</div>{/each}
-                </div>
+                <div class="cwho"><span class="spin" aria-hidden="true"></span><b class="grow">{t("rb.cu.wait", { who: c.who, at: c.at })}</b>
+                  <button class="mini" onclick={() => onopenpane(c.pane)}>↗ {t("rb.cu.openPane")}</button></div>
+                <small>{t("rb.cu.waitSub")}</small>
+                {#each c.errors as d}<div class="warn">{diagText(d)}</div>{/each}
+                {#if c.brief}<b class="mt">{t("rb.cu.sent", { who: c.who })}</b><pre class="brief">{c.brief}</pre>{/if}
               {:else}
-                <div class="cwait"><p class="hint">{t("rb.cu.idleSub")}</p>
-                  <div class="acts"><button class="mini" onclick={() => (c.f = blank())}>{t("rb.cu.manual")}</button></div></div>
+                <small>{t("rb.cu.idleSub")}</small>
               {/if}
             </div>
           </div>
           <div class="cfoot">
-            <small class="grow">{t("rb.cu.foot")}</small>
-            {#if c.f && profiles.length}<button class="mini" onclick={rework}>{t("rb.cu.rework")}</button>{/if}
+            <small class="grow">ⓘ {t("rb.cu.foot")}</small>
+            <button class="mini" onclick={() => (cust = null)}>{t("common.cancel")}</button>
             <button class="mini pri" disabled={!c.f || custErrs.length > 0} onclick={addCustom}>＋ {t("rb.cu.add")}</button>
           </div>
         </div>
@@ -1390,13 +1411,13 @@
   .cdlg {
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    width: min(900px, calc(100vw - 48px));
+    gap: 16px;
+    width: min(920px, calc(100vw - 48px));
     max-height: calc(100vh - 64px);
     overflow: auto;
-    padding: 14px 18px;
+    padding: 20px 24px;
     border: 1px solid var(--line);
-    border-radius: 10px;
+    border-radius: 14px;
     background: var(--card);
     color: var(--fg);
   }
@@ -1408,12 +1429,70 @@
     align-items: center;
     gap: 8px;
   }
-  .chead .x {
-    border: 0;
-    background: transparent;
-    color: var(--muted);
+  .chead {
+    align-items: flex-start;
+  }
+  .chead > .grow {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .ctitle {
     font-size: 18px;
+  }
+  .chead .x {
+    width: 28px;
+    height: 28px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--muted);
+    font-size: 16px;
     cursor: pointer;
+  }
+  .mt {
+    margin-top: 8px;
+  }
+  .cpick {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .okt {
+    color: var(--tx-green);
+  }
+  .amb {
+    color: var(--tx-amber);
+  }
+  .spin {
+    width: 12px;
+    height: 12px;
+    border: 2px solid var(--tx-blue);
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .spin {
+      animation: none;
+    }
+  }
+  .brief {
+    max-height: 220px;
+    margin: 0;
+    overflow: auto;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--muted);
+    font: 11.5px "SF Mono", Menlo, monospace;
+    white-space: pre-wrap;
   }
   .ccols {
     display: grid;
@@ -1428,15 +1507,10 @@
     gap: 8px;
   }
   .cright {
-    padding: 12px;
+    padding: 16px;
     border: 1px solid var(--line);
-    border-radius: 8px;
-  }
-  .cap {
-    color: var(--muted);
-    font: 10px "SF Mono", Menlo, monospace;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    border-radius: 10px;
+    background: var(--bg);
   }
   .cneed,
   .cf textarea {
@@ -1461,14 +1535,6 @@
   }
   .badf {
     border-color: var(--tx-red) !important;
-  }
-  .cwait {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 10px;
-    border: 1px solid var(--line);
-    border-radius: 6px;
   }
   .cfoot {
     padding-top: 4px;
