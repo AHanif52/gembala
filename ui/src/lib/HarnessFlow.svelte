@@ -55,6 +55,18 @@
   const stuckPane = $derived(stuck != null ? (snap.steps[stuck]?.pane ?? null) : null);
   /// the stage running now (running or taken over), shown on the left with its task and its inputs
   const now = $derived(snap.state === "running" || snap.state === "taken_over" ? (snap.current ?? null) : null);
+  // pen 81: the running stage's last screen lines, read every 2 s (pane.peek doesn't subscribe to the pane's output)
+  let peek = $state("");
+  const peekPane = $derived(now != null ? (snap.steps[now]?.pane ?? null) : null);
+  $effect(() => {
+    const pane = peekPane;
+    peek = "";
+    if (pane == null || !has(pane)) return;
+    const read = () => call("pane.peek", { pane, lines: 8 }).then((r) => (peek = r?.text ?? "")).catch(() => {});
+    read();
+    const id = setInterval(read, 2000);
+    return () => clearInterval(id);
+  });
   /// Sederhana: "Claude Code (kalau macet: Codex, lalu Oh My Pi)" instead of "claude › codex › omp"
   const chain = (agents: string[]) => (!simple || agents.length < 2 ? agents.map(agentName).join(" › ") : t("hn.chainS", { first: agentName(agents[0]), rest: agents.slice(1).map(agentName).join(t("hn.chainSep")) }));
   const who = (a: string) => agentName(a); // pen 81: the agent's name ("Oh My Pi"), never its id
@@ -150,6 +162,7 @@
                 <dd>{#each s.inputs as n (n)}<button class="chip" onclick={() => readFile(n, t("hn.readTitleOther", { name: snap.name, step: n }))}>{n}</button>{/each}</dd>
               {/if}
             </dl>
+            {#if peek}<pre class="peek" aria-label={t("hn.peek", { pane: s.pane_name ?? "" })}>{peek}</pre>{/if}
           </div>
         {/if}
 
@@ -290,6 +303,7 @@
   .head b{font-size:15px}
   .live{color:var(--tx-blue)}
   dl{display:grid;grid-template-columns:auto 1fr;gap:8px 16px;margin:0}
+  .peek{margin:14px 0 0;padding:12px 14px;min-height:96px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);font:12px/1.55 ui-monospace,"SF Mono",Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
   dt{color:var(--muted)}
   dd{margin:0;display:flex;flex-wrap:wrap;gap:6px}
   .clip{display:-webkit-box;-webkit-line-clamp:4;line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap}

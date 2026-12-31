@@ -520,11 +520,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (!pane) return null;
     const t = wss[wi].tabs[at.tab];
     if (t) t.title = tt("rb.cu.tab");
+    drafting[pane] = key;
     showRecipe(key, wi);
     const d = await call("recipe.step_draft_new", { pane, need }).catch(() => null);
     if (!d?.draft) return null;
     return { draft: d.draft as string, pane, who: stepProfiles.find((p) => p.id === profile)?.name ?? profile, at: meta[pane]?.name ?? "", brief: (d.brief as string) ?? "" };
   }
+  /// pen 26R: panes opened to formulate a stage, and the recipe tab whose form they fill
+  let drafting = $state<Record<number, string>>({});
+  /// pen 18R: the run whose current stage drives this pane (typing into it waits until the user takes over)
+  const heldBy = (pane: number) => Object.values(runs).find((r) => r.state === "running" && r.current != null && r.steps[r.current]?.pane === pane);
   const dropRecipe = (key: string) => ((rtabs = rtabs.filter((x) => x.key !== key)), delete rrefs[key]);
   let flow = $state(false);
   let runs = $state<Record<string, Snap>>({});
@@ -4202,6 +4207,14 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                   <span class="hssh">{tt("host.sshKicked")}</span>
                   <button class="hb hkick" onclick={() => (delete kicked[pane], (settingsSec = "host"), (settingsOpen = true))}>{tt("host.sshNewCode")}</button>
                   <button class="hb" aria-label={tt("host.sshHide")} title={tt("host.sshHide")} onclick={() => delete kicked[pane]}>×</button>
+                {/if}
+                {#if heldBy(pane)}
+                  {@const r = heldBy(pane)!}
+                  <span class="hssh">{tt("pane.held", { recipe: r.recipe, step: r.steps[r.current!]?.name ?? "" })}</span>
+                  <button class="hb hkick" onclick={() => call("harness.takeover", { run: r.run }).then((x) => x?.run && onRun(x)).catch((e) => say(errText(e)))}>{tt("hn.takeover")}</button>
+                {:else if drafting[pane] && rtabs.some((x) => x.key === drafting[pane])}
+                  <span class="hssh">{tt("pane.drafting")}</span>
+                  <button class="hb hkick" onclick={() => showRecipe(drafting[pane], wi)}>{tt("pane.backToForm")}</button>
                 {/if}
                 <!-- FR-78: add-ons of the running agent in this workspace, names in the tooltip -->
                 {#if addonsOf(pane).length}<span class="hadd" title="Add-on: {addonsOf(pane).join(', ')}">{ttn("pane.addons", addonsOf(pane).length)}</span>{/if}
