@@ -29,6 +29,14 @@ export function statusCounts(states: PaneState[]): { bars: PaneState[]; counts: 
   return { bars, counts };
 }
 
+/// Two letters for a name on the folded rail ("Issue Prod" IP, "gembala" GE); a short all-caps name stays whole ("BRD").
+export function initials(name: string): string {
+  const words = name.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (words.length > 1) return ([...words[0]][0] + [...words[1]][0]).toUpperCase();
+  const w = words[0] ?? "";
+  return (w.length <= 3 && w === w.toUpperCase() ? w : [...w].slice(0, 2).join("")).toUpperCase();
+}
+
 /// The harness row: which stage it is at (1-based) and one mark per stage.
 export function stageBar(run: { state: string; current: number | null; gate: number | null; steps: unknown[] }): { at: number; marks: ("done" | "now" | "todo")[] } {
   const all = run.state === "done";

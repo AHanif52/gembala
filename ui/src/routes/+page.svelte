@@ -12,6 +12,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { AGENTS, GLYPH, type Tab, type Ws } from "$lib/sidebar";
   import { loadOf, sum, type Load, type Stats, type Use } from "$lib/load";
   import LoadCard from "$lib/LoadCard.svelte";
+  import SideRail from "$lib/SideRail.svelte";
+  import type { IconName } from "$lib/Icon.svelte";
   import Changes from "$lib/Changes.svelte";
   import MdPanel from "$lib/MdPanel.svelte";
   import { canSwitch, fileKind } from "$lib/md";
@@ -339,6 +341,19 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const helperBlocked = (t: Tab) => meta[t.focus]?.status === "blocked";
   /// a blocked pane in two words; what it asks for (a tool name) is in the tooltip and the "Needs you" box
   const needWord = (p: number) => kindText(blockedKindOf(p), "");
+  /// FR-119: the right end of a sidebar row: what the pane is doing, as an icon and a time, or in `words`
+  const END_ICON: Record<string, IconName> = { blocked: "hand", approve: "message", done: "check", stuck: "timer" };
+  function rowEnd(p: number, words = simple): { st: string; icon?: IconName; text: string } {
+    if (paneCut(p)) return { st: "", text: tt("side.alive") };
+    const st = stat(p);
+    const limit = meta[p]?.limit;
+    if (limit && st !== "blocked" && st !== "approve") return { st: "stuck", icon: "timer", text: limit.reset_at ? tt("side.limitAt", { time: resetClock(limit.reset_at) }) : tt("side.limit") };
+    const { word, age } = statusParts(p);
+    const seen = !st && meta[p]?.status === "done";
+    if ((!st || st === "idle") && !seen) return { st: "", text: paneAgent(p) ? tt("side.idle") : "" };
+    return { st, icon: END_ICON[seen ? "done" : st], text: words ? (st === "blocked" ? needWord(p) : `${word} ${age}`.trim()) : age || word };
+  }
+  const boxDot = (p: number, dot: string) => (meta[p]?.limit && dot !== "blocked" && dot !== "approve" ? "stuck" : dot);
   const hostName = (p: number) => hostOf(p)?.name ?? tt("host.thisMac");
   /// FR-116 item 5. A helper that moves to another workspace loses its owner (moveTab), so today only the host can differ
   const relLink = (w: Ws, owner: number, child: number) => crossLink({ ws: w.name, host: hostName(owner) }, { ws: w.name, host: hostName(child) });
@@ -2813,6 +2828,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       for (const p of alive) wss[0].tabs.push({ id: uid(), title: "", tree: { pane: p }, focus: p });
       const a = saved.at ?? {};
       at = wss[a.ws]?.tabs[a.tab] ? { ws: a.ws, tab: a.tab } : { ws: 0, tab: 0 };
+      if (saved.folded === true) sidebar = false;
       if (typeof saved.side === "number") sideW = Math.min(480, Math.max(SIDE_MIN, saved.side));
       if (typeof saved.panel === "number") panelW = Math.min(1600, Math.max(320, saved.panel));
       for (const h of hosts) void connectHost(h);
@@ -3388,7 +3404,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let savedKey = "";
   $effect(() => {
     const panes = Object.entries(meta).map(([id, { waitingShell, reason, ...pane }]) => [id, pane] as const);
-    const layout = { version: 1, boot, at, side: sideW, panel: panelW, hosts, workspaces: wss, panes: Object.fromEntries(panes) };
+    const layout = { version: 1, boot, at, side: sideW, folded: !sidebar, panel: panelW, hosts, workspaces: wss, panes: Object.fromEntries(panes) };
     if (!wss.length || !boot) return;
     const key = JSON.stringify({ ...layout, panes: panes.map(([id, { busy, shell, status, since, git, limit, limitAt, loginStep, subagents, ended, model, effort, ctx, ...p }]) => [id, p]) });
     if (key === savedKey) return;
@@ -3660,10 +3676,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   });
   /// what Sidebar.svelte calls (FR-119, TECH 70.3): the page keeps state and actions, the sidebar draws
   const sideFn = {
-    acctOf, addHostWorkspace, addWorkspace, agentLabel, ago, asDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
+    acctOf, addHostWorkspace, addWorkspace, agentLabel, ago, asDot, boxDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
     dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostName, jumpTo, needCountIn, needIcon,
-    needSub, needTitle, needWho, needWord, newTab, openLoad, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowParams, saveEdit, sendNow,
-    showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, statusParts, tabMenu, tabStatus, title, wsMenu, wsPane,
+    needSub, needTitle, needWho, newTab, openLoad, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowEnd, rowParams, saveEdit, sendNow,
+    showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, tabMenu, tabStatus, title, wsMenu, wsPane,
     newTask: () => (newTask = true),
     openFlow: (wi: number) => {
       const same = at.ws === wi;
@@ -3682,8 +3698,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     ontheme: () => void call("config.set", { section: "ui", key: "theme", value: dark ? "light" : "dark" }).catch(() => {}),
     onsettings: () => (settingsOpen = true),
   });
-  /// where the panes start: right of the sidebar
-  const left = $derived(sidebar ? sideW : 0);
+  /// where the panes start: right of the sidebar, or of the narrow rail it folds into
+  const left = $derived(sidebar ? sideW : 48);
 </script>
 
 {#snippet icon(name: string)}
@@ -3740,10 +3756,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       codeOf={(p) => meta[p]?.name ?? ""} onopen={(o) => o || (loadOpen = null)} onpane={(p) => ((loadOpen = null), jumpTo(p))}
       onclosepane={(p) => (jumpTo(p), void askClose(p))} />
   {/if}
+{:else}
+  <SideRail {wss} {at} {meta} {hostGroups} {hostState} {runs} {needList} {rtabs} {showKey} full={fullscreen} {simple} {now} {updNew} foot={sideFoot} fn={sideFn}
+    onunfold={(card) => ((sidebar = true), card && (updOpen = true))} />
 {/if}
 {#if bell}
   <!-- FR-76: bell stays available even when the sidebar is hidden. -->
-  <div class="notes" role="dialog" aria-label={tt("bell.title")}>
+  <div class="notes" class:narrow={!sidebar} role="dialog" aria-label={tt("bell.title")}>
       <div class="nhead"><b>{tt("bell.title")}</b>{#if unseen}<button class="nlink" onclick={() => notes.forEach((n) => (n.seen = true))}>{tt("bell.markAll")}</button>{/if}</div>
       <div class="nlist">
         {#each groups as g, i (g[0].pane)}
@@ -3774,7 +3793,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   </div>
 {/if}
 
-{#if !sidebar}<div class="drag top" style:left="44px" data-tauri-drag-region></div>{/if}
+{#if !sidebar}<div class="drag top" style:left="48px" data-tauri-drag-region></div>{/if}
 
 {#if paneDrag?.zone}
   {@const z = paneDrag.zone}
@@ -5243,7 +5262,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  /* FR-76: bell panel stays beside the rail when the sidebar is hidden. */
+  /* FR-76: the bell panel stands beside the rail while the sidebar is folded */
+  .notes.narrow {
+    left: 56px;
+    bottom: 12px;
+    max-width: calc(100vw - 64px);
+  }
   .notes {
     position: fixed;
     left: 8px;

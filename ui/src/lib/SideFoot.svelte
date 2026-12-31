@@ -91,7 +91,7 @@
       aria-expanded={selected === ring.key} onpointerenter={() => show(ring.key)} onpointerleave={leave} onclick={() => (pinned = pinned === ring.key ? "" : ring.key)}>
       <span class="circle">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle class="track" cx="12" cy="12" r="10.5" class:unknown={ring.tone === "unknown"} />{#if used(ring) || (ring.row?.limited && !ring.stale)}<circle cx="12" cy="12" r="10.5" style:stroke={shade(ring.tone)} stroke-dasharray={`${(ring.row?.limited && !ring.stale ? 100 : used(ring)!) * 0.66} 66`} />{/if}</svg>
-        <span class="agent" style:color={hue(ring.agent)}>{GLYPH[ring.agent] ?? "•"}</span>
+        {#if narrow && used(ring) !== null}<b class="num" style:color={shade(ring.tone)}>{used(ring)}</b>{:else}<span class="agent" style:color={hue(ring.agent)}>{GLYPH[ring.agent] ?? "•"}</span>{/if}
         {#if badge(ring)}<span class="login">{badge(ring)}</span>{/if}
       </span>
       {#if simple && !narrow && used(ring) !== null}<span class="pct">{t("side.quota", { n: used(ring)! })}</span>
@@ -159,6 +159,7 @@
     flex-direction: column;
     gap: 10px;
     padding: 8px 0 0;
+    border: 0;
   }
   button {
     border: 0;
@@ -172,6 +173,17 @@
   }
   .narrow .gap {
     display: none;
+  }
+  /* pen 58: folded, one ring stays: the login with the least left, as a number */
+  .narrow .circle {
+    width: 28px;
+    height: 28px;
+  }
+  .narrow .circle svg {
+    stroke-width: 2;
+  }
+  .num {
+    font: 600 11px system-ui, -apple-system, sans-serif;
   }
   .ring {
     display: flex;

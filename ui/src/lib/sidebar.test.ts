@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import test from "node:test";
 import assert from "node:assert/strict";
-import { paneState, stageBar, statusCounts } from "./sidebar.ts";
+import { initials, paneState, stageBar, statusCounts } from "./sidebar.ts";
 
 const p = (status, more = {}) => paneState({ status, limit: false, cut: false, ...more });
 
@@ -17,6 +17,11 @@ test("status head: one bar per pane, approve counts as needs you, zero words lef
   assert.deepEqual(r.bars, ["need", "approve", "work", "work", "stuck", "idle"]);
   assert.deepEqual(r.counts, [{ word: "need", n: 2 }, { word: "work", n: 2 }, { word: "stuck", n: 1 }, { word: "idle", n: 1 }]);
   assert.deepEqual(statusCounts([]), { bars: [], counts: [] });
+});
+
+test("folded rail: initials of a name", () => {
+  const names = ["Issue Prod", "gembala", "BRD", "POC Reboundary 2", "api-server", "UI", "x", "~", "Élan vital", "日本語"];
+  assert.deepEqual(names.map(initials), ["IP", "GE", "BRD", "PR", "AS", "UI", "X", "", "ÉV", "日本語"]);
 });
 
 test("harness row: the gate is the current stage; a finished run has every stage done", () => {

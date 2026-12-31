@@ -59,34 +59,19 @@
 
   // svelte-ignore state_referenced_locally
   const {
-    acctOf, addHostWorkspace, addWorkspace, agentLabel, ago, asDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
+    acctOf, addHostWorkspace, addWorkspace, agentLabel, ago, asDot, boxDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
     dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostName, jumpTo, needCountIn, needIcon,
-    needSub, needTitle, needWho, needWord, newTab, newTask, openFlow, openLoad, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowParams, saveEdit, sendNow,
-    showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, statusParts, tabMenu, tabStatus, title, wsMenu, wsPane,
+    needSub, needTitle, needWho, newTab, newTask, openFlow, openLoad, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowEnd, rowParams, saveEdit, sendNow,
+    showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, tabMenu, tabStatus, title, wsMenu, wsPane,
   } = fn;
   const ws = $derived(wss[at.ws]);
   const stateOf = (p: number) => paneState({ status: stat(p), limit: !!meta[p]?.limit, cut: paneCut(p) });
   const head = $derived(statusCounts(wss.flatMap((w) => w.tabs.flatMap((t) => panes(t.tree))).filter((p) => meta[p]).map(stateOf)));
-  const clock = (secs: number) => new Date(secs * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-
-  /// the right end of a row: what the pane is doing, as an icon and a time (Sederhana: in words)
-  const ICON: Record<string, IconName> = { blocked: "hand", approve: "message", done: "check", stuck: "timer" };
-  function right(p: number): { st: string; icon?: IconName; text: string } {
-    if (paneCut(p)) return { st: "", text: tt("side.alive") };
-    const st = stat(p);
-    const limit = meta[p]?.limit;
-    if (limit && st !== "blocked" && st !== "approve") return { st: "stuck", icon: "timer", text: limit.reset_at ? tt("side.limitAt", { time: clock(limit.reset_at) }) : tt("side.limit") };
-    const { word, age } = statusParts(p);
-    const seen = !st && meta[p]?.status === "done";
-    if ((!st || st === "idle") && !seen) return { st: "", text: paneAgent(p) ? tt("side.idle") : "" };
-    return { st, icon: ICON[seen ? "done" : st], text: simple ? (st === "blocked" ? needWord(p) : `${word} ${age}`.trim()) : age || word };
-  }
   const pc = (n: number | null) => (n === null ? "" : `${Math.round(n)}%`);
   /// "2 working, 1 done": the helpers that don't need a look, in one line
   const calm = (kids: Tab[]) => statusCounts(kids.map((k) => stateOf(k.focus))).counts.map((c) => tt(`side.n.${c.word}`, { n: c.n })).join(", ");
   /// CPU of everything a workspace runs; only worth a mark when the machine feels it
   const heavy = (w: Ws) => sum(w.tabs.flatMap((t) => panes(t.tree)).map((p) => loads[w.host ?? ""]?.panes[p]).filter((u) => !!u)).cpu ?? 0;
-  const boxDot =(p: number, dot: string) => (meta[p]?.limit && dot !== "blocked" && dot !== "approve" ? "stuck" : dot);
   const code = (p: number, name: string) => (simple ? "" : [meta[p]?.name && meta[p].name !== name ? meta[p].name : "", meta[p]?.busy && !paneAgent(p) ? meta[p].busy : ""].filter(Boolean).join(" · "));
   /// everything the row has no room for: folder, branch, account, process, shortcut
   function tip(p: number, name: string, root: string, key = "") {
@@ -139,7 +124,7 @@
             onpointerdown={(e) => e.stopPropagation()} ondblclick={(e) => e.stopPropagation()} onclick={toggle} onkeydown={(e) => (e.key === "Enter" || e.key === " ") && toggle(e)}>{o.kids}<Icon name={o.open ? "down" : "right"} size={10} /></span>
         {/if}
         <span class="end">
-          {#if !sp}{@render status(right(p))}{/if}
+          {#if !sp}{@render status(rowEnd(p))}{/if}
           {#if card && o.key && !simple}<span class="key">{o.key}</span>{/if}
         </span>
         <span class="x" role="button" tabindex="-1" aria-label={tt("side.closeTab", { name })}
@@ -292,7 +277,7 @@
                         <AgentBox agent={pa} dot={boxDot(p, ownerDot(asDot(stat(p)), w.tabs.filter((x) => x.parent === t.id && x.opener === p).map(helperDot)))} off={paneCut(p)} />
                         <span class="names"><span class="name"><b>{name}</b></span>{#if !simple}<span class="code">{meta[p]?.name}</span>{/if}</span>
                         {#if subs}<span class="away" title={ttn("rel.subagents", subs)}><Icon name="bot" />{subs}</span>{/if}
-                        <span class="end">{@render status(right(p))}</span>
+                        <span class="end">{@render status(rowEnd(p))}</span>
                       </span>
                     </button>
                   </div>
