@@ -7283,14 +7283,22 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     transform: translate(-50%, -50%);
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 12px 16px;
+    gap: 10px;
+    padding: 20px 24px;
     border: 1px solid var(--line);
-    border-radius: 6px;
+    border-radius: 12px;
     background: var(--card);
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
     color: var(--fg);
     font: 13px system-ui, -apple-system, sans-serif;
     z-index: 8; /* dialogs and palette above the pane dividers (4) and side panels (5) */
+  }
+  /* FR-119 pen 73/76/93/107/108: every dialog has a larger rounded box and a 17px question title */
+  .confirm > b:first-child,
+  .confirm .thd > b,
+  .confirm .ctitle {
+    font-size: 17px;
+    font-weight: 600;
   }
   .confirm.over {
     z-index: 11;
