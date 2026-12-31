@@ -3208,10 +3208,18 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
 
   // save the layout half a second after the last change (SEC-13: no screen content)
+  // jalur1 item 5: only a change in the layout itself (tabs, panes, names, folders, sizes) schedules a save; what moves with the
+  // agent's work (status, busy, git, limit...) rides along in the next save but doesn't trigger one
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  let savedKey = "";
   $effect(() => {
-    const body = JSON.stringify({ version: 1, boot, at, side: sideW, panel: panelW, hosts, workspaces: wss, panes: Object.fromEntries(Object.entries(meta).map(([id, { waitingShell, reason, ...pane }]) => [id, pane])) });
+    const panes = Object.entries(meta).map(([id, { waitingShell, reason, ...pane }]) => [id, pane] as const);
+    const layout = { version: 1, boot, at, side: sideW, panel: panelW, hosts, workspaces: wss, panes: Object.fromEntries(panes) };
     if (!wss.length || !boot) return;
+    const key = JSON.stringify({ ...layout, panes: panes.map(([id, { busy, shell, status, since, git, limit, limitAt, loginStep, subagents, ended, ...p }]) => [id, p]) });
+    if (key === savedKey) return;
+    savedKey = key;
+    const body = JSON.stringify(layout);
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => call("layout.save", { layout: JSON.parse(body) }).catch(() => {}), 500);
   });
