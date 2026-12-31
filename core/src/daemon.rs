@@ -249,6 +249,20 @@ impl Pane {
         }
         self.manual.lock().unwrap().as_ref().map(|m| m.0.clone())
     }
+
+    /// FR-106 (10): `<agent>:<session id>` from the agent's own hook (FR-68); not shown in the UI
+    fn session_alias(&self) -> Option<String> {
+        let session = self.session.lock().unwrap().clone()?;
+        Some(format!("{}:{session}", self.agent_name()?))
+    }
+}
+
+/// FR-106 (10): `alias` matches `<agent>:<session id>` when the agent is the same and the id starts with the given part
+/// (at least 8 characters); the caller treats more than one hit as none
+fn alias_hit(own: Option<&str>, alias: &str) -> bool {
+    let (Some(own), Some((agent, id))) = (own, alias.split_once(':')) else { return false };
+    let Some((own_agent, own_id)) = own.split_once(':') else { return false };
+    id.len() >= 8 && own_agent == agent && own_id.starts_with(id)
 }
 
 struct Sub {
@@ -2449,7 +2463,7 @@ fn deliver_flush(st: &State, f: bus::Flush) {
     };
     let Some(pane) = st.panes.lock().unwrap().get(&f.owner).cloned() else { return };
     let id = st.engine.lock().unwrap().new_id(&st.boot);
-    let tag = bus::Tag { kind: if answered > 0 { bus::Kind::Result } else { bus::Kind::Note }, task: f.task.clone(), parent: Some(f.first.clone()), edited: false };
+    let tag = bus::Tag { kind: if answered > 0 { bus::Kind::Result } else { bus::Kind::Note }, task: f.task.clone(), parent: Some(f.first.clone()), edited: false, from_session: None };
     let m = bus::Msg { id, from: 0, from_name: "Gembala".into(), to: f.owner, to_name: pane.name.lock().unwrap().clone(), body, reply_to: Some(f.first.clone()), hop: 0, is_reply: true, at: std::time::SystemTime::now(), tag };
     try_send(st, m, true, true);
 }
@@ -2690,11 +2704,6 @@ fn model_effort(p: &Value) -> Result<(&str, &str), &'static str> {
 }
 
 /// Decision facts are re-read every time (SEC-28). `counted` = rate already counted on receipt.
-/// a reply waits while the target Claude has a background shell running; only the user's "Send now" goes past it
-fn shell_hold(m: &bus::Msg, to: &Pane) -> Option<&'static str> {
-    (m.is_reply && to.claude.lock().unwrap().shell).then_some("target_shell")
-}
-
 fn facts_for<'a>(st: &State, m: &bus::Msg, to: &'a Pane, from_ws: &str, want_queue: bool, approved: bool, counted: bool) -> Result<msg::Facts<'a>, &'static str> {
     let terminal = to.messaging()?;
     if m.is_reply && to.agent_name().is_none() { return Err("target_shell"); }
@@ -2709,6 +2718,10 @@ fn facts_for<'a>(st: &State, m: &bus::Msg, to: &'a Pane, from_ws: &str, want_que
     if !m.is_reply && !trusted && to.agent_name().is_none() {
         return Err("target_unknown");
     }
+    // FR-106 (9): a helper reporting to the pane that opened it always waits in the queue instead of bouncing off `target_busy`
+    let to_owner = st.panes.lock().unwrap().get(&m.from).is_some_and(|p| *p.helper_of.lock().unwrap() == Some(m.to));
+    // FR-106 (8): Claude Code queues text typed while it works; the real status, not `blocked` mapped to `working` for replies
+    let takes_input = to.agent_name().as_deref() == Some("claude") && *to.status.lock().unwrap() == "working" && !limit_active(to);
     let mut eng = st.engine.lock().unwrap();
     let typing = to.typed_at.lock().unwrap().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(3));
     Ok(msg::Facts {
@@ -2722,9 +2735,11 @@ fn facts_for<'a>(st: &State, m: &bus::Msg, to: &'a Pane, from_ws: &str, want_que
         typing,
         sent_last_minute: if counted { 0 } else { eng.sent_last_minute(m.from) },
         hop: m.hop,
-        want_queue,
+        want_queue: want_queue || to_owner || m.is_reply,
         queue_len: eng.queue_len(m.to),
         approved: approved || trusted,
+        takes_input,
+        reply: m.is_reply,
     })
 }
 
@@ -2782,7 +2797,7 @@ fn auto_reply(st: &Arc<State>, me: u64, text: &str) {
 fn gembala_note(st: &State, to: u64, about: &str, text: &str) {
     let Some(pane) = st.panes.lock().unwrap().get(&to).cloned() else { return };
     let id = st.engine.lock().unwrap().new_id(&st.boot);
-    let tag = bus::Tag { kind: bus::Kind::Note, task: String::new(), parent: Some(about.to_string()), edited: false };
+    let tag = bus::Tag { kind: bus::Kind::Note, task: String::new(), parent: Some(about.to_string()), edited: false, from_session: None };
     let m = bus::Msg { id, from: 0, from_name: "Gembala".into(), to, to_name: pane.name.lock().unwrap().clone(), body: text.into(), reply_to: Some(about.to_string()), hop: 0, is_reply: true, at: std::time::SystemTime::now(), tag };
     try_send(st, m, true, true);
 }
@@ -2852,7 +2867,6 @@ fn try_send(st: &State, m: bus::Msg, want_queue: bool, approved: bool) -> Value 
         return reject(st, &m, "target_gone");
     };
     if to.messaging().is_err() { return reject(st, &m, "unsupported_kind"); }
-    if let Some(reason) = shell_hold(&m, &to) { return reject(st, &m, reason); }
     let facts = match facts_for(st, &m, &to, &from_ws, want_queue, approved, approved) {
         Ok(facts) => facts,
         Err(reason) => return reject(st, &m, reason),
@@ -2950,7 +2964,8 @@ fn deliver(st: &State, m: &bus::Msg, to: &Pane) -> bool {
     // TECH 43: a hooked agent that was idle goes `working` through its prompt hook once it takes the message; no change = the Enter was lost
     let seq = to.status_seq.load(Ordering::Relaxed);
     // a fresh helper has no status yet; anything but `working` can be checked the same way
-    let idle = *to.status.lock().unwrap() != "working";
+    // FR-106 (8): Claude working or with a background shell queues the text without a new prompt hook; no Enter check there
+    let idle = *to.status.lock().unwrap() != "working" && !to.claude.lock().unwrap().shell;
     // the Enter goes after the paste, not in the same write: a TUI reading both in one chunk (Command Code, Ink) can
     // take the CR as part of the paste and leave the text sitting in its prompt
     let (paste, enter) = match bytes.strip_suffix(b"\r") { Some(p) => (p, true), None => (&bytes[..], false) };
@@ -3113,7 +3128,8 @@ fn deliver_loop(st: Arc<State>) {
                 continue;
             };
             // FR-93: a limited pane holds its queue, so the 10 minutes do not run while it is held
-            if q.since.elapsed() > msg::QUEUE_TTL && to.limit.lock().unwrap().is_none() {
+            // FR-106 (7): a reply waits for its target as long as the target exists
+            if !q.msg.is_reply && q.since.elapsed() > msg::QUEUE_TTL && to.limit.lock().unwrap().is_none() {
                 reject(&st, &q.msg, "expired");
                 continue;
             }
@@ -3129,7 +3145,7 @@ fn deliver_loop(st: Arc<State>) {
             }
             let from_ws = st.workspace_of(q.msg.from);
             // queue len 0: this message already holds its place
-            let mut f = match shell_hold(&q.msg, &to).map_or_else(|| facts_for(&st, &q.msg, &to, &from_ws, true, q.approved, true), Err) {
+            let mut f = match facts_for(&st, &q.msg, &to, &from_ws, true, q.approved, true) {
                 Ok(facts) => facts,
                 Err(reason) => {
                     if q.msg.is_reply { record(&st, "stored", &q.msg, Some(reason)); } else { reject(&st, &q.msg, reason); }
@@ -3285,7 +3301,7 @@ fn pane_method_connected(st: &Arc<State>, me: u64, method: &str, p: &Value, conn
                 .filter_map(|(_, x)| Some((x, x.agent_name()?)))
                 .map(|(x, agent)| {
                     let (shell, reason) = { let c = x.claude.lock().unwrap(); (c.shell, c.reason.clone()) };
-                    json!({"name": *x.name.lock().unwrap(), "aliases": *x.aliases.lock().unwrap(), "agent": agent, "status": *x.status.lock().unwrap(), "shell": shell, "reason": reason, "policy": x.policy.lock().unwrap().name()})
+                    json!({"name": *x.name.lock().unwrap(), "aliases": *x.aliases.lock().unwrap(), "session": x.session_alias(), "agent": agent, "status": *x.status.lock().unwrap(), "shell": shell, "reason": reason, "policy": x.policy.lock().unwrap().name()})
                 })
                 .collect();
             // FR-75: names `send` can open through a card (none for a helper: depth 1)
@@ -3315,8 +3331,9 @@ fn pane_method_connected(st: &Arc<State>, me: u64, method: &str, p: &Value, conn
             let mut eng = st.engine.lock().unwrap();
             let hop = eng.hop_for(me, reply_to.as_deref());
             let id = eng.new_id(&st.boot);
-            let tag = tag_of(&eng, me, p, &id)?;
+            let mut tag = tag_of(&eng, me, p, &id)?;
             drop(eng);
+            tag.from_session = st.panes.lock().unwrap().get(&me).and_then(|x| x.session_alias());
             let to_name = to.name.lock().unwrap().clone();
             let m = bus::Msg { id, from: me, from_name: my_name, to: to_id, to_name: to_name.clone(), body, reply_to, hop, is_reply: false, at: std::time::SystemTime::now(), tag };
             // FR-79: the current name goes in the answer, so a sender using an old name switches over
@@ -3419,8 +3436,16 @@ fn pane_method_connected(st: &Arc<State>, me: u64, method: &str, p: &Value, conn
             let mut eng = st.engine.lock().unwrap();
             let id = eng.new_id(&st.boot);
             // FR-95: a reply is a `result` of the same task
-            let tag = bus::Tag { kind: bus::Kind::Result, task: if orig.tag.task.is_empty() { orig.id.clone() } else { orig.tag.task.clone() }, parent: Some(orig.id.clone()), edited: false };
-            let r = bus::Msg { id, from: me, from_name: my_name, to: orig.from, to_name: orig.from_name.clone(), body, reply_to: Some(orig.id.clone()), hop: orig.hop + 1, is_reply: true, at: std::time::SystemTime::now(), tag };
+            let tag = bus::Tag { kind: bus::Kind::Result, task: if orig.tag.task.is_empty() { orig.id.clone() } else { orig.tag.task.clone() }, parent: Some(orig.id.clone()), edited: false, from_session: None };
+            // FR-106 (10): the asking pane is gone = the pane that now holds its session (e.g. resumed elsewhere)
+            let (to_id, to_name) = match orig.tag.from_session.as_deref() {
+                Some(alias) if !st.panes.lock().unwrap().contains_key(&orig.from) => match st.by_session(alias) {
+                    Some((id, x)) => (id, x.name.lock().unwrap().clone()),
+                    None => (orig.from, orig.from_name.clone()),
+                },
+                _ => (orig.from, orig.from_name.clone()),
+            };
+            let r = bus::Msg { id, from: me, from_name: my_name, to: to_id, to_name, body, reply_to: Some(orig.id.clone()), hop: orig.hop + 1, is_reply: true, at: std::time::SystemTime::now(), tag };
             let why = if r.hop > msg::HOP_MAX {
                 Some("hop_limit")
             } else if eng.sent_last_minute(me) >= msg::RATE_PER_MIN {
@@ -3473,10 +3498,11 @@ fn pane_method_connected(st: &Arc<State>, me: u64, method: &str, p: &Value, conn
                 return Ok(json!({"result": "delivered", "delivered_via": "wait", "id": r.id}));
             }
             st.engine.lock().unwrap().undelivered_replies.insert(r.id.clone(), r.clone());
-            let target = st.panes.lock().unwrap().get(&orig.from).cloned();
+            let target = st.panes.lock().unwrap().get(&r.to).cloned();
             let reason = match target {
                 None => Some("target_gone"),
-                Some(ref pane) if pane.agent_name().is_none() || pane.claude.lock().unwrap().shell => Some("target_shell"),
+                // FR-106 (6): Claude with a background shell running is a busy agent, not a shell
+                Some(ref pane) if pane.agent_name().is_none() => Some("target_shell"),
                 Some(ref pane) if pane.status.lock().unwrap().is_empty() => Some("target_unknown"),
                 Some(ref pane) if pane.messaging().is_err() => Some("unsupported_kind"),
                 _ => None,
@@ -4378,9 +4404,20 @@ impl State {
 
     /// FR-79: current names first, then the panes' old names (aliases)
     fn by_name(&self, name: &str) -> Option<(u64, Arc<Pane>)> {
+        let named = {
+            let panes = self.panes.lock().unwrap();
+            let find = |hit: &dyn Fn(&Pane) -> bool| panes.iter().find(|(_, p)| hit(p)).map(|(id, p)| (*id, p.clone()));
+            find(&|p| *p.name.lock().unwrap() == name).or_else(|| find(&|p| p.aliases.lock().unwrap().iter().any(|a| a == name)))
+        };
+        named.or_else(|| self.by_session(name))
+    }
+
+    /// FR-106 (10): the one pane whose session alias matches; two matches = none (never a guess)
+    fn by_session(&self, alias: &str) -> Option<(u64, Arc<Pane>)> {
         let panes = self.panes.lock().unwrap();
-        let find = |hit: &dyn Fn(&Pane) -> bool| panes.iter().find(|(_, p)| hit(p)).map(|(id, p)| (*id, p.clone()));
-        find(&|p| *p.name.lock().unwrap() == name).or_else(|| find(&|p| p.aliases.lock().unwrap().iter().any(|a| a == name)))
+        let mut hits = panes.iter().filter(|(_, p)| alias_hit(p.session_alias().as_deref(), alias));
+        let first = hits.next().map(|(id, p)| (*id, p.clone()));
+        if hits.next().is_some() { None } else { first }
     }
 
     /// FR-79: `name` is no longer any pane's alias
@@ -4464,6 +4501,18 @@ pub fn rundir_override() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr106_alias_sesi() {
+        let own = Some("claude:4f2a9c1e-77aa-4b1c-9d00-123456789abc");
+        assert!(alias_hit(own, "claude:4f2a9c1e"));
+        assert!(alias_hit(own, "claude:4f2a9c1e-77aa-4b1c-9d00-123456789abc"));
+        assert!(!alias_hit(own, "codex:4f2a9c1e"), "agent beda");
+        assert!(!alias_hit(own, "claude:4f2a9c"), "kurang dari 8 karakter");
+        assert!(!alias_hit(own, "claude:deadbeef"));
+        assert!(!alias_hit(None, "claude:4f2a9c1e"), "pane tanpa sesi");
+        assert!(!alias_hit(own, "shell-7"), "nama pane biasa bukan alias");
+    }
 
     #[test]
     fn agy_statusline_lifecycle() {

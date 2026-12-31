@@ -94,7 +94,7 @@ impl Rec {
     fn to_json(&self) -> Value {
         json!({"id": self.id, "from_key": self.from_key, "from_name": self.from_name, "to_key": self.to_key, "to_name": self.to_name,
                "body": self.body, "reply_to": self.reply_to, "is_reply": self.is_reply, "hop": self.hop, "at": self.at,
-               "kind": self.tag.kind.name(), "task": self.tag.task, "parent": self.tag.parent, "edited": self.tag.edited,
+               "kind": self.tag.kind.name(), "task": self.tag.task, "parent": self.tag.parent, "edited": self.tag.edited, "from_session": self.tag.from_session,
                "card": self.card, "maybe": self.maybe})
     }
 
@@ -112,7 +112,7 @@ impl Rec {
             is_reply: v["is_reply"].as_bool()?,
             hop: u32::try_from(v["hop"].as_u64()?).ok()?,
             at: v["at"].as_u64()?,
-            tag: Tag { kind, task: s("task")?, parent: s("parent"), edited: v["edited"].as_bool().unwrap_or(false) },
+            tag: Tag { kind, task: s("task")?, parent: s("parent"), edited: v["edited"].as_bool().unwrap_or(false), from_session: s("from_session") },
             card: v["card"].as_bool().unwrap_or(false),
             maybe: v["maybe"].as_bool().unwrap_or(false),
         })
@@ -166,7 +166,7 @@ mod tests {
             is_reply: false,
             hop: 1,
             at: 1_793_491_200,
-            tag: Tag { kind: Kind::Note, task: "msg_t1".into(), parent: Some("msg_t1".into()), edited: true },
+            tag: Tag { kind: Kind::Note, task: "msg_t1".into(), parent: Some("msg_t1".into()), edited: true, from_session: None },
             card: false,
             maybe: false,
         }

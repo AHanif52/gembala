@@ -221,7 +221,7 @@ mod tests {
 
     fn req(id: &str, from: &str, to: &str, body: &str, parent: Option<&str>) -> Msg {
         Msg { id: id.into(), from: 1, from_name: from.into(), to: 2, to_name: to.into(), body: body.into(), reply_to: None, is_reply: false, hop: 0, at: SystemTime::now(),
-              tag: Tag { kind: Kind::Request, task: id.into(), parent: parent.map(String::from), edited: false } }
+              tag: Tag { kind: Kind::Request, task: id.into(), parent: parent.map(String::from), edited: false, from_session: None } }
     }
 
     #[test]

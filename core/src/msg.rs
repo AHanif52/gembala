@@ -151,6 +151,10 @@ pub struct Facts<'a> {
     pub queue_len: usize,
     /// already approved by a human through the UI channel
     pub approved: bool,
+    /// FR-106 (8): the target is Claude Code really `working`; it queues typed input itself
+    pub takes_input: bool,
+    /// FR-106 (7): a reply never hits the queue cap
+    pub reply: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -180,7 +184,7 @@ pub fn decide(f: &Facts) -> Decision {
     if f.policy == Policy::Confirm && !f.approved {
         return Decision::Confirm;
     }
-    let queue = |reason| if f.want_queue { if f.queue_len >= QUEUE_MAX { Decision::Reject("queue_full") } else { Decision::Queue } } else { Decision::Reject(reason) };
+    let queue = |reason| if f.want_queue { if f.queue_len >= QUEUE_MAX && !f.reply { Decision::Reject("queue_full") } else { Decision::Queue } } else { Decision::Reject(reason) };
     if f.paused || f.muted {
         return queue("paused");
     }
@@ -191,6 +195,7 @@ pub fn decide(f: &Facts) -> Decision {
         // SEC-6: nothing at all to blocked/unknown, not through the queue either
         "blocked" => Decision::Reject("target_blocked"),
         "idle" | "done" if f.stable_for >= STABLE => Decision::Send,
+        "working" if f.takes_input && f.stable_for >= STABLE => Decision::Send,
         "idle" | "done" | "working" => queue("target_busy"),
         _ => Decision::Reject("target_unknown"),
     }
@@ -230,7 +235,31 @@ mod tests {
             want_queue: false,
             queue_len: 0,
             approved: false,
+            takes_input: false,
+            reply: false,
         }
+    }
+
+    #[test]
+    fn fr106_claude_kerja_terima_langsung() {
+        let kerja = Facts { target_status: "working", ..facts() };
+        assert_eq!(decide(&Facts { takes_input: true, ..kerja }), Decision::Send);
+        // agent lain yang kerja tetap antre/ditolak seperti dulu
+        assert_eq!(decide(&kerja), Decision::Reject("target_busy"));
+        assert_eq!(decide(&Facts { want_queue: true, ..kerja }), Decision::Queue);
+        // baru saja jadi working: tunggu stabil
+        assert_eq!(decide(&Facts { takes_input: true, want_queue: true, stable_for: Duration::from_millis(100), ..kerja }), Decision::Queue);
+        // pengguna sedang mengetik di pane itu: antre (FR-11)
+        assert_eq!(decide(&Facts { takes_input: true, typing: true, want_queue: true, ..kerja }), Decision::Queue);
+        // SEC-6 tetap
+        assert_eq!(decide(&Facts { target_status: "blocked", takes_input: true, ..facts() }), Decision::Reject("target_blocked"));
+    }
+
+    #[test]
+    fn fr106_balasan_tidak_kena_batas_antrean() {
+        let penuh = Facts { target_status: "working", want_queue: true, queue_len: QUEUE_MAX, ..facts() };
+        assert_eq!(decide(&penuh), Decision::Reject("queue_full"));
+        assert_eq!(decide(&Facts { reply: true, ..penuh }), Decision::Queue);
     }
 
     #[test]

@@ -43,6 +43,8 @@ pub struct Tag {
     pub parent: Option<String>,
     /// FR-89: the user changed the body while it was queued
     pub edited: bool,
+    /// FR-106 (10): sender's session alias `<agent>:<session id>`, so a reply finds the session in whatever pane holds it now
+    pub from_session: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -325,8 +327,8 @@ impl Engine {
             None => None,
         };
         Ok(match up {
-            Some(up) => Tag { kind, task: if up.tag.task.is_empty() { up.id.clone() } else { up.tag.task.clone() }, parent: Some(up.id.clone()), edited: false },
-            None => Tag { kind, task: own_id.to_string(), parent: None, edited: false },
+            Some(up) => Tag { kind, task: if up.tag.task.is_empty() { up.id.clone() } else { up.tag.task.clone() }, parent: Some(up.id.clone()), edited: false, from_session: None },
+            None => Tag { kind, task: own_id.to_string(), parent: None, edited: false, from_session: None },
         })
     }
 
