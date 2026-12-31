@@ -4324,8 +4324,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
               </div>
             {:else if stack.front?.kind === "offer"}
               <!-- FR-99 P1: the sentence went to zsh; offer it to an agent instead -->
+              <!-- FR-119 pen 96: agent icon, the question, and the sentence that went to the shell -->
               <div class="card offer" role="alert">
-                <span>{offerAgent ? tt("offer.ask", { name: offerAgent.name }) : tt("offer.noAgent")}</span>
+                {#if offerAgent}<span class="aico {offerAgent.agent}">{GLYPH[offerAgent.agent] ?? "›"}</span>{/if}
+                <span class="otxt"><b>{offerAgent ? tt("offer.ask", { name: offerAgent.name }) : tt("offer.noAgent")}</b><small>{offer[pane] ?? ""}</small></span>
                 <span class="acts">
                   <button class="mini" onclick={() => dismissOffer(pane)}>{offerAgent ? tt("offer.no") : tt("common.close")}</button>
                   <button class="mini pri" onclick={() => sendOffer(pane)}>{offerAgent ? tt("offer.send") : tt("offer.install")}</button>
@@ -6377,7 +6379,23 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .card.login { border-color: color-mix(in srgb, var(--tx-amber) 25%, var(--card)); background: color-mix(in srgb, var(--tx-amber) 4%, var(--card)); }
   .card select.mini { max-width: 160px; }
   .card.offer {
+    display: flex;
+    align-items: center;
+    gap: 12px;
     border-color: var(--accent);
+  }
+  .card.offer .otxt {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .card.offer .otxt small {
+    overflow: hidden;
+    color: var(--muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   /* FR-99 P2: the front card is whole, the rest fold under it (the message text is quoted, like any card's body) */
   .cards .cnt {
