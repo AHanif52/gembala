@@ -4164,12 +4164,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                   <!-- shown even when empty: without this @@ looks broken -->
                   <span class="keys">{targets.length ? tt("men.noMatch", { q: mention.q }) : tt("men.none")}</span>
                 {/if}
+                <!-- FR-119 pen 75: one section of open panes, agent icon, bold name, status in words, ↵ on the picked row -->
+                {#if mentionItems.length}<span class="mhead">{tt("men.openHead")}</span>{/if}
                 {#each mentionItems as r, i (r.pane)}
+                  {@const ag = r.agent === "shell" ? (meta[r.pane]?.busy ?? "") : r.agent}
                   <button class="opt" class:on={i === mention.sel} role="option" aria-selected={i === mention.sel}
                     onpointerdown={(e) => e.preventDefault()} onclick={() => chooseMention(i)}>
-                    <span class="dot {r.status}"></span>
-                    <span>{mentionLabel(r.name, labels[r.pane], agentName(meta[r.pane]?.profile))}</span>
-                    <span class="keys">{`${r.agent === "shell" ? (meta[r.pane]?.busy ?? "shell") : r.agent} · ${stText(r.status) || r.status || "?"}`}</span>
+                    <span class="ico {ag}" aria-hidden="true">{GLYPH[ag] ?? "›"}</span>
+                    <span class="mname"><b>{mentionLabel(r.name, labels[r.pane], agentName(meta[r.pane]?.profile))}</b> <small>{stText(r.status) || r.status || ""}</small></span>
+                    <span class="keys">{i === mention.sel ? "↵" : ""}</span>
                   </button>
                 {/each}
                 {#if mentionItems.length}<span class="keys"
@@ -6497,7 +6500,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     min-width: 260px;
   }
   .mention .opt {
-    grid-template-columns: 10px 1fr auto;
+    grid-template-columns: 18px 1fr auto;
+  }
+  .mention .mhead {
+    padding: 6px 8px 2px;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .mention .mname small {
+    color: var(--muted);
   }
   .lempar {
     right: 10px;

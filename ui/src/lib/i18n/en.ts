@@ -1283,6 +1283,7 @@ export default {
   "ed.aria": "Command for {name}",
   "ed.ph": "Type a terminal command, or @ to tell an agent…",
   "men.aria": "Hand off to an agent",
+  "men.openHead": "Already open",
   "men.noMatch": "No agent matches \"{q}\"",
   "men.none": "No other agents in this project yet · agents in other projects can't be messaged",
   "men.hintMore": "Tab/Enter adds an agent · ↑↓ pick · Esc done",

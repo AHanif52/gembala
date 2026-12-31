@@ -1269,6 +1269,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "ed.aria": "Perintah untuk {name}",
   "ed.ph": "Ketik perintah terminal, atau @ buat nyuruh agent…",
   "men.aria": "Lempar ke agent",
+  "men.openHead": "Udah kebuka",
   "men.noMatch": "Nggak ada agent yang cocok dengan \"{q}\"",
   "men.none": "Belum ada agent lain di proyek ini · agent di proyek lain nggak bisa dikirimin",
   "men.hintMore": "Tab/Enter tambah agent · ↑↓ pilih · Esc selesai",
