@@ -6638,7 +6638,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .rich {
     position: absolute;
     inset: auto 12px 40px 12px;
-    z-index: 3;
+    z-index: 4; /* above the pane's waiting cards (.cards, 3): the user opened it on purpose */
     display: flex;
     flex-direction: column;
     gap: 10px;
