@@ -1471,7 +1471,7 @@ export default {
   "men.noMatch": "No agent matches \"{q}\"",
   "men.none": "No other agents in this project yet · agents in other projects can't be messaged",
   "men.hintMore": "Tab/Enter adds an agent · ↑↓ pick · Esc done",
-  "men.hintInline": "Tab/Enter completes the name · ↑↓ pick · Esc close",
+  "men.hintInline": "Tab/Enter inserts the name, the agent sends · ⌥Enter send it yourself · Esc close",
   "men.hint": "Tab/Enter picks · ↑↓ move · Esc close",
   "men.msgAria": "Message to {name}",
   "men.msgPh": "Message · Enter sends · Shift+Enter new line · Esc cancels",
