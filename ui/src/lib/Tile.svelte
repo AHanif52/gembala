@@ -34,6 +34,7 @@
     onblock,
     ondone = () => {},
     codexPane = false,
+    ssh = null,
   }: {
     pane: number;
     focused: boolean;
@@ -50,6 +51,7 @@
     onused: () => void; // FR-59: the screen already had text at attach (pane isn't new)
     onblock: (kind: "cmd" | "out" | "reuse" | "copy" | "run" | "output", text: string) => void; // FR-58: block action buttons; FR-56: timeline
     ondone?: (cmd: string, code: number) => void; // FR-99 P1: a shell command finished (OSC 133 D) with its exit code
+    ssh?: { rows: number; cols: number } | null; // FR-127: a terminal on the host set the pane's size; null = this window does
     codexPane?: boolean; // Codex runs in this pane: its footer is drawn as the status overlay
   } = $props();
 
@@ -98,6 +100,13 @@
     if (focused && ready && !finding) term.focus();
   });
 
+  /// The pane has one size: this window's, or the one of the ssh terminal it was last typed in (FR-127).
+  const refit = () => (ssh ? term.resize(ssh.cols, ssh.rows) : fit.fit());
+  $effect(() => {
+    void [ssh?.rows, ssh?.cols];
+    if (ready && el.offsetParent) refit();
+  });
+
   const light = matchMedia("(prefers-color-scheme: light)");
   let systemLight = $state(light.matches);
   const isLight = $derived(ui.theme === "light" || (ui.theme === "system" && systemLight));
@@ -119,7 +128,7 @@
     o.theme = isLight ? LIGHT : DARK;
     // agents paint truecolor picked for dark terminals (pale blue/orange): on white, xterm darkens them to WCAG AA
     o.minimumContrastRatio = isLight ? 4.5 : 1;
-    if (el.offsetParent) fit.fit();
+    if (el.offsetParent) refit();
   });
 
   /// FR-36: ⌘F
@@ -641,8 +650,8 @@
       }
       if (!live()) return [];
       sized = true;
-      if (el.offsetParent) fit.fit();
-      call("pane.resize", { pane, rows: term.rows, cols: term.cols }).catch(() => {});
+      if (el.offsetParent) refit();
+      if (!ssh) call("pane.resize", { pane, rows: term.rows, cols: term.cols }).catch(() => {});
       decorateSummary();
       return [...raw, snap];
     };
@@ -767,11 +776,11 @@
     });
     term.onBinary((d) => call("pane.write", { pane, data: btoa(d) }));
     // the new daemon grid follows the pane size after the snapshot is written (see attach): before that vt100 cuts rows
-    term.onResize(({ rows, cols }) => sized && !disposed && call("pane.resize", { pane, rows, cols }));
+    term.onResize(({ rows, cols }) => sized && !disposed && !ssh && call("pane.resize", { pane, rows, cols }));
     const rowsEl = el.querySelector(".xterm-rows")!;
     const ro = new ResizeObserver((es) => {
       for (const e of es) if (e.target === rowsEl) (rowsPx = e.contentRect.height), anchor();
-      if (es.some((e) => e.target === el) && sized && el.offsetParent) fit.fit();
+      if (es.some((e) => e.target === el) && sized && el.offsetParent) refit();
     });
     ro.observe(el);
     ro.observe(rowsEl);

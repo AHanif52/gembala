@@ -1,6 +1,6 @@
 [package]
 name = "ui"
-version = "0.1.17"
+version = "0.1.18"
 description = "Gembala GUI (klien daemon)"
 license = "MIT"
 edition = "2024"
@@ -21,6 +21,8 @@ tauri-build = { version = "2", features = [] }
 base64 = "0.23.1"
 # FR-114 / SEC-44: Ed25519 pairing signatures for remote SSH hosts
 ed25519-dalek = "3"
+# FR-114: the host program is checked against the sha256 built into the app (hostbin.rs)
+sha2 = "0.11.1"
 # peer pid of the socket (SEC-20): `LOCAL_PEERPID` on macOS, `SO_PEERCRED` on Linux — both from libc
 libc = "0.2.191"
 serde_json = "1.0.154"

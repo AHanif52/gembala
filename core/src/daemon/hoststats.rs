@@ -53,6 +53,11 @@ fn started() -> std::time::Instant {
     *AT.get_or_init(std::time::Instant::now)
 }
 
+/// (total, left) of the home folder's filesystem; a provider that shows the parent machine's disk here makes it too large
+fn home_disk() -> Option<(u64, u64)> {
+    disk(Path::new(&std::env::var_os("HOME")?))
+}
+
 pub fn stats(st: &State) -> Res {
     // `mem()` stays Linux only: the guard below must not start refusing agents on a Mac
     #[cfg(target_os = "macos")]
@@ -71,13 +76,11 @@ pub fn stats(st: &State) -> Res {
     let sums = procs::by_root(&all, &roots.iter().map(|r| r.1).collect::<Vec<_>>());
     let panes: Vec<Value> = roots.iter().map(|(id, root)| json!({"pane": id, "rss": sums[root].0, "cpu_ms": sums[root].1})).collect();
     let (own_rss, own_cpu) = procs::one(&all, std::process::id() as i32);
-    // the home folder's filesystem; a provider that shows the parent machine's disk here makes this number too large
-    let disk = std::env::var_os("HOME").and_then(|h| disk(Path::new(&h)));
     let load: Option<f64> = std::fs::read_to_string("/proc/loadavg").ok().and_then(|l| l.split_whitespace().next()?.parse().ok());
     Ok(json!({
         "ram": {"total": total, "available": avail},
         "swap": {"total": field(&meminfo, "SwapTotal").unwrap_or(0) * 1024, "free": field(&meminfo, "SwapFree").unwrap_or(0) * 1024},
-        "disk": disk.map(|(t, a)| json!({"total": t, "available": a})),
+        "disk": home_disk().map(|(t, a)| json!({"total": t, "available": a})),
         "load": load,
         // counters: a client that asks twice gets the share in between (`at` and `cpu_ms` are in ms)
         "cpu": procs::machine_cpu().map(|(busy, total)| json!({"busy": busy, "total": total})),
@@ -87,10 +90,11 @@ pub fn stats(st: &State) -> Res {
         "agents": {"suggested": saran, "max": mentok},
         "panes": panes,
         "asleep": st.asleep.lock().unwrap().len(),
+        "idle_sleep": st.idle_sleep.load(Ordering::Relaxed),
     }))
 }
 
-const SPARE: u64 = 150 << 20;
+pub const SPARE: u64 = 150 << 20;
 /// What one more agent is taken to need. // ponytail: fixed; TECH 69.4 wants the median of this machine's last peaks
 const GUESS: u64 = 350 << 20;
 
@@ -112,6 +116,10 @@ pub fn admit(running: u64, total: u64, avail: u64, over: bool) -> Result<(), &'s
 pub fn guard(st: &State, over: bool) -> Result<(), &'static str> {
     if !st.headless {
         return Ok(());
+    }
+    // an agent that can't write its session loses it; a shell pane still opens, to clean up with
+    if home_disk().is_some_and(|(_, left)| left < 500 * MB) {
+        return Err("disk_low");
     }
     let Some((total, avail)) = mem() else { return Ok(()) };
     let running = st.panes.lock().unwrap().values().filter(|p| p.agent != "shell" && !p.exited.load(Ordering::Relaxed) && !p.closing.load(Ordering::Relaxed)).count();

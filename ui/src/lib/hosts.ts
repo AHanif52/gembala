@@ -7,16 +7,52 @@ export type HostCheck = {
   version: string;
   linger: "yes" | "no" | "unknown";
   os: string;
+  arch?: string;
+  install?: string; // "" = this app can put its own version there, else the reason's error code (hostbin.rs)
 };
+
+/// one pane running on a host, for the update dialog
+export type HostPane = { pane: number; title: string; name: string; status?: string; busy?: string | null; what?: string };
+export type SshHost = { name: string; user: string; addr: string; via: string };
+export const sshTarget = (h: SshHost) => (h.addr || h.user ? `${h.user ? `${h.user}@` : ""}${h.addr || h.name}` : "");
+
+/// What the install card copies for someone who would rather do it: the same release file, unpacked over there.
+export const installCmd = (name: string, ver: string) =>
+  `ssh ${name} 'mkdir -p ~/.local/bin && curl -fsSL https://github.com/AHanif52/gembala/releases/download/v${ver}/gembala-${ver}-linux-$(uname -m).tar.gz | tar -xz -C ~/.local/bin gembala'`;
+
+/// FR-114 (TECH 62.7): every agent on the host is between turns and no shell runs a command: an update cuts nothing off.
+export const hostQuiet = (infos: ({ status?: string; busy?: string | null } | null)[]): boolean =>
+  infos.every((i) => !!i && (i.status === "idle" || i.status === "done" || (!i.status && !i.busy)));
 
 export type HostItem = {
   name: string;
   bin: string;
-  state: "ok" | "lost" | "outdated" | "connecting";
+  state: "ok" | "lost" | "login" | "outdated" | "connecting" | "off"; // login = lost because ssh needs a person
+  label?: string;
 };
 
 export type PairEntry = { id: string; name: string; since: number };
 export type PairList = { active: PairEntry[]; pending: PairEntry[]; fp: string };
+
+/// FR-127: `gembala` in a terminal on the host. `size` = the pane has that terminal's size (nobody typed in the app since).
+export type ConsoleSession = { id: number; from: string; since: number; pane: number | null; size: { rows: number; cols: number } | null };
+export type Consoles = { on: boolean; fp: string; locked: boolean; sessions: ConsoleSession[] };
+
+/// The host's reply is untrusted; `null` = a host older than FR-127.
+export function cleanConsoles(v: any): Consoles | null {
+  if (!v || typeof v.on !== "boolean") return null;
+  const dim = (n: unknown) => Number.isInteger(n) && (n as number) > 0 && (n as number) <= 1000;
+  const sessions = (Array.isArray(v.sessions) ? v.sessions : [])
+    .filter((s: any) => s && Number.isInteger(s.id))
+    .map((s: any) => ({
+      id: s.id,
+      from: typeof s.from === "string" ? s.from.slice(0, 64) : "",
+      since: typeof s.since === "number" ? s.since : 0,
+      pane: Number.isInteger(s.pane) ? s.pane : null,
+      size: s.size && dim(s.size.rows) && dim(s.size.cols) ? { rows: s.size.rows, cols: s.size.cols } : null,
+    }));
+  return { on: v.on, fp: typeof v.fp === "string" ? v.fp : "", locked: v.locked === true, sessions };
+}
 
 export type StepId = "ssh" | "gembala" | "linger" | "pair";
 export type StepState = "idle" | "busy" | "ok" | "warn" | "fail";
@@ -247,7 +283,18 @@ export function evaluateHostFlow(input: HostFlowInput): HostFlowView {
 }
 
 /// FR-125: `host.stats` of a connected host, sizes in bytes. A host older than this method has none.
-export type HostStats = { ram: { total: number; available: number }; agents: { suggested: number; max: number }; asleep: number; panes: { pane: number; rss: number }[] };
+export type HostStats = { ram: { total: number; available: number }; agents: { suggested: number; max: number }; asleep: number; idle_sleep?: number; disk?: { total: number; available: number } | null; panes: { pane: number; rss: number }[] };
+
+/// Program size in MB per agent (measured 31 Dec 2026). An installer keeps the old version beside the new one, and 1 GB
+/// stays free: TECH 69.10. Unknown = 300.
+const AGENT_MB: Record<string, number> = { claude: 317, codex: 291, omp: 212, opencode: 172, commandcode: 261 };
+export const agentFits = (agent: string, disk?: { available: number } | null): boolean =>
+  !disk || disk.available >= ((AGENT_MB[agent] ?? 300) * 2 + 1024) * 1024 ** 2;
+export const agentMb = (agent: string) => AGENT_MB[agent] ?? 300;
+
+/// Under this much free disk a host starts no agent (hoststats.rs)
+export const DISK_LOW = 500 * 1024 ** 2;
+export const gb = (bytes: number): string => ((n) => (n < 10 ? n.toFixed(1) : String(Math.round(n))))(bytes / 1024 ** 3);
 
 /// "0.6 of 1 GB": one decimal under 10 GB, none above; the total is rounded up to what the plan is sold as (953 MB = 1 GB).
 export function ramLine(s: Pick<HostStats, "ram">): { used: string; total: string } {

@@ -4,6 +4,7 @@ mod addon;
 mod bus;
 mod commandcode;
 mod config;
+mod console;
 mod daemon;
 mod diag;
 mod git;
@@ -36,7 +37,8 @@ use std::io::{Read, Write};
 use std::os::fd::FromRawFd;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: gembala daemon [--secret-fd N | --secret-sock <path> | --headless]
+const USAGE: &str = "usage: gembala                 (on a host, in a terminal: list the panes and open one)
+       gembala daemon [--secret-fd N | --secret-sock <path> | --headless]
        gembala bridge
        gembala --version
        gembala pair < {\"pub\":…,\"name\":…,\"id\":…}
@@ -86,10 +88,9 @@ fn main() -> ExitCode {
         }
         // FR-78: `addons <agent>` is called by the zsh `claude`/`codex` functions (internal, not in USAGE)
         cmd @ ("send" | "wait" | "read" | "reply" | "cancel" | "edit" | "handoff" | "close" | "report" | "status" | "watch" | "token" | "addons") => agent_cli(cmd, &args[1..]),
-        _ => {
-            eprintln!("{USAGE}");
-            ExitCode::from(2)
-        }
+        // FR-127: typed alone in an ssh session on a host; anywhere else (pipe, script, Mac) still the usage text
+        "" => console::run().unwrap_or_else(usage),
+        _ => usage(),
     }
 }
 
@@ -585,7 +586,11 @@ fn start_headless(dir: &std::path::Path) -> std::io::Result<std::os::unix::net::
     }
     rundir::ensure_private_dir(dir)?;
     use std::os::unix::fs::OpenOptionsExt;
-    let log = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(dir.join("headless.log"))?;
+    let log = dir.join("headless.log");
+    if std::fs::metadata(&log).is_ok_and(|m| m.len() > 10 << 20) {
+        let _ = std::fs::rename(&log, dir.join("headless.log.1")); // one older generation is kept
+    }
+    let log = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(log)?;
     let mut c = Command::new(std::env::current_exe()?);
     c.args(["daemon", "--headless"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
     // own session: the daemon and its panes outlive this ssh session's bridge

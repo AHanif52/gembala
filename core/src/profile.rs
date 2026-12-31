@@ -58,6 +58,25 @@ const AGENTS: &[(&str, &str, &str, &str, &str)] = &[
     ("agy", "Antigravity CLI", "agy", "brew install --cask antigravity-cli", "1.5"),
 ];
 
+/// How to install an agent on this machine. Linux (hosts, FR-125) has no Homebrew: the makers' own installers, which
+/// fetch a ready program into the home folder without sudo; Gemini and Command Code only exist for Node (checked at the
+/// makers' sites 31 Dec 2026).
+fn install_of(agent: &str) -> Option<&'static str> {
+    let linux = match agent {
+        "claude" => "curl -fsSL https://claude.ai/install.sh | bash",
+        "codex" => "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+        "opencode" => "curl -fsSL https://opencode.ai/install | bash",
+        "omp" => "curl -fsSL https://omp.sh/install | sh",
+        "agy" => "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+        "gemini" => "npm install -g @google/gemini-cli",
+        _ => "",
+    };
+    if cfg!(target_os = "linux") && !linux.is_empty() {
+        return Some(linux);
+    }
+    AGENTS.iter().find(|a| a.0 == agent).map(|a| a.3)
+}
+
 /// agent kinds Gembala knows (recipes name agents by these)
 pub fn agent_ids() -> impl Iterator<Item = &'static str> {
     AGENTS.iter().map(|a| a.0)
@@ -347,7 +366,7 @@ A user prompt naming panes as `@<pane>` = send each of them that full handover y
 Pane names (`shell-N`, `@<pane>`, anything in `gembala status`) are Gembala panes, not sessions of your agent tool: reach them only with `gembala`, \
 never with built-in session messaging (ListAgents, SendMessage, cross-session messages). \
 Errors: `target_busy` = retry with `--queue`; `no_such_pane` = closed (old names of renamed panes still work), check `gembala status` and ask the user; \
-`acl_denied` = other workspace or the pane refuses messages, tell the user. `gembala wait` gives up after 10 minutes unless `--timeout <seconds>` (max 21600). \
+`acl_denied` = other workspace or the pane refuses messages, tell the user. `target_asleep` = the user has to wake that pane, `ram_tight`/`ram_full`/`disk_low` = no memory or disk on this host for another agent: tell the user, do not retry in a loop. `gembala wait` gives up after 10 minutes unless `--timeout <seconds>` (max 21600). \
 Do not look for processes via ps.";
 
 /// FR-56: manual agent command for the summary block, without the flags Gembala inserts (hint, hooks) that the
@@ -908,7 +927,7 @@ pub fn launch(p: &Profile, h: Option<&Hooks>, session: Option<&Session>, saver: 
     for a in flags.iter().chain(&p.args) {
         s += &format!(" {}", q(a));
     }
-    let install = AGENTS.iter().find(|a| a.0 == p.agent).map(|a| a.3);
+    let install = install_of(&p.agent);
     let hint = match install {
         Some(i) => format!("{} isn't in the login shell PATH. Install it with: {i}", p.name),
         None => format!("Command {} isn't in the login shell PATH.", p.command),
@@ -998,7 +1017,7 @@ pub fn detect() -> Value {
     let found = run_with_timeout(c, Duration::from_secs(10)).unwrap_or_default();
     let rows = AGENTS
         .iter()
-        .map(|(agent, name, _, install, tested)| {
+        .map(|(agent, name, _, _, tested)| {
             let line = found.lines().find(|l| l.split('\t').next() == Some(agent));
             let mut f = line.map(|l| l.split('\t')).into_iter().flatten().skip(1);
             let (path, raw) = (f.next(), f.next().unwrap_or_default());
@@ -1006,7 +1025,7 @@ pub fn detect() -> Value {
             json!({
                 "agent": agent, "name": name, "installed": path.is_some(), "path": path, "version": version,
                 "tested": version.as_deref().is_some_and(|v| v == *tested || v.starts_with(&format!("{tested}."))),
-                "install": install,
+                "install": install_of(agent),
             })
         })
         .collect::<Vec<_>>();
@@ -1134,7 +1153,8 @@ mod tests {
         assert!(s.contains("export O=\"$(op read 'op://V/I/f')\"; "), "{s}");
         assert!(s.contains("'my tool' 'it'\\''s' '$(id)' );"), "{s}");
         assert!(s.ends_with("exec \"$SHELL\" -l"), "{s}");
-        assert!(s.contains("brew install --cask claude-code"), "{s}");
+        assert!(s.contains(install_of("claude").unwrap()), "{s}");
+        assert!(AGENTS.iter().all(|a| install_of(a.0).is_some_and(|i| cfg!(target_os = "macos") || !i.contains("brew"))));
         assert_eq!(launch(&builtin()[0], None, None, false), None);
     }
 
@@ -1190,7 +1210,7 @@ mod tests {
         let p = Profile { command: "gembala-tidak-ada-xyz".into(), ..builtin()[1].clone() };
         let out = Command::new("/bin/sh").env("SHELL", "/usr/bin/true").arg("-c").arg(launch(&p, None, None, false).unwrap()).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(text.contains("Claude Code isn't in the login shell PATH") && text.contains("brew install"), "{text}");
+        assert!(text.contains("Claude Code isn't in the login shell PATH") && text.contains(install_of("claude").unwrap()), "{text}");
     }
 
     #[test]

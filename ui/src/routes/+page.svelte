@@ -53,7 +53,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { resolveLang, waitingReasonKey } from "$lib/i18n";
   import { errText, i18n, loc, t as tt, tn as ttn, tOr } from "$lib/i18n/state.svelte";
   import type { Key } from "$lib/i18n";
-  import { cleanHosts, cleanSleepers, nextSlot, placeSleepers, retryIn, slotOf, type Host, type HostState, type Sleeper } from "$lib/remote";
+  import { cleanConsoles, hostQuiet, needsInteractiveSsh, type Consoles, type HostItem, type HostPane } from "$lib/hosts";
+  import HostUpdate from "$lib/HostUpdate.svelte";
+  import { cleanHosts, cleanLabel, cleanSleepers, hostLabel, nextSlot, placeSleepers, retryIn, slotOf, type Host, type HostState, type Sleeper } from "$lib/remote";
 
   /// Per-pane data to restore (FR-45): profile and folder, no screen content (SEC-13).
   type Meta = {
@@ -151,12 +153,101 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let wss = $state<Ws[]>([]);
   // FR-114: SSH hosts (saved in the layout) and their connection; a host pane's id carries its slot ($lib/remote)
   let hosts = $state<Host[]>([]);
+  let hostVer = $state<Record<string, string>>({}); // gembala's version there, asked on every connection
+  let hostUpdAsk = $state(""); // the update dialog, for this host
+  let hostDel = $state("");
+  let hostEdit = $state<{ name: string; to: string } | null>(null); // the shown name being typed in the sidebar
+  /// "lost" because ssh wants a person (password, new host key) gets its own word and button
+  const hostShown = (name: string): HostItem["state"] => {
+    const st = hostState[name] ?? "connecting";
+    return st === "lost" && needsInteractiveSsh(hostTry[name]?.why ?? "") ? "login" : st;
+  };
+  const hostOld = (name: string) => hostState[name] === "ok" && !!hostVer[name] && !!appVer && newer(appVer, hostVer[name]);
+  const hostPanes = (name: string): HostPane[] =>
+    Object.keys(meta).map(Number).filter((p) => !dead[p] && !asleep[p] && hostOf(p)?.name === name)
+      .map((pane) => ({ pane, title: wss.flatMap((w) => w.tabs).find((x) => panes(x.tree).includes(pane))?.title || meta[pane].cwd?.split("/").pop() || paneLabel(pane),
+        name: meta[pane].name, status: meta[pane].status, busy: meta[pane].busy, what: (meta[pane].status && agentName(meta[pane].profile)) || meta[pane].busy || "" }));
+  function hostMenu(e: MouseEvent, name: string) {
+    e.preventDefault();
+    const st = hostShown(name);
+    const items: MItem[] = [];
+    if (st === "login") items.push([tt("hostm.login"), () => hostTerminal(`ssh ${name} true`)]);
+    if (st !== "ok" && st !== "connecting") items.push([tt(st === "off" ? "set.host.turnOn" : "hostm.retry"), () => setHostOff(name, false)]);
+    items.push([tt("set.host.rename"), () => (hostEdit = { name, to: labelOf(name) })]);
+    if (hostOld(name) && (!hostUpd[name] || hostUpd[name].err)) items.push([tt("hostm.update"), () => (hostUpdAsk = name)]);
+    if (hostUpd[name]?.state === "wait") items.push([tt("hostm.updCancel"), () => delete hostUpd[name]]);
+    items.push([tt("hostm.settings"), () => ((settingsSec = "host"), (settingsOpen = true))], "-");
+    if (st !== "off") items.push([tt("set.host.turnOff"), () => setHostOff(name, true), true, undefined, { key: tt("hostm.keeps") }]);
+    items.push([tt("hostm.remove"), () => (hostDel = name), true, undefined, { danger: true, key: tt("hostm.keeps") }]);
+    menu = { x: e.clientX, y: e.clientY, items };
+  }
+  let hostsStart = $state(true); // FR-114 (9): connect the hosts when the app opens
+  const labelOf = (name: string) => { const h = hosts.find((x) => x.name === name); return h ? hostLabel(h) : name; };
   let hostState = $state<Record<string, HostState>>({});
   let hostAsk = $state(false); // FR-114 mockup 43: add-host dialog
   let hostTry = $state<Record<string, { n: number; at: number; why: string }>>({}); // reconnect try count, next try (ms), last ssh error
   const hostOf = (p: number) => (slotOf(p) ? hosts.find((h) => h.slot === slotOf(p)) : undefined);
   // FR-125: panes a host still knows about but no longer runs (its daemon or the machine restarted); also `dead`,
   // so nothing polls or types into them. Never saved: every connect asks the host again.
+  // FR-127: who opened panes from a terminal on each host, and the panes whose ssh session was just ended from here
+  let consoles = $state<Record<string, Consoles>>({});
+  let kicked = $state<Record<number, boolean>>({});
+  const sshOn = (pane: number) => Object.values(consoles).flatMap((c) => c.sessions).find((s) => s.pane === pane);
+  function setConsoles(host: string, v: unknown) {
+    const c = cleanConsoles(v);
+    if (!c) return void delete consoles[host];
+    if (c.locked && !consoles[host]?.locked) say(tt("host.sshLocked", { host: labelOf(host) }));
+    for (const s of c.sessions) if (s.pane) delete kicked[s.pane];
+    consoles[host] = c;
+  }
+  async function kickSsh(pane: number, id: number) {
+    const h = hostOf(pane);
+    if (!h) return;
+    try {
+      await call("console.kick", { id }, h.name);
+      kicked[pane] = true;
+    } catch (e) {
+      say(errText(e));
+    }
+  }
+  // FR-114 (TECH 62.7): updating a host. "wait" = the user chose to update once everything there is quiet; kept only in this
+  // window and only for this app version, so a closed app or a dropped host forgets it
+  let hostUpd = $state<Record<string, { state: "wait" | "busy" | "error"; err?: string }>>({});
+  async function updateHost(name: string, wait: boolean) {
+    if (hostUpd[name]?.state === "busy") return;
+    if (wait) return void (hostUpd[name] = { state: "wait" });
+    const h = hosts.find((x) => x.name === name);
+    if (!h) return;
+    const waited = hostUpd[name]?.state === "wait";
+    hostUpd[name] = { state: "busy" };
+    try {
+      await invoke("host_install", { name });
+      // the copy took a while: someone may have started something in the meantime
+      if (waited && !(await quietHost(name))) return void (hostUpd[name] = { state: "wait" });
+      // the old daemon ends, its panes are asleep; the next connection starts the new one
+      await call("daemon.stop", {}, name).catch(() => {});
+      await new Promise((r) => setTimeout(r, 1500));
+      delete hostUpd[name];
+      await connectHost(h);
+    } catch (e) {
+      hostUpd[name] = { state: "error", err: errText(e) };
+    }
+  }
+  async function quietHost(name: string) {
+    const ids: number[] = await call("pane.list", {}, name);
+    return hostQuiet(await Promise.all(ids.map((pane) => call("pane.info", { pane }).catch(() => null))));
+  }
+  let quietAsk = false;
+  async function waitingUpdates() {
+    if (quietAsk) return;
+    quietAsk = true;
+    for (const [name, u] of Object.entries(hostUpd)) {
+      if (u.state !== "wait") continue;
+      if (hostState[name] !== "ok") delete hostUpd[name];
+      else if (await quietHost(name).catch(() => false)) await updateHost(name, false);
+    }
+    quietAsk = false;
+  }
   let asleep = $state<Record<number, Sleeper>>({});
   let waking = $state<Record<number, string>>({}); // "" = starting, else why it failed
   /// the pane lives on a host this window can't reach now: its screen stays as last seen (mockup 45)
@@ -183,6 +274,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let cfg = $state<Config | null>(null);
   let settingsOpen = $state(false);
   let settingsSec = $state("umum"); // section Settings opens on (the phone icon opens Telegram)
+  let tgHosts = $state<Record<string, any>>({}); // FR-125: each host's own bot
+  /// a host's bot stays quiet while the user is at this Mac; it can't see that itself
+  async function tellHere() {
+    const on = hosts.filter((h) => hostState[h.name] === "ok" && tgHosts[h.name]?.name);
+    if (!on.length || !(await call("user.here").catch(() => null))?.here) return;
+    for (const h of on) call("user.here", {}, h.name).catch(() => {});
+  }
   let tg = $state<any>({ state: "off" }); // FR-80: Telegram bot status from the daemon
   let usageRows = $state<UsageRow[]>([]); // FR-102: daemon-owned usage readings; old daemons return no rows
   let hintReset = $state(0);
@@ -938,6 +1036,21 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       await redetect();
     }
     installing = false;
+  }
+
+  /// FR-125 (TECH 69.10): the same on a host. The command is typed, not run: Enter stays with the user
+  async function installOnHost(host: string, a: Pick<Agent, "name" | "install">) {
+    settingsOpen = false;
+    let wi = wss.findIndex((w) => w.host === host);
+    if (wi < 0) {
+      wss.push({ id: uid(), name: labelOf(host), root: "~", tabs: [], color: nextColor(wss), host });
+      wi = wss.length - 1;
+    }
+    const id = await newTab(undefined, wi);
+    const t = wss[wi].tabs.find((x) => panes(x.tree).includes(id));
+    if (t) t.title = tt("wel.installTab", { name: a.name });
+    if (editorShown(id)) draft[id] = a.install;
+    else toShell(id, a.install, false);
   }
 
   /// FR-59: attachments in the editor = quoted paths inserted into the text (+ button, file drag, ⌘V image)
@@ -2748,13 +2861,17 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
 
   /// FR-114: sidebar groups, this Mac first (mockup 42); none while no host is added
-  const hostGroups = $derived([{ key: "", name: tt("host.thisMac") }, ...hosts.map((h) => ({ key: h.name, name: h.name }))]);
+  const hostGroups = $derived([{ key: "", name: tt("host.thisMac") }, ...hosts.map((h) => ({ key: h.name, name: hostLabel(h) }))]);
   /// the cut-host card on a pane; the sidebar has its own box
   const hostLine = (name: string) => {
-    const st = hostState[name];
-    if (st === "ok") return tt("host.on");
+    const st = hostShown(name);
+    if (hostUpd[name]?.state === "wait") return tt("host.updWait");
+    if (hostUpd[name]?.state === "busy") return tt("host.updBusy");
+    if (st === "ok") return tt(hostOld(name) ? "host.hasUpd" : "host.on");
+    if (st === "login") return tt("host.login");
     if (st === "outdated") return tt("host.outdated");
     if (st === "connecting") return tt("host.connecting");
+    if (st === "off") return tt("host.off");
     return tt("host.lostRetry", { s: Math.max(0, Math.ceil(((hostTry[name]?.at ?? now) - now) / 1000)) });
   };
 
@@ -2858,6 +2975,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const saved = await call("layout.load");
     const alive = new Set<number>(await call("pane.list"));
     hosts = cleanHosts(saved?.hosts);
+    hostsStart = saved?.hosts_start !== false;
     const restored = sanitize(saved);
     if (restored.length) {
       const sameBoot = saved.boot === boot;
@@ -2904,7 +3022,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (saved.folded === true) sidebar = false;
       if (typeof saved.side === "number") sideW = Math.min(480, Math.max(SIDE_MIN, saved.side));
       if (typeof saved.panel === "number") panelW = Math.min(1600, Math.max(320, saved.panel));
-      for (const h of hosts) void connectHost(h);
+      connectHosts();
       return;
     }
     wss = [{ id: uid(), name: "default", root: "~", tabs: [], color: FIRST }];
@@ -2913,19 +3031,29 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     else await newTab(undefined, 0);
     at = { ws: 0, tab: 0 };
     freshInstall = true; // FR-103: this is the "new install" the welcome card below belongs to
+    connectHosts(); // a layout without a workspace can still name hosts
     welcome = await call("agents.detect", {}).catch(() => []);
+  }
+  function connectHosts() {
+    for (const h of hosts) h.off || !hostsStart ? (hostState[h.name] = "off") : void connectHost(h);
   }
 
   /// FR-114: connect (or reconnect) a host. Its panes in the layout that the host no longer has close like exited
   /// panes; the ones it still has attach again; the ones the layout lost show in the host's workspace.
   async function connectHost(h: Host) {
-    if (hostState[h.name] === "connecting") return;
+    if (hostState[h.name] === "connecting" || h.off) return;
     hostState[h.name] = "connecting";
     try {
       await invoke("host_connect", { name: h.name, slot: h.slot, bin: h.bin ?? null });
       const ids: number[] = await call("pane.list", {}, h.name);
+      // switched off while it was still connecting
+      if (hosts.find((x) => x.name === h.name)?.off) return void invoke("host_disconnect", { name: h.name }).catch(() => {});
       hostState[h.name] = "ok";
       delete hostTry[h.name];
+      hostVer[h.name] = String((await call("daemon.info", {}, h.name).catch(() => null))?.daemon ?? "");
+      tgHosts[h.name] = await call("telegram.status", {}, h.name).catch(() => null);
+      void tellHere();
+      setConsoles(h.name, await call("console.status", {}, h.name).catch(() => null));
       const mine = wss.flatMap((w) => w.tabs.flatMap((t) => panes(t.tree))).filter((p) => slotOf(p) === h.slot);
       // FR-125: a host older than this answers unknown_method: then it has no sleepers
       const sleepers = cleanSleepers((await call("host.panes", {}, h.name).catch(() => null))?.asleep);
@@ -2938,9 +3066,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       for (const p of placed.gone) delete asleep[p], onexit(p);
       const extra = ids.filter((p) => !mine.includes(p));
       if (!extra.length && !placed.keep.length && !placed.extra.length) return;
+      // opened elsewhere (another device, the phone): without its record a pane shows no status and its tab closes on sleep
+      const infos = await Promise.all(extra.map((pane) => call("pane.info", { pane }).catch(() => null)));
       let w = wss.find((x) => x.host === h.name);
       if (!w) wss.push((w = { id: uid(), name: h.name, root: "~", tabs: [], color: nextColor(wss), host: h.name }));
-      for (const p of extra) w.tabs.push({ id: uid(), title: "", tree: { pane: p }, focus: p });
+      extra.forEach((p, i) => {
+        const r = infos[i];
+        meta[p] = { profile: r?.profile || r?.agent || "shell", cwd: r?.cwd ?? null, agent: r?.agent ?? "", name: r?.pane_name ?? "", session: r?.session ?? undefined, hist: r?.hist };
+        w.tabs.push({ id: uid(), title: "", tree: { pane: p }, focus: p });
+      });
       for (const { pane, rec } of [...placed.keep, ...placed.extra]) {
         meta[pane] = { ...(meta[pane] ?? {}), profile: rec.profile, agent: rec.agent, name: rec.name, cwd: rec.cwd, session: rec.session, hist: rec.key, status: undefined };
         asleep[pane] = rec;
@@ -2949,6 +3083,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       for (const { pane } of placed.extra) w.tabs.push({ id: uid(), title: "", tree: { pane }, focus: pane });
     } catch (e) {
       const why = errText(e);
+      if (hosts.find((x) => x.name === h.name)?.off) return;
       hostState[h.name] = why.includes("host_outdated") ? "outdated" : "lost";
       const n = (hostTry[h.name]?.n ?? -1) + 1;
       hostTry[h.name] = { n, at: Date.now() + retryIn(n) * 1000, why };
@@ -2998,6 +3133,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
 
   /// FR-125: put a live host pane to sleep: its memory is freed on the host, its tab stays with Wake
+  function slept(pane: number, rec: Sleeper) {
+    asleep[pane] = rec;
+    dead[pane] = true;
+    if (meta[pane]) meta[pane].status = undefined;
+  }
   async function sleepPane(pane: number) {
     const h = hostOf(pane);
     if (!h || asleep[pane] || dead[pane]) return;
@@ -3005,11 +3145,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       const { key } = await call("host.sleep", { pane }, h.name);
       const rec = cleanSleepers((await call("host.panes", {}, h.name)).asleep).find((x) => x.key === key);
       if (!rec) return;
-      asleep[pane] = rec;
-      dead[pane] = true;
-      if (meta[pane]) meta[pane].status = undefined;
+      slept(pane, rec);
     } catch (e) {
-      barError[pane] = errText(e);
+      say(errText(e));
     }
   }
 
@@ -3024,7 +3162,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
   /// FR-114: ssh dropped. The panes keep running on the host; tries again by itself (poll), or now from the card.
   function hostLost(name: string) {
-    if (!hosts.some((h) => h.name === name)) return;
+    if (!hosts.some((h) => h.name === name) || hostState[name] === "off") return;
     hostState[name] = "lost";
     hostTry[name] = { n: 0, at: Date.now() + retryIn(0) * 1000, why: hostTry[name]?.why ?? "" };
   }
@@ -3038,9 +3176,31 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
 
   /// FR-114: paired through the dialog (HostDialog): saved with a new slot, then connected
-  function addHost(name: string, bin?: string) {
+  function addHost(name: string, bin?: string, label = "") {
     if (!hosts.some((h) => h.name === name)) hosts.push(bin ? { name, bin, slot: nextSlot(hosts) } : { name, slot: nextSlot(hosts) });
+    if (label.trim()) renameHost(name, label);
     void connectHost(hosts.find((h) => h.name === name)!);
+  }
+
+  /// FR-114 (9): off = saved but not connected, its panes keep running there
+  async function setHostOff(name: string, off: boolean) {
+    const h = hosts.find((x) => x.name === name);
+    if (!h) return;
+    if (!off) {
+      delete h.off;
+      return void connectHost(h);
+    }
+    h.off = true;
+    hostState[name] = "off";
+    delete hostTry[name];
+    delete hostUpd[name];
+    delete consoles[name];
+    await invoke("host_disconnect", { name }).catch(() => {});
+  }
+  function renameHost(name: string, to: string) {
+    const h = hosts.find((x) => x.name === name);
+    const label = cleanLabel(to);
+    if (h) label && label !== name ? (h.label = label) : delete h.label;
   }
 
   /// FR-114: forget a host. `host_forget` takes this Mac's pair off the host while connected, then drops the Keychain
@@ -3478,7 +3638,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let savedKey = "";
   $effect(() => {
     const panes = Object.entries(meta).map(([id, { waitingShell, reason, ...pane }]) => [id, pane] as const);
-    const layout = { version: 1, boot, at, side: sideW, folded: !sidebar, panel: panelW, hosts, workspaces: wss, panes: Object.fromEntries(panes) };
+    const layout = { version: 1, boot, at, side: sideW, folded: !sidebar, panel: panelW, hosts, hosts_start: hostsStart, workspaces: wss, panes: Object.fromEntries(panes) };
     if (!wss.length || !boot) return;
     const key = JSON.stringify({ ...layout, panes: panes.map(([id, { busy, shell, status, since, git, limit, limitAt, loginStep, subagents, ended, model, effort, ctx, ...p }]) => [id, p]) });
     if (key === savedKey) return;
@@ -3541,6 +3701,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     now = Date.now();
     // FR-114: a lost host tries again on its own schedule; an outdated one waits for an update
     for (const h of hosts) if (hostState[h.name] === "lost" && now >= (hostTry[h.name]?.at ?? 0)) void connectHost(h);
+    void waitingUpdates();
     const ids = Object.keys(meta).map(Number).filter((p) => !dead[p] && !paneCut(p));
     // jalur1 item 2: a hidden window polls every 10 s, not never: FR-40 "long command done" and "asks for a password" are only
     // seen here. One batched `pane.infos` for this Mac's panes; host panes (their id picks the host) and an older daemon keep
@@ -3623,6 +3784,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     });
     const unlistenFinder = listen("finder-open", () => openFinder());
     const unlistenCfg = listen<any>("daemon", ({ payload }) => {
+      // a host has its own settings, usage and version: they must not replace this Mac's on screen
+      if (payload.host && payload.host !== "local" && ["config.changed", "usage.changed", "models.changed", "update.changed"].includes(payload.event)) return;
       if (payload.event === "config.changed") {
         cfg = payload.params;
         loadCombos();
@@ -3654,10 +3817,21 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       }
       // FR-114: a host's ssh dropping is that host's business; only this Mac's daemon going is the old "lost"
       if (payload.event === "daemon.lost") payload.host && payload.host !== "local" ? hostLost(payload.host) : onLost();
+      // FR-125: the host put a quiet agent to sleep itself; its tab stays, with the wake card
+      if (payload.event === "host.slept") {
+        const [rec] = cleanSleepers([payload.params.sleeper]);
+        if (rec && meta[payload.params.pane]) slept(payload.params.pane, rec);
+      }
+      if (payload.event === "host.low" && payload.host) say(tt("host.ramLow", { host: labelOf(payload.host) }));
+      if (payload.event === "console.changed" && payload.host) setConsoles(payload.host, payload.params);
       if (payload.event === "msg.event") (onMsgEvent(payload.params), refreshMsgs().then(sweep));
       if (payload.event === "harness.state") onRun(payload.params);
       if (payload.event === "harness.notice") runNotice(payload.params);
-      if (payload.event === "telegram.changed") tg = payload.params ?? { state: "off" };
+      if (payload.event === "telegram.changed") {
+        const s = payload.params ?? { state: "off" };
+        if (payload.host && payload.host !== "local") tgHosts[payload.host] = s;
+        else tg = s;
+      }
       // FR-93: the daemon verified a limit signal from the agent's own hook; the pane's buttons wait for a mockup
       if (payload.event === "pane.limit") {
         syncHold(payload.params.pane, payload.params.limit ?? null, meta[payload.params.pane]?.loginStep ?? null);
@@ -3686,6 +3860,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     call("update.status").then((r) => (upd = r)).catch(() => {});
     getVersion().then((v) => (appVer = v)).catch(() => {});
     const timer = setInterval(poll, 2000);
+    const hereTimer = setInterval(tellHere, 60_000);
     const onVisible = () => document.hidden || poll();
     document.addEventListener("visibilitychange", onVisible);
     // FR-15: dragging a file onto the window = quoted path pasted into the focused pane (bracketed paste, no Enter)
@@ -3727,6 +3902,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     })();
     return () => {
       clearInterval(timer);
+      clearInterval(hereTimer);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onBlur);
@@ -3754,6 +3930,14 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostName, jumpTo, needCountIn, needIcon,
     needSub, needTitle, needWho, newTab, openLoad, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowEnd, rowParams, saveEdit, sendNow,
     showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, tabMenu, tabStatus, title, wsMenu, wsPane,
+    hostLine, hostMenu, hostOld, hostShown, renameHost,
+    /// FR-114/125: the machine's status in the sidebar head: log in, connect, or offer its update
+    hostClick: (name: string) => {
+      const st = hostShown(name);
+      if (st === "login") return void hostTerminal(`ssh ${name} true`);
+      if (st !== "ok" && st !== "connecting") return void setHostOff(name, false);
+      if (hostOld(name) && (!hostUpd[name] || hostUpd[name].err)) hostUpdAsk = name;
+    },
     newTask: () => (newTask = true),
     openFlow: (wi: number) => {
       const same = at.ws === wi;
@@ -3820,7 +4004,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 {/snippet}
 
 {#if sidebar}
-  <Sidebar bind:wss bind:editing bind:updOpen {at} {meta} {hosts} {hostGroups} {hostState} {hostTry} {runs} {needList} {order} {rtabs} {showKey}
+  <Sidebar bind:wss bind:editing bind:updOpen bind:hostEdit {at} {meta} {hosts} {hostGroups} {hostState} {hostTry} {hostUpd} {runs} {needList} {order} {rtabs} {showKey}
     {previews} showPreview={!!ui.sidebar_preview} {labels} {loads} {loadOpen} {dragging} {latestHelper} {helperTip} asking={!!(confirm || picker || askMode || linkAsk)}
     mdPane={mdPanel && mdDirty ? mdPanel.pane : null} {simple} full={fullscreen} {now} {upd} {updNew} {appVer} width={sideW} foot={sideFoot} fn={sideFn} />
   {#if loadOpen !== null && loads[loadOpen]}
@@ -3974,7 +4158,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
             {@const why = waking[pane] ?? ""}
             <!-- FR-125: the host knows this pane but runs nothing for it; it starts only when asked -->
             <div class="dead">
-              <span>{tt(asleep[pane].state === "keputus" ? "host.cutTurn" : "host.asleep", { host: h?.name ?? "" })}</span>
+              <span>{tt(asleep[pane].state === "keputus" ? "host.cutTurn" : "host.asleep", { host: h ? hostLabel(h) : "" })}</span>
               <span class="keys">{asleep[pane].name || asleep[pane].profile} · {asleep[pane].cwd || "~"}</span>
               {#if why}<span class="keys">{why.includes("no_session") ? tt("host.noSession") : why.split("\n")[0].slice(0, 160)}</span>{/if}
               {#if why.includes("no_session")}
@@ -3998,6 +4182,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 {#if stText(hs)}<span class="st {hs}">{paneStatusText(pane)}</span>{/if}
                 <!-- FR-27: token saver on for this pane (read, test log, artifacts are reduced) -->
                 {#if meta[pane]?.saver}<span class="hsaver" title={tt("pane.saverTip")}>{tt("pane.saver")}</span>{/if}
+                <!-- FR-127: this pane is open in an ssh terminal too; ending that session leaves the code as it is -->
+                {#if sshOn(pane)}
+                  {@const s = sshOn(pane)!}
+                  <span class="hssh" title={tt("host.sshTip", { from: s.from || "?" })}>{tt("host.sshOpen")}{s.size ? ` · ${s.size.cols} × ${s.size.rows}` : ""}</span>
+                  <button class="hb hkick" onclick={() => kickSsh(pane, s.id)}>{tt("host.sshKick")}</button>
+                {:else if kicked[pane]}
+                  <span class="hssh">{tt("host.sshKicked")}</span>
+                  <button class="hb hkick" onclick={() => (delete kicked[pane], (settingsSec = "host"), (settingsOpen = true))}>{tt("host.sshNewCode")}</button>
+                  <button class="hb" aria-label={tt("host.sshHide")} title={tt("host.sshHide")} onclick={() => delete kicked[pane]}>×</button>
+                {/if}
                 <!-- FR-78: add-ons of the running agent in this workspace, names in the tooltip -->
                 {#if addonsOf(pane).length}<span class="hadd" title="Add-on: {addonsOf(pane).join(', ')}">{ttn("pane.addons", addonsOf(pane).length)}</span>{/if}
                 <!-- the folder once is enough: the agent toolbar already shows it -->
@@ -4088,7 +4282,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 }}
                 resume={meta[pane].ccResume ?? ""} onresumed={() => meta[pane] && delete meta[pane].ccResume} />
               {:else if active}
-              <Tile bind:this={tiles[pane]} {pane} codexPane={agentOf(pane) === "codex"} focused={at.ws === wi && at.tab === ti && pane === t.focus && lempar?.pane !== pane && rich?.pane !== pane && !ed} {ui} zoom={zoom + (meta[pane]?.zoom ?? 0)} {onexit} onlink={(url: string) => onlink(pane, url)}
+              <Tile bind:this={tiles[pane]} {pane} codexPane={agentOf(pane) === "codex"} ssh={sshOn(pane)?.size ?? null} focused={at.ws === wi && at.tab === ti && pane === t.focus && lempar?.pane !== pane && rich?.pane !== pane && !ed} {ui} zoom={zoom + (meta[pane]?.zoom ?? 0)} {onexit} onlink={(url: string) => onlink(pane, url)}
                 onpasted={(path: string) => meta[pane] && (meta[pane].pastes = [...(meta[pane].pastes ?? []), path])}
                 online={(line: string) => onLine(pane, line)} onkey={(key: string) => onMentionKey(pane, key)}
                 onprompt={(on: boolean) => ((atPrompt[pane] = on), on || (ran[pane] = true))}
@@ -4118,12 +4312,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 {@const h = hostOf(pane)!}
                 <!-- FR-114 mockup 45: the host keeps the pane running; this is the last screen seen -->
                 <div class="hostcut" role="alert">
-                  <b>{tt(hostState[h.name] === "outdated" ? "host.cutOldTitle" : "host.cutTitle", { host: h.name })}</b>
-                  <p>{tt(hostState[h.name] === "outdated" ? "host.cutOldBody" : "host.cutBody", { host: h.name, pane: meta[pane]?.name ?? "" })}</p>
+                  <b>{tt(hostState[h.name] === "outdated" ? "host.cutOldTitle" : hostState[h.name] === "off" ? "host.offTitle" : "host.cutTitle", { host: hostLabel(h) })}</b>
+                  <p>{tt(hostState[h.name] === "outdated" ? "host.cutOldBody" : hostState[h.name] === "off" ? "host.offBody" : "host.cutBody", { host: hostLabel(h), pane: meta[pane]?.name ?? "" })}</p>
                   {#if hostState[h.name] !== "outdated"}
                     <code>{hostLine(h.name)}{hostTry[h.name]?.n ? ` · ${tt("host.try", { n: hostTry[h.name].n + 1 })}` : ""}{hostTry[h.name]?.why ? `\n${hostTry[h.name].why.split("\n")[0].slice(0, 160)}` : ""}</code>
                   {/if}
-                  <button disabled={hostState[h.name] === "connecting"} onclick={() => connectHost(h)}>{tt("host.connectNow")}</button>
+                  <button disabled={hostState[h.name] === "connecting"} onclick={() => setHostOff(h.name, false)}>{tt("host.connectNow")}</button>
                 </div>
               {/if}
               </div>
@@ -4953,12 +5147,26 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     onpane={(p: number) => ((settingsOpen = false), meta[p] && !dead[p] && jumpTo(p))} start={settingsSec} workspaces={wss.map((w) => ({ id: w.id, name: w.name, accounts: w.accounts }))} onclose={() => ((settingsOpen = false), (settingsSec = "umum"), (aiOpen = null))} onquitall={askQuitAll} onlogin={loginAccount} onreport={() => ((settingsOpen = false), (reportDraft = { title: "", body: "" }))}
     oninstall={(a: Pick<Agent, "name" | "install">) => ((settingsOpen = false), installInTerminal(a))} onguide={(agent: string) => (GUIDE[agent] ? () => (linkAsk = GUIDE[agent]) : undefined)}
     onresetHints={() => { helperTip = true; hintReset += 1; try { localStorage.removeItem(TIP_KEY); } catch {} }} onwhatsnew={() => (settingsOpen = false, openWhatsNew())}
-    hosts={hosts.map((h) => ({ name: h.name, bin: h.bin ?? "", state: hostState[h.name] ?? "connecting" }))} onAddHost={() => ((settingsOpen = false), (hostAsk = true))}
-    onRemoveHost={removeHost} onReconnect={(n: string) => { const h = hosts.find((x) => x.name === n); if (h) void connectHost(h); }} />
+    hosts={hosts.map((h) => ({ name: h.name, bin: h.bin ?? "", state: hostShown(h.name), label: h.label }))} {hostsStart} onHostsStart={(on: boolean) => (hostsStart = on)} onHostOff={setHostOff} onHostRename={renameHost} onAddHost={() => ((settingsOpen = false), (hostAsk = true))}
+    {consoles} {tgHosts} {appVer} {hostUpd} onHostUpdate={(n: string) => (hostUpdAsk = n)} onHostAgent={installOnHost} onHostLogin={(n: string) => ((settingsOpen = false), hostTerminal(`ssh ${n} true`))} onHostWaitEnd={(n: string) => delete hostUpd[n]} onRemoveHost={removeHost} onReconnect={(n: string) => { const h = hosts.find((x) => x.name === n); if (h) void connectHost(h); }} />
 {/if}
 {#if hostAsk}
-  <HostDialog {appVer} onTerminal={hostTerminal} onClose={() => (hostAsk = false)}
-    onAdded={(h: { name: string; bin: string }) => ((hostAsk = false), addHost(h.name, h.bin.startsWith("/") ? h.bin : undefined))} />
+  <HostDialog {appVer} known={hosts.map((h) => h.name)} onTerminal={hostTerminal} onClose={() => (hostAsk = false)}
+    onAdded={(h: { name: string; bin: string; label: string }) => ((hostAsk = false), addHost(h.name, h.bin.startsWith("/") ? h.bin : undefined, h.label))} />
+{/if}
+{#if hostUpdAsk}
+  <HostUpdate host={labelOf(hostUpdAsk)} from={hostVer[hostUpdAsk] ?? "?"} to={appVer} panes={hostPanes(hostUpdAsk)} sleeps={!!consoles[hostUpdAsk]}
+    onClose={() => (hostUpdAsk = "")} onGo={(wait) => { const n = hostUpdAsk; hostUpdAsk = ""; void updateHost(n, wait).then(() => { const u = hostUpd[n]; if (u?.err) say(u.err); }); }} />
+{/if}
+{#if hostDel}
+  <div class="confirm ask over" role="alertdialog" aria-label={tt("hostm.delTitle", { host: labelOf(hostDel) })}>
+    <b class="ctitle">{tt("hostm.delTitle", { host: labelOf(hostDel) })}</b>
+    <span>{tt("hostm.delBody", { host: labelOf(hostDel) })}</span>
+    <span class="acts">
+      <button class="mini" onclick={() => (hostDel = "")}>{tt("common.cancel")}</button>
+      <button class="mini danger" onclick={() => { const n = hostDel; hostDel = ""; void removeHost(n); }}>{tt("common.delete")}</button>
+    </span>
+  </div>
 {/if}
 
 <!-- 3b: builder tabs stay mounted (their edits survive a switch to a pane tab) and are only shown while current -->
@@ -6164,6 +6372,17 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .hadd {
     flex: none;
     color: var(--muted);
+  }
+  .hssh {
+    flex: none;
+    color: var(--tx-amber);
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .hb.hkick {
+    width: auto;
+    padding: 0 6px;
+    font-size: 11px;
   }
   .hsaver {
     flex: none;

@@ -61,3 +61,10 @@ test("FR-125: sleeping panes of a host keep their tab, get one, or close", () =>
   assert.deepEqual(r.extra.map((e) => [e.pane, e.rec.key.slice(-2)]), [[3_999_998, "b2"], [3_999_997, "c3"]]);
   assert.ok(r.extra.every((e) => slotOf(e.pane) === 3));
 });
+
+test("FR-114: a host keeps its shown name and its switch", () => {
+  assert.deepEqual(cleanHosts([{ name: "agent", slot: 1, label: " VPS\n kantor ", off: true }, { name: "b", slot: 2, label: "b", off: "yes" }]), [
+    { name: "agent", slot: 1, label: "VPS  kantor", off: true },
+    { name: "b", slot: 2 },
+  ]);
+});

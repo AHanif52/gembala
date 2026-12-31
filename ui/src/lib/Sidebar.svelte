@@ -20,7 +20,7 @@
 
   let {
     wss = $bindable(), editing = $bindable(), updOpen = $bindable(),
-    at, meta, hosts, hostGroups, hostState, hostTry, runs, needList, order, rtabs, showKey, previews, showPreview, labels, loads, loadOpen, dragging,
+    at, meta, hosts, hostGroups, hostState, hostTry, hostUpd, hostEdit = $bindable(), runs, needList, order, rtabs, showKey, previews, showPreview, labels, loads, loadOpen, dragging,
     latestHelper, helperTip, asking, mdPane, simple, full, now, upd, updNew, appVer, width, foot, fn,
   }: {
     wss: Ws[];
@@ -32,6 +32,8 @@
     hostGroups: { key: string; name: string }[];
     hostState: Record<string, HostState>;
     hostTry: Record<string, { n: number; at: number; why: string }>;
+    hostUpd: Record<string, { state: "wait" | "busy" | "error"; err?: string }>;
+    hostEdit: { name: string; to: string } | null;
     runs: Record<string, Snap>;
     needList: NeedRow[];
     order: { wi: number; ti: number; t: Tab }[];
@@ -62,6 +64,7 @@
   // svelte-ignore state_referenced_locally
   const {
     acctOf, addHostWorkspace, addWorkspace, agentLabel, ago, asDot, boxDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
+    hostClick, hostLine, hostMenu, hostOld, hostShown, renameHost,
     dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostName, jumpTo, needCountIn, needIcon,
     needSub, needTitle, needWho, newTab, newTask, openFlow, openLoad, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowEnd, rowParams, saveEdit, sendNow,
     showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, tabMenu, tabStatus, title, wsMenu, wsPane,
@@ -167,21 +170,33 @@
     <NeedStrip rows={needList} {simple} nextKey={combo("pane.attention.next")} titleOf={needTitle} whoOf={needWho} iconOf={needIcon} dotOf={dotOf}
       paramsOf={rowParams} subOf={needSub} ageOf={(at) => ago(now - at)} onneed={goNeed} onsend={sendNow} />
     {#each hosts.length || !simple ? hostGroups : [{ key: "", name: "" }] as g (g.key)}
-      {@const st = g.key ? hostState[g.key] : "ok"}
+      {@const st = g.key ? hostShown(g.key) : "ok"}
+      <!-- FR-125: an update on offer or running shows in place of the green dot -->
+      {@const note = !!g.key && (st !== "ok" || hostOld(g.key) || !!hostUpd[g.key])}
       {#if g.name}
-        <!-- FR-114: the machine is the top level -->
-        <div class="hostg" class:later={!!g.key}>
-          <Icon name={g.key ? "server" : "laptop"} size={11} /><span class="hname" title={g.key}>{g.name}</span>
-          {#if g.key && st === "ok"}<i class="up" title={tt("host.on")}></i>{:else if g.key}<span class="hst" title={hostTry[g.key]?.why}><Icon name="cut" size={11} />{st === "connecting" ? tt("host.connecting") : st === "outdated" ? tt("host.outdated") : tt("side.cut")}</span>{/if}
+        <!-- FR-114: the machine is the top level; right click or ⋯ = its menu -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div class="hostg" class:later={!!g.key} oncontextmenu={(e) => g.key && hostMenu(e, g.key)}>
+          <Icon name={g.key ? "server" : "laptop"} size={11} />
+          {#if g.key && hostEdit?.name === g.key}
+            <!-- svelte-ignore a11y_autofocus -->
+            <input class="hname" autofocus maxlength="40" bind:value={hostEdit.to} aria-label={tt("set.host.rename")} placeholder={g.key}
+              onkeydown={(e) => { e.stopPropagation(); if (e.key === "Enter") e.currentTarget.blur(); else if (e.key === "Escape") hostEdit = null; }}
+              onblur={() => { if (hostEdit) renameHost(hostEdit.name, hostEdit.to); hostEdit = null; }} />
+          {:else}
+            <span class="hname" title={g.key}>{g.name}</span>
+          {/if}
+          {#if g.key && !note}<i class="up" title={tt("host.on")}></i>{:else if g.key}<button class="hst" title={hostTry[g.key]?.why || g.key} onclick={() => hostClick(g.key)}>{#if st !== "ok"}<Icon name="cut" size={11} />{/if}{st === "lost" ? tt("side.cut") : hostLine(g.key)}</button>{/if}
           {#if loads[g.key]}
             {@const l = loads[g.key]}
             <button class="hload" title={tt("side.load", { name: g.name })} aria-expanded={loadOpen === g.key} onclick={() => openLoad(loadOpen === g.key ? null : g.key)}>{#if l.cpu !== null}<span>CPU {pc(l.cpu)}</span>{/if}<span>{gb(l.used, loc())}</span></button>
           {/if}
           <button class="hadd" title={g.key ? tt("host.addWs") : tt("side.addWs")} aria-label={g.key ? tt("host.addWs") : tt("side.addWs")} disabled={st !== "ok"} onclick={() => (g.key ? addHostWorkspace(g.key) : addWorkspace())}><Icon name="plus" /></button>
+          {#if g.key}<button class="hadd" title={tt("hostm.more", { host: g.name })} aria-label={tt("hostm.more", { host: g.name })} onclick={(e) => hostMenu(e, g.key)}><Icon name="dots" /></button>{/if}
         </div>
-        {#if g.key && st !== "ok" && st !== "connecting"}
+        {#if g.key && (st === "lost" || st === "outdated")}
           <div class="again"><span>{st === "outdated" ? tt("host.outdated") : tt("side.retry", { s: Math.max(0, Math.ceil(((hostTry[g.key]?.at ?? now) - now) / 1000)) })}</span>
-            <button onclick={() => connectHost(hosts.find((h) => h.name === g.key)!)}>{tt("host.connectNow")}</button></div>
+            <button onclick={() => hostClick(g.key)}>{tt("host.connectNow")}</button></div>
         {/if}
       {/if}
       {#each wss as w, wi (w.id)}

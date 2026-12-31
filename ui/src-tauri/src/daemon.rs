@@ -432,8 +432,11 @@ fi
 l=$(loginctl show-user "${USER:-$(id -un)}" -p Linger --value 2>/dev/null | head -n 1 || true)
 case "$l" in yes|no) ;; *) l=unknown ;; esac
 o=$(uname -s 2>/dev/null || true)
+a=$(uname -m 2>/dev/null || true)
+w=false
+if [ -z "$g" ] || [ "$g" = "$HOME/.local/bin/gembala" ]; then w=true; fi
 esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\r\n'; }
-printf '{"ssh":true,"gembala":"%s","version":"%s","linger":"%s","os":"%s"}\n' "$(esc "$g")" "$(esc "$v")" "$l" "$(esc "$o")"
+printf '{"ssh":true,"gembala":"%s","version":"%s","linger":"%s","os":"%s","arch":"%s","own":%s}\n' "$(esc "$g")" "$(esc "$v")" "$l" "$(esc "$o")" "$(esc "$a")" "$w"
 "#;
 
 fn parse_host_check(stdout: &[u8]) -> io::Result<Value> {
@@ -454,6 +457,10 @@ fn parse_host_check(stdout: &[u8]) -> io::Result<Value> {
         "version": v["version"].as_str().unwrap_or(""),
         "linger": linger,
         "os": v["os"].as_str().unwrap_or(""),
+        "arch": v["arch"].as_str().unwrap_or(""),
+        "own": v["own"] == true,
+        // FR-114 (TECH 62.7): "" = this app can put its own version there, else why not
+        "install": crate::hostbin::possible(v["os"].as_str().unwrap_or(""), v["arch"].as_str().unwrap_or(""), v["own"] == true).err().unwrap_or(""),
     }))
 }
 
@@ -478,6 +485,47 @@ pub fn check_host(name: &str) -> io::Result<Value> {
         return Err(err(if stderr.is_empty() { format!("ssh exited with {}", out.status) } else { stderr }));
     }
     parse_host_check(&out.stdout)
+}
+
+/// FR-114 (pen 87): the hosts `~/.ssh/config` names, for the "add a machine" list.
+pub fn ssh_hosts() -> Vec<Value> {
+    let text = std::env::var_os("HOME").and_then(|h| std::fs::read_to_string(std::path::Path::new(&h).join(".ssh/config")).ok());
+    parse_ssh_hosts(&text.unwrap_or_default())
+}
+
+// ponytail: no `Include` and no `Match`; a host only named there can still be typed, ssh itself knows it
+fn parse_ssh_hosts(text: &str) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let mut from = 0; // the entries of the block being read
+    for line in text.lines() {
+        let line = line.trim();
+        let Some((key, val)) = line.split_once(|c: char| c.is_whitespace() || c == '=') else { continue };
+        let val = val.trim_start_matches(|c: char| c.is_whitespace() || c == '=').trim_matches('"');
+        let field = match key.to_ascii_lowercase().as_str() {
+            "host" => {
+                from = out.len();
+                for name in val.split_whitespace().map(|n| n.trim_matches('"')).filter(|n| host_name_ok(n) && !n.contains(['*', '?', '!'])) {
+                    if out.len() < 200 && !out.iter().any(|h| h["name"] == name) {
+                        out.push(json!({"name": name, "user": "", "addr": "", "via": ""}));
+                    }
+                }
+                continue;
+            }
+            "match" => {
+                from = out.len();
+                continue;
+            }
+            "hostname" => "addr",
+            "user" => "user",
+            "proxyjump" => "via",
+            _ => continue,
+        };
+        // like ssh: the first value given counts
+        for h in out[from..].iter_mut().filter(|h| h[field] == "") {
+            h[field] = json!(val);
+        }
+    }
+    out
 }
 
 /// FR-114 / SEC-44: forget this host's pairing key and id from the login store.
@@ -832,6 +880,14 @@ impl Drop for Client {
 mod tests {
     use super::*;
     use ed25519_dalek::{Signature, Verifier};
+
+    #[test]
+    fn ssh_config_names_the_hosts() {
+        let l = parse_ssh_hosts("# mine\nHost devbox dev2\n  HostName 10.0.4.12\n  User aufa\n  ProxyJump bastion\n  User other\nHost *\n  User all\nHost=nas\nHostname = nas.local\nHost -oProxyCommand=x web-?\n");
+        assert_eq!(l.iter().map(|h| h["name"].as_str().unwrap()).collect::<Vec<_>>(), ["devbox", "dev2", "nas"]);
+        assert_eq!(l[1], json!({"name": "dev2", "user": "aufa", "addr": "10.0.4.12", "via": "bastion"}));
+        assert_eq!(l[2]["addr"], "nas.local");
+    }
 
     #[test]
     fn daemon_peer_checked_before_secret() {

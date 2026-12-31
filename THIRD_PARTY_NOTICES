@@ -5,9 +5,13 @@ markdown-it (MIT), copyright 2014 Vitaly Puzrin and Alex Kocharin.
 @types/markdown-it (MIT), copyright its DefinitelyTyped contributors.
 Both packages are distributed under the MIT License.
 
+core/src/words.txt is the English word list of BIP-39 (MIT), copyright 2013-2016 Pavol Rusnak and the BIP-39 authors:
+https://github.com/bitcoin/bips/blob/master/bip-0039/english.txt
+
 MIT License
 
 Copyright (c) 2014 Vitaly Puzrin, Alex Kocharin, and the DefinitelyTyped contributors.
+Copyright (c) 2013-2016 Pavol Rusnak
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
