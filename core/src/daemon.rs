@@ -2627,7 +2627,9 @@ fn change_queued(st: &State, id: &str, by: Option<u64>, edit: Option<&str>) -> R
             }
         }
     }
-    Ok(json!({"result": "rejected", "reason": "already_sent", "id": id}))
+    // ended without being typed (refused, expired, target gone): the sender has to send again, so don't say "sent"
+    let reason = if st.engine.lock().unwrap().is_delivered(id) { "already_sent" } else { "not_delivered" };
+    Ok(json!({"result": "rejected", "reason": reason, "id": id}))
 }
 
 /// FR-95: kind, task and parent of a `send` from the pane channel; the sender only chooses `note` and `--parent`
@@ -3197,7 +3199,10 @@ fn deliver_loop(st: Arc<State>) {
                     st.engine.lock().unwrap().pending.push(q.msg.clone());
                     record(&st, "confirm", &q.msg, None);
                 }
-                msg::Decision::Reject("target_unknown" | "target_blocked") if opening => requeue(q),
+                // SEC-6 = nothing typed into a permission prompt, not "drop the queue": a queued message waits it out (TTL
+                // still applies). 31 Dec 2026: a queued send was refused minutes later, after the sender had moved on
+                msg::Decision::Reject("target_blocked") => requeue(q),
+                msg::Decision::Reject("target_unknown") if opening => requeue(q),
                 msg::Decision::Reject(r) => drop(reject(&st, &q.msg, r)),
             }
         }

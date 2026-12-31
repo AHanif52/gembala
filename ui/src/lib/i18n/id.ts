@@ -449,6 +449,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "msg.kind.cancelled": "dibatalin",
   "msg.kind.edited": "diubah",
   "msg.reason.already_sent": "udah terkirim, nggak bisa diubah",
+  "msg.reason.not_delivered": "nggak pernah sampai, kirim ulang aja",
   "msg.held": "Ketunda karena restart",
   "msg.heldNote": "Daemon sempat mati pas pesan ini nunggu. Nggak ada yang dikirim sendiri, lu yang mutusin.",
   "msg.resend": "Kirim",

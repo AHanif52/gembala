@@ -455,6 +455,7 @@ export default {
   "msg.kind.cancelled": "cancelled",
   "msg.kind.edited": "edited",
   "msg.reason.already_sent": "already sent, can't be changed",
+  "msg.reason.not_delivered": "never arrived, send it again",
   "msg.held": "Held by a restart",
   "msg.heldNote": "The daemon stopped while this message waited. Nothing is sent by itself; you decide.",
   "msg.resend": "Send",

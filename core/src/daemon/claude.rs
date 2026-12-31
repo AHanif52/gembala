@@ -18,6 +18,8 @@ pub struct Cache {
     data: Option<Session>,
     pending_done: Option<Instant>,
     pending_blocked: Option<Instant>,
+    /// the last `apply` read `waiting` from the session file (its "needs permission" is released when the file moves on)
+    waiting: bool,
     pub shell: bool,
     pub reason: String,
 }
@@ -31,15 +33,21 @@ impl Cache {
         self.data = self.data.take().filter(|d| d.status == "busy");
         self.pending_done = None;
         self.pending_blocked = None;
+        self.waiting = false;
     }
 
     fn apply(&mut self, status: &'static str) -> (&'static str, bool) {
         let old_shell = self.shell;
         self.shell = self.data.as_ref().is_some_and(|d| d.status == "shell" || (old_shell && d.status == "busy" && status == "done"));
         self.reason = self.data.as_ref().filter(|d| d.status == "waiting").map(|d| d.reason.clone()).unwrap_or_default();
-        let next = match self.data.as_ref().map(|d| d.status.as_str()) {
+        let file = self.data.as_ref().map(|d| d.status.as_str());
+        // a dialog answered on screen (`/model` picker, 31 Dec 2026) sends no hook: the file leaving `waiting` is the only signal
+        let left = std::mem::replace(&mut self.waiting, file == Some("waiting")) && !self.waiting && status == "blocked";
+        let next = match file {
             Some("shell") => "done",
             Some("waiting") => "blocked",
+            Some("busy") if left => "working",
+            Some("idle") if left => "idle",
             _ => status,
         };
         // Busy belongs to a new turn: never release the previous turn's held notice.
@@ -222,6 +230,14 @@ mod tests {
         cache.data = Some(Session { status: "waiting".into(), reason: "nunggu jawaban".into() });
         assert_eq!(cache.apply("working"), ("blocked", false));
         assert_eq!(cache.reason, "nunggu jawaban");
+        // answered on screen without a hook: the file moving on releases the file's blocked
+        cache.data.as_mut().unwrap().status = "idle".into();
+        assert_eq!(cache.apply("blocked"), ("idle", false));
+        assert_eq!(cache.apply("blocked"), ("blocked", false)); // a later blocked (screen, hook) isn't the file's
+        cache.data = Some(Session { status: "waiting".into(), reason: String::new() });
+        cache.apply("idle");
+        cache.data.as_mut().unwrap().status = "busy".into();
+        assert_eq!(cache.apply("blocked"), ("working", false));
     }
 
     #[test]

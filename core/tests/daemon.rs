@@ -3566,6 +3566,18 @@ fn fr89_batal_dan_ubah_pesan_antre() {
     assert_eq!(pending[0]["body"], "kartu diubah", "{pending}");
     assert_eq!(ui.call("msg.cancel", json!({"id": id4}))["result"]["result"], "cancelled");
     assert!(ui.call("msg.list", json!({}))["result"]["pending"].as_array().unwrap().is_empty());
+
+    // a target that needs permission holds the queue (SEC-6: nothing typed) instead of refusing it
+    ui.call("pane.policy", json!({"pane": b, "policy": "auto"}));
+    let id5 = queue(&mut ca, "tunggu izin");
+    status(&mut cb, "blocked");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(queued_body(&mut ui, &id5).is_some(), "antrean ke pane blocked ditolak");
+    // ended without being typed (pane gone): cancel says so, not "already sent"
+    ui.call("pane.close", json!({"pane": b}));
+    wait_until("antrean pane tertutup", || queued_body(&mut ui, &id5).is_none());
+    let r = ca.call("cancel", json!({"msg_id": id5}));
+    assert_eq!(r["result"]["reason"], "not_delivered", "{r}");
 }
 
 const KEY_A: &str = "a1a1a1a1a1a1a1a1";
