@@ -6,7 +6,7 @@ import { type NoticeKind, wordKey } from "./notice.ts";
 
 /// one shape per thing that waits; `permission`/`answer`/`password`/`trust` are a blocked pane, `message`/`open` are the
 /// message engine's confirm cards, `gate`/`ship` are a harness run stopped at a step that needs the user.
-export type NeedKind = "permission" | "answer" | "password" | "trust" | "message" | "open" | "reply" | "stuck" | "held" | "gate" | "ship";
+export type NeedKind = "permission" | "answer" | "password" | "trust" | "cut" | "message" | "open" | "reply" | "stuck" | "held" | "gate" | "ship";
 
 /// why the order is what it is: group 1 stops the agent completely, 2 holds the next step, 3 holds a run
 export type NeedGroup = 1 | 2 | 3;
@@ -16,6 +16,7 @@ export const GROUP: Record<NeedKind, NeedGroup> = {
   answer: 1,
   password: 1,
   trust: 1,
+  cut: 1, // FR-125: a host agent that went away mid-turn
   message: 2,
   open: 2,
   reply: 2,
@@ -32,6 +33,7 @@ const WORD_OF: Record<NeedKind, NoticeKind> = {
   answer: "answer",
   password: "password",
   trust: "permission",
+  cut: "failed",
   message: "approve",
   open: "approve",
   reply: "approve",
@@ -59,7 +61,7 @@ export type NeedRow = {
 };
 
 /// a blocked pane; `ask`/`question` come from the screen (`pane.dialogs`), empty when the dialog wasn't read
-export type PaneNeed = { pane: number; kind: "permission" | "answer" | "password" | "trust"; at: number; ask?: string; question?: string };
+export type PaneNeed = { pane: number; kind: "permission" | "answer" | "password" | "trust" | "cut"; at: number; ask?: string; question?: string };
 /// a card held by the message engine (FR-12 confirm, FR-75 open-and-send); `pane` = where its card sits, when that pane lives
 export type MsgNeed = { id: string; at: number; from: string; to: string; pane: number | null };
 /// FR-75: an agent asking for a helper that isn't open; `to` = the agent it wants
@@ -86,7 +88,9 @@ export function needRows(i: NeedInput): NeedRow[] {
     const ask = clean(p.ask ?? "");
     const q = clean(p.question ?? "");
     const what =
-      p.kind === "password"
+      p.kind === "cut"
+        ? "need.cut"
+        : p.kind === "password"
         ? "need.password"
         : p.kind === "trust"
           ? "need.trust"

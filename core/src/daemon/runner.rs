@@ -540,6 +540,13 @@ fn spawn_shell(l: &mut Live) -> Result<(), ()> {
     let mut c = Command::new(pty::login_shell());
     c.args(["-l", "-c", &script]).current_dir(&l.cwd).stdin(Stdio::null()).stdout(log).stderr(err).process_group(0);
     pty::scrub_env(&mut c);
+    // a test run is the likeliest thing to exhaust a small host (TECH 68.2)
+    unsafe {
+        c.pre_exec(|| {
+            pty::oom_first();
+            Ok(())
+        });
+    }
     let mut child = c.spawn().map_err(drop)?;
     let code = Arc::new(Mutex::new(None));
     let c2 = code.clone();

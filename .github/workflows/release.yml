@@ -73,3 +73,26 @@ jobs:
       - name: Remove keychain
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/sign.keychain-db" || true
+  host-linux:
+    # FR-125 (TECH 68.8 step 1): the static musl daemon for hosts, added to the release the job above made or that
+    # scripts/rilis.sh made on the owner's Mac (then this is the only job that publishes anything). sha256 only for
+    # now: the signature waits for the owner's release key (TECH 62.7).
+    needs: release
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: write # upload to this repository's release; no other secret is used
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -q && sudo apt-get install -yq musl-tools
+      - run: scripts/host-linux.sh out
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # --clobber: a re-run replaces its own assets instead of failing on them
+        run: gh release upload "$GITHUB_REF_NAME" out/* -R "$GITHUB_REPOSITORY" --clobber

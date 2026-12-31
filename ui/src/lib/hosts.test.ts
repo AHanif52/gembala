@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { evaluateHostFlow, hostNameOk, needsInteractiveSsh, parseHostVersion, shortFp } from "./hosts.ts";
+import { evaluateHostFlow, hostNameOk, needsInteractiveSsh, parseHostVersion, ramLine, shortFp } from "./hosts.ts";
 
 test("hostNameOk rejects invalid and reserved names", () => {
   assert.equal(hostNameOk("devbox"), true);
@@ -101,4 +101,12 @@ test("pending and paired flows", () => {
   assert.equal(ok.card, "paired");
   assert.equal(ok.steps.every((s) => s.state === "ok"), true);
   assert.equal(ok.canAdd, true);
+});
+
+test("FR-125: a host's RAM line reads like its plan", () => {
+  const MB = 1024 ** 2;
+  assert.deepEqual(ramLine({ ram: { total: 953 * MB, available: 340 * MB } }), { used: "0.6", total: "1" });
+  assert.deepEqual(ramLine({ ram: { total: 1953 * MB, available: 1953 * MB } }), { used: "0.0", total: "2" });
+  assert.deepEqual(ramLine({ ram: { total: 64000 * MB, available: 20000 * MB } }), { used: "43", total: "63" });
+  assert.deepEqual(ramLine({ ram: { total: 300 * MB, available: 400 * MB } }), { used: "0.0", total: "1" });
 });
