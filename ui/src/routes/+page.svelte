@@ -3891,7 +3891,21 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
           onpointerdown={() => { t.focus = pane; if (compared) at = { ws: wi, tab: ti }; }}
           role="presentation"
         >
-          {#if dead[pane]}
+          {#if asleep[pane]}
+            {@const h = hostOf(pane)}
+            {@const why = waking[pane] ?? ""}
+            <!-- FR-125: the host knows this pane but runs nothing for it; it starts only when asked -->
+            <div class="dead">
+              <span>{tt(asleep[pane].state === "keputus" ? "host.cutTurn" : "host.asleep", { host: h?.name ?? "" })}</span>
+              <span class="keys">{asleep[pane].name || asleep[pane].profile} · {asleep[pane].cwd || "~"}</span>
+              {#if why}<span class="keys">{why.includes("no_session") ? tt("host.noSession") : why.split("\n")[0].slice(0, 160)}</span>{/if}
+              {#if why.includes("no_session")}
+                <button class="mini" onclick={() => wakePane(pane, true)}>{tt("host.wakeFresh")}</button>
+              {:else}
+                <button class="mini" disabled={pane in waking && !why || !h || hostState[h.name] !== "ok"} onclick={() => wakePane(pane)}>{tt("host.wake")}</button>
+              {/if}
+            </div>
+          {:else if dead[pane]}
             <div class="dead">
               <span>{tt("pane.dead")}</span>
               <span class="keys">{meta[pane]?.name || meta[pane]?.profile} · {home(meta[pane]?.cwd) || "~"}</span>
@@ -3995,20 +4009,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                   onexit(pane);
                 }}
                 resume={meta[pane].ccResume ?? ""} onresumed={() => meta[pane] && delete meta[pane].ccResume} />
-              {:else if asleep[pane]}
-                {@const h = hostOf(pane)}
-                <!-- FR-125: the host knows this pane but runs nothing for it; it starts only when asked -->
-                <div class="hostcut" role="status">
-                  <b>{tt(asleep[pane].state === "keputus" ? "host.cutTurnTitle" : "host.asleepTitle", { pane: asleep[pane].name })}</b>
-                  <p>{tt(asleep[pane].state === "keputus" ? "host.cutTurnBody" : "host.asleepBody", { host: h?.name ?? "" })}</p>
-                  {#if asleep[pane].cwd}<code>{asleep[pane].cwd}</code>{/if}
-                  {#if waking[pane]}<code>{waking[pane].includes("no_session") ? tt("host.noSession") : waking[pane].split("\n")[0].slice(0, 160)}</code>{/if}
-                  {#if waking[pane]?.includes("no_session")}
-                    <button onclick={() => wakePane(pane, true)}>{tt("host.wakeFresh")}</button>
-                  {:else}
-                    <button disabled={waking[pane] === "" || !h || hostState[h.name] !== "ok"} onclick={() => wakePane(pane)}>{tt("host.wake")}</button>
-                  {/if}
-                </div>
               {:else if active}
               <Tile bind:this={tiles[pane]} {pane} codexPane={agentOf(pane) === "codex"} focused={at.ws === wi && at.tab === ti && pane === t.focus && lempar?.pane !== pane && rich?.pane !== pane && !ed} {ui} zoom={zoom + (meta[pane]?.zoom ?? 0)} {onexit} onlink={(url: string) => onlink(pane, url)}
                 onpasted={(path: string) => meta[pane] && (meta[pane].pastes = [...(meta[pane].pastes ?? []), path])}
@@ -4036,7 +4036,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                   return true;
                 }} />
               {/if}
-              {#if paneCut(pane) && !asleep[pane]}
+              {#if paneCut(pane)}
                 {@const h = hostOf(pane)!}
                 <!-- FR-114 mockup 45: the host keeps the pane running; this is the last screen seen -->
                 <div class="hostcut" role="alert">
