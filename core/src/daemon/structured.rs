@@ -434,7 +434,7 @@ pub(super) fn run(st: &Arc<State>, p: &Value) -> Res {
     pty::scrub_env(&mut cmd);
     cmd.env("PATH", path).envs(cc.env.iter().cloned()).current_dir(&cc.cwd)
         .stdin(if cc.agent == "agy" { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-    unsafe { cmd.pre_exec(|| { if libc::setsid() == -1 { Err(io::Error::last_os_error()) } else { Ok(()) } }); }
+    unsafe { cmd.pre_exec(|| { pty::oom_first(); if libc::setsid() == -1 { Err(io::Error::last_os_error()) } else { Ok(()) } }); }
     // hello/pane_of_pid holds the same registry lock. Publish SID before the child can authenticate.
     let panes = st.panes.lock().unwrap();
     let mut child = cmd.spawn().map_err(|_| "spawn_failed")?;
@@ -548,6 +548,7 @@ fn run_omp(st: &Arc<State>, id: u64, pane: &Arc<super::Pane>, request: &str, pro
             .stderr(Stdio::piped());
         unsafe {
             cmd.pre_exec(|| {
+                pty::oom_first();
                 if libc::setsid() == -1 {
                     Err(io::Error::last_os_error())
                 } else {
@@ -1205,6 +1206,7 @@ fn start_omp_for_resume(
         .stderr(Stdio::piped());
     unsafe {
         cmd.pre_exec(|| {
+            pty::oom_first();
             if libc::setsid() == -1 {
                 Err(io::Error::last_os_error())
             } else {
@@ -1616,6 +1618,7 @@ mod tests {
             hooks:profile::Hooks { exe:String::new(), dir:PathBuf::new() }, engine:Mutex::default(),
             pane_subs:Mutex::default(), audit:None, harness:Mutex::default(), tg:Mutex::default(),
             update:Mutex::default(), usage:Mutex::default(), models:Mutex::default(), report_shot:Mutex::default(), outbox_last:Mutex::default(),
+            asleep:Mutex::default(), host_panes_last:Mutex::default(),
         })
     }
 

@@ -214,6 +214,8 @@ struct Pane {
     token: Mutex<Option<String>>,
     /// FR-27: its profile's own token saver switch; None follows `[harness] token_saver`
     saver: Mutex<Option<bool>>,
+    /// FR-125: the `pane.create` parameters that start this pane again on a host (hostpanes.rs); nothing secret
+    born: Value,
 }
 
 impl Pane {
@@ -326,6 +328,10 @@ struct State {
     report_shot: Mutex<bool>,
     /// FR-90: the text last written to `outbox/queue.json`, so an unchanged queue costs no write
     outbox_last: Mutex<String>,
+    /// FR-125: panes saved by an earlier run of a headless daemon and not started again yet (hostpanes.rs)
+    asleep: Mutex<Vec<Value>>,
+    /// FR-125: the text last written to `panes.json`, so an unchanged list costs no write
+    host_panes_last: Mutex<String>,
 }
 
 struct UiClient(Arc<State>, u64);
@@ -344,6 +350,8 @@ mod update;
 mod usage;
 mod models;
 mod structured;
+mod hostpanes;
+mod hoststats;
 
 type Res = Result<Value, &'static str>;
 /// FR-62: (running block + its start time, manual agent block waiting for its resume command)
@@ -421,6 +429,8 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
         models: Mutex::default(),
         report_shot: Mutex::default(),
         outbox_last: Mutex::default(),
+        asleep: Mutex::new(if headless { hostpanes::load() } else { Vec::new() }),
+        host_panes_last: Mutex::default(),
     });
     restore_outbox(&st);
     let st7 = st.clone();
@@ -995,6 +1005,22 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
         "cc.stale" => structured::stale(st, p),
         // FR-114 (SEC-44 (2)): devices of this host, approved or removed from a paired UI (layar 47)
         "pair.list" | "pair.approve" | "pair.reject" | "pair.remove" => pair_method(st, m, p),
+        // FR-125: panes a restarted host still knows about (hostpanes.rs)
+        "host.panes" | "host.wake" | "host.forget" => hostpanes::method(st, m, p),
+        "host.stats" => hoststats::stats(st),
+        // FR-125: "Tetap nyala sesudah VPS restart" = the systemd user unit (unit.rs); without `on` it only reports
+        "host.autostart" => {
+            if !st.headless {
+                return Err("not_headless");
+            }
+            if let Some(on) = p["on"].as_bool() {
+                if !crate::unit::available() {
+                    return Err("no_systemd");
+                }
+                crate::unit::set(on, &st.hooks.exe).map_err(|_| "io")?;
+            }
+            Ok(json!({"systemd": crate::unit::available(), "unit": crate::unit::installed()}))
+        }
         "pane.list" => {
             let panes = st.panes.lock().unwrap();
             let mut ids: Vec<_> = panes.keys().copied().collect();
@@ -2147,6 +2173,7 @@ fn create_pane(st: &Arc<State>, p: &Value, extra_args: &[String]) -> Res {
         None => pane.terminal()?.view.lock().unwrap().0.feed(&history::render(&prev)),
     }
     st.panes.lock().unwrap().insert(id, pane.clone());
+    hostpanes::save(st);
     // FR-79: a replacement pane (rerun, daemon restart) brings its name and aliases from the layout (untrusted);
     // a name another pane is using becomes an alias, the newest one
     let name = pane.name.lock().unwrap().clone();
@@ -2198,6 +2225,7 @@ fn make_pane(st: &State, p: &Value, kind: PaneKind, agent: String, key: String) 
         last_out: Mutex::new(std::time::Instant::now()),
         at_prompt: std::sync::atomic::AtomicBool::new(false),
         saver: Mutex::new(None),
+        born: hostpanes::born(p),
         hooked: std::sync::atomic::AtomicBool::new(false),
         sent_check: Mutex::new(None),
         stuck: Mutex::new(None),
@@ -4074,6 +4102,7 @@ fn save_logs_loop(st: Arc<State>) {
         }
         thread::sleep(Duration::from_secs(15));
         save_logs(&st, &mut saved);
+        hostpanes::save(&st);
     }
 }
 
@@ -4095,7 +4124,8 @@ fn idle_exit(st: Arc<State>) {
     loop {
         thread::sleep(Duration::from_secs(every));
         // FR-114: a host's panes are left running while the laptop is closed, so any pane keeps a headless daemon up
-        let busy = if st.headless { !st.panes.lock().unwrap().is_empty() } else { st.panes.lock().unwrap().values().any(|p| match &p.kind { PaneKind::Terminal(t) => pty::busy(&t.master, t.sid).is_some(), PaneKind::Structured(cc) => cc.pid.load(Ordering::Acquire) > 0 }) } || !st.harness.lock().unwrap().is_empty();
+        // FR-125: a pane asleep is still a pane
+        let busy = if st.headless { !st.panes.lock().unwrap().is_empty() || !st.asleep.lock().unwrap().is_empty() } else { st.panes.lock().unwrap().values().any(|p| match &p.kind { PaneKind::Terminal(t) => pty::busy(&t.master, t.sid).is_some(), PaneKind::Structured(cc) => cc.pid.load(Ordering::Acquire) > 0 }) } || !st.harness.lock().unwrap().is_empty();
         strikes = if st.ui_clients.load(Ordering::Relaxed) == 0 && !busy { strikes + 1 } else { 0 };
         // headless and empty: 10 minutes, so the next `bridge` usually finds it alive
         let limit = if st.headless { (600 / every.max(1)).max(2) } else { 2 };
@@ -4464,6 +4494,7 @@ fn pump(st: Arc<State>, id: u64, pane: Arc<Pane>, mut pty: Pty, mut marks: mark:
     }
     let code = pty.child.wait().ok().and_then(|s| s.code());
     st.panes.lock().unwrap().remove(&id);
+    hostpanes::save(&st);
     // FR-75: a closed pane's open requests go with it; FR-86: so do its close requests (asking or asked)
     st.engine.lock().unwrap().opens.retain(|o| o.msg.from != id);
     drop_closes(&st, id);

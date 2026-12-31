@@ -28,6 +28,7 @@ mod saver;
 mod sign;
 mod snap;
 mod tasks;
+mod unit;
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -550,6 +551,17 @@ fn pump(r: &mut impl Read, w: &mut impl Write) {
 fn start_headless(dir: &std::path::Path) -> std::io::Result<std::os::unix::net::UnixStream> {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
+    let wait = || (0..50).find_map(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        ipc::ui_stream(dir).ok()
+    });
+    // FR-125: with the unit installed the daemon belongs to systemd (restart, OOMPolicy), never a second one beside it.
+    // A test or demo daemon in its own run folder is not that unit's.
+    if daemon::rundir_override().is_none() && unit::installed() && unit::start()
+        && let Some(s) = wait()
+    {
+        return Ok(s);
+    }
     rundir::ensure_private_dir(dir)?;
     use std::os::unix::fs::OpenOptionsExt;
     let log = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(dir.join("headless.log"))?;
@@ -560,13 +572,7 @@ fn start_headless(dir: &std::path::Path) -> std::io::Result<std::os::unix::net::
         c.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
     }
     c.spawn()?;
-    for _ in 0..50 {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        if let Ok(s) = ipc::ui_stream(dir) {
-            return Ok(s);
-        }
-    }
-    Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "headless daemon did not start"))
+    wait().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, "headless daemon did not start"))
 }
 
 fn now_secs() -> u64 {

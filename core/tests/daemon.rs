@@ -623,6 +623,27 @@ fn info_dan_hentikan_proses() {
     assert!(ui.call("pane.list", json!({}))["result"].as_array().unwrap().contains(&json!(pane)), "shell pane tetap hidup");
 }
 
+/// FR-125 (TECH 68.2): out of memory, the kernel takes a pane's process before the daemon. The pane shell gets 500 and
+/// everything in it inherits that; the daemon keeps the value it was started with.
+#[cfg(target_os = "linux")]
+#[test]
+fn pane_mati_duluan_saat_ram_habis() {
+    let adj = |pid: &str| std::fs::read_to_string(format!("/proc/{pid}/oom_score_adj")).unwrap().trim().to_string();
+    let d = start("oom");
+    let mut ui = Cli::ui(&d);
+    let out = d.dir.join("oom-anak");
+    // `sh -c` = a grandchild of the pane shell, where an agent sits
+    let cmd = format!("sh -c 'cat /proc/self/oom_score_adj' > '{0}.tmp' && mv '{0}.tmp' '{0}'", out.display());
+    ui.call("pane.create", json!({"cmd": cmd}));
+    let t0 = Instant::now();
+    while !out.exists() {
+        assert!(t0.elapsed() < Duration::from_secs(20), "the pane command never ran");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(std::fs::read_to_string(&out).unwrap().trim(), "500");
+    assert_eq!(adj(&d.child.id().to_string()), adj("self"), "the daemon's own value must not change");
+}
+
 fn exited_within(d: &mut Daemon, within: Duration) -> bool {
     let t0 = Instant::now();
     while t0.elapsed() < within {
@@ -4098,6 +4119,75 @@ fn ssh_bridge_pairing() {
     assert_ne!(ok.call("pair.list", json!({}))["result"]["fp"], fp); // b was approved since `fp`
 
     let _ = ok.call("daemon.stop", json!({}));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// FR-125 (TECH 68.2): a host's panes outlive its daemon on disk. After a restart they are listed asleep, nothing runs
+/// on its own, and `host.wake` brings one back under the same history key and name.
+#[test]
+fn host_ingat_pane_setelah_daemon_mati() {
+    let dir = std::env::temp_dir().join(format!("gbl-{}-hostpanes", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let a = "00000000000000a1";
+    assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
+    let file = dir.join("cfg/panes.json");
+    let saved = || serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap_or_default()).unwrap_or(Value::Null);
+    // the daemon is gone once its bridge closes
+    let stop = |mut x: Bridge| {
+        let _ = x.call("daemon.stop", json!({}));
+        let t0 = Instant::now();
+        while !x.call("pane.list", json!({})).is_null() {
+            assert!(t0.elapsed() < Duration::from_secs(10), "the daemon never stopped");
+        }
+    };
+
+    let mut x = Bridge::open(&dir);
+    assert!(x.hello(1, a).get("result").is_some());
+    assert_eq!(x.call("host.panes", json!({}))["result"]["asleep"], json!([]));
+    let made = x.call("pane.create", json!({"cwd": dir.display().to_string(), "workspace": "kebun"}))["result"].clone();
+    let (key, name) = (made["hist"].as_str().unwrap().to_string(), made["name"].clone());
+    // written when the pane is made, not at the next 15-second save
+    assert_eq!(saved()["panes"][0]["key"], key.as_str());
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
+    // a pane the user closes is forgotten
+    let gone = x.call("pane.create", json!({}))["result"]["pane"].clone();
+    x.call("pane.close", json!({"pane": gone}));
+    let t0 = Instant::now();
+    while saved()["panes"].as_array().is_none_or(|l| l.len() != 1) {
+        assert!(t0.elapsed() < Duration::from_secs(10), "{}", saved());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    stop(x);
+
+    // restart: listed asleep, not running
+    let mut x = Bridge::open(&dir);
+    assert!(x.hello(1, a).get("result").is_some());
+    let asleep = x.call("host.panes", json!({}))["result"]["asleep"].clone();
+    assert_eq!(asleep.as_array().map(Vec::len), Some(1), "{asleep}");
+    assert_eq!((&asleep[0]["key"], &asleep[0]["state"], &asleep[0]["workspace"]), (&json!(key), &json!("tidur"), &json!("kebun")));
+    assert_eq!(x.call("pane.list", json!({}))["result"], json!([]));
+    let woke = x.call("host.wake", json!({"key": key}))["result"].clone();
+    assert_eq!((&woke["hist"], &woke["name"]), (&json!(key), &name), "{woke}");
+    assert_eq!(x.call("host.panes", json!({}))["result"]["asleep"], json!([]));
+    assert_eq!(x.call("host.wake", json!({"key": key}))["error"]["code"], "no_such_pane");
+    stop(x);
+
+    // an agent that was mid-turn is `keputus`; without a session id it is never started as a new session unasked
+    let k2 = "00000000000000b2";
+    std::fs::write(&file, json!({"panes": [
+        {"key": k2, "name": "claude-1", "agent": "claude", "status": "working", "born": {"profile": "claude"}},
+        {"key": "../x", "born": {}}, {"key": k2}
+    ]}).to_string()).unwrap();
+    let mut x = Bridge::open(&dir);
+    assert!(x.hello(1, a).get("result").is_some());
+    let asleep = x.call("host.panes", json!({}))["result"]["asleep"].clone();
+    assert_eq!(asleep.as_array().map(Vec::len), Some(1), "{asleep}");
+    assert_eq!(asleep[0]["state"], "keputus");
+    assert_eq!(x.call("host.wake", json!({"key": k2}))["error"]["code"], "no_session");
+    assert!(x.call("host.forget", json!({"key": k2})).get("result").is_some());
+    assert_eq!(saved()["panes"], json!([]));
+    stop(x);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
