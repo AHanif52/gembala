@@ -246,9 +246,9 @@
     <div class="scroll">
       {#if opts}
         <h2>{t("new.ws")}</h2>
-        <div class="card" role="radiogroup" aria-label={t("new.ws")}>{#each opts.workspaces as w (w.id)}<button class="row" role="radio" aria-checked={ws === w.id} class:sel={ws === w.id} onclick={() => (ws = w.id)}><span class="grow">{w.name}</span>{#if ws === w.id}<Icon n="ok" />{/if}</button>{/each}</div>
+        <div class="card" role="radiogroup" aria-label={t("new.ws")}>{#each opts.workspaces as w (w.id)}<button class={["row", { sel: ws === w.id }]} role="radio" aria-checked={ws === w.id} onclick={() => (ws = w.id)}><span class="grow">{w.name}</span>{#if ws === w.id}<Icon n="ok" />{/if}</button>{/each}</div>
         <h2>{t("new.agent")}</h2>
-        <div class="card" role="radiogroup" aria-label={t("new.agent")}>{#each opts.agents as a (a.id)}<button class="row" role="radio" aria-checked={agent === a.id} class:sel={agent === a.id} onclick={() => (agent = a.id)}><span class="ag">{ICON[a.id] ?? "◇"}</span><span class="grow">{a.name}</span>{#if agent === a.id}<Icon n="ok" />{/if}</button>{:else}<div class="row mute">{t("new.none")}</div>{/each}</div>
+        <div class="card" role="radiogroup" aria-label={t("new.agent")}>{#each opts.agents as a (a.id)}<button class={["row", { sel: agent === a.id }]} role="radio" aria-checked={agent === a.id} onclick={() => (agent = a.id)}><span class="ag">{ICON[a.id] ?? "◇"}</span><span class="grow">{a.name}</span>{#if agent === a.id}<Icon n="ok" />{/if}</button>{:else}<div class="row mute">{t("new.none")}</div>{/each}</div>
         {#if agent}<div class="card perm"><div class="row"><Icon n="lock" /><span class="grow">{t("new.perm", { p: opts.agents.find((a) => a.id === agent)?.permission || "default" })}<span class="mute block">{t("new.permsub")}</span></span></div></div>{/if}
       {/if}
     </div>
@@ -349,7 +349,7 @@
           <div class="bar">{#each ORDER as k}{#each { length: count(k) }}<i class={k}></i>{/each}{/each}</div>
           <div class="sum"><span class="blocked">{t("home.need", { n: count("blocked") })}</span><span class="working">{t("home.work", { n: count("working") })}</span><span class="done">{t("home.done", { n: count("done") })}</span><span class="mute">{t("home.idle", { n: count("idle") })}</span></div>
         {/if}
-        <div class:dim={!net.up}>
+        <div class={{ dim: !net.up }}>
           {#each need as p (p.id)}
             <div class="card need">
               <button class="top" onclick={() => go(`pane/${p.id}/chat`)}><span class="ag">{ICON[p.agent ?? ""] ?? "◇"}</span><span class="grow"><span class="b block cut">{p.title}</span><span class="mute">{[st?.names[p.ws], t(p.dialog?.question && !p.dialog.ask ? "home.asks" : "home.wants")].filter(Boolean).join(", ")}</span></span><span class="blocked small">{ago(p.at, now)}</span></button>
@@ -378,7 +378,7 @@
     {#if route === "" && net.up && st?.write}<button class="fab" onclick={() => go("new")}><Icon n="plus" />{t("home.new")}</button>{/if}
     <nav>
       {#each [["", "agent"], ["machines", "machine"], ["settings", "set"]] as [r, k]}
-        <button class:on={route === r} aria-current={route === r ? "page" : undefined} onclick={() => go(r, true)}><span><Icon n={k} /></span>{t(`tab.${k}`)}</button>
+        <button class={{ on: route === r }} aria-current={route === r ? "page" : undefined} onclick={() => go(r, true)}><span><Icon n={k} /></span>{t(`tab.${k}`)}</button>
       {/each}
     </nav>
   </div>

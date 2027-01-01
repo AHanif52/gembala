@@ -124,8 +124,8 @@
   </header>
 
   {#if asking}
-    {@const d = pane.dialog}
-    {@const asks = d?.ask ? "" : (d?.question ?? "")}
+    {const d = $derived(pane.dialog)}
+    {const asks = $derived(d?.ask ? "" : (d?.question ?? ""))}
     <div class="scroll stack">
       <div class="card term ask">
         <div class="mute">{asks ? pane.name : t("ask.run")}</div>
@@ -145,9 +145,9 @@
         <div class="card note">{d?.password ? t("err.password") : t("ask.mac")}</div>
       {:else}
         {#if asks}
-          {@const opts = d.options.filter((o) => o.key !== "esc")}
-          {@const mine = chosen(mark, pick, pane.seq, asks, opts.map((o) => o.key))}
-          {@const words = same(mark, pane.seq, asks) && why.trim()}
+          {const opts = $derived(d.options.filter((o) => o.key !== "esc"))}
+          {const mine = $derived(chosen(mark, pick, pane.seq, asks, opts.map((o) => o.key)))}
+          {const words = $derived(same(mark, pane.seq, asks) && why.trim())}
           {#if opts.length}
             <div class="card picks" role="radiogroup" aria-label={asks}>
               {#each opts as o (o.key)}
@@ -167,7 +167,7 @@
           {/if}
         {:else}
           {#each d.options as o, i (o.key)}
-            <button class="btn" class:warn={i === 0} class:no={o.key === "esc"} disabled={busy} onclick={() => reply(o.key)}>{o.label.replace(/^\d+\. /, "")}</button>
+            <button class={["btn", { warn: i === 0, no: o.key === "esc" }]} disabled={busy} onclick={() => reply(o.key)}>{o.label.replace(/^\d+\. /, "")}</button>
           {/each}
         {/if}
         {#if !asks && d.options.some((o) => o.key === "esc")}
@@ -181,7 +181,7 @@
     {#if !shell}
       <div class="tabs" role="tablist">
         {#each ["chat", "term", "diff"] as k}
-          <button role="tab" aria-selected={view === k} class:on={view === k} onclick={() => ontab(k)}>{t(`pane.${k}`)}</button>
+          <button role="tab" aria-selected={view === k} class={{ on: view === k }} onclick={() => ontab(k)}>{t(`pane.${k}`)}</button>
         {/each}
       </div>
     {/if}
@@ -194,7 +194,7 @@
           <p class="mute">{t("pane.empty")}</p>
         {/each}
         {#if turns.length}
-          {@const r = turns.reduce((a, b) => (b.start > a.start ? b : a))}
+          {const r = $derived(turns.reduce((a, b) => (b.start > a.start ? b : a)))}
           <button class="card row" onclick={() => ontab("diff")}>
             <span class="grow"><div>{t("diff.files", { n: r.files })}</div><div class="mute cut sub">{clock(r.start)} · {r.summary || r.title}</div></span>
             <span class="mono"><span class="done">+{r.add}</span> <span class="del">-{r.del}</span></span><Icon n="go" />
@@ -269,7 +269,7 @@
 </div>
 
 {#if back}
-  {@const b = back}
+  {const b = $derived(back)}
   <div class="veil" role="presentation" onclick={(e) => e.target === e.currentTarget && (back = null)}>
     <div class="sheet stack" role="dialog" aria-modal="true" aria-label={t("back.title", { t: clock(b.turn.start) })}>
       <b>{t("back.title", { t: clock(b.turn.start) })}</b>
