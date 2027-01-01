@@ -3533,6 +3533,23 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         }
   }
   const tabOf = (p: number) => wss.flatMap((w) => w.tabs).find((t) => panes(t.tree).includes(p));
+  /// FR-129 (6) "Suruh <agent> benerin": the agent next to this shell — in its tab, else its owner tab or a helper of it
+  function fixerOf(p: number): number | undefined {
+    const t = tabOf(p);
+    const w = t && wss.find((w) => w.tabs.includes(t));
+    if (!t || !w) return undefined;
+    const near = [t, ...w.tabs.filter((x) => x.id === t.parent || x.parent === (t.parent ?? t.id))];
+    return near.flatMap((x) => [x.focus, ...panes(x.tree)]).find((q) => q !== p && !dead[q] && !meta[q]?.kind && paneAgent(q));
+  }
+  /// fills the agent's Rich Input with the command and its last output; the person reads it and sends it (not sent here)
+  async function askFix(p: number, text: string) {
+    const to = fixerOf(p);
+    if (to === undefined) return;
+    jumpTo(to);
+    rich = { pane: to, text };
+    await tick();
+    document.querySelector<HTMLTextAreaElement>(".rich textarea")?.focus();
+  }
 
   // FR-40, FR-87: the done mark goes away once that pane is seen (agent or shell) — every pane on screen, so a split
   // next to the focused pane doesn't keep the Dock badge up either
@@ -4400,8 +4417,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 onprompt={(on: boolean) => ((atPrompt[pane] = on), on || (ran[pane] = true))}
                 onused={() => (ran[pane] = true)}
                 ondone={(cmd: string, code: number) => setOffer(pane, cmd, code)}
+                busy={atPrompt[pane] === false} fixer={fixerOf(pane) === undefined ? "" : agentLabel(fixerOf(pane)!)}
                 onblock={(kind: string, text: string) => {
                   if (kind === "output") return void (outputOf = pane);
+                  if (kind === "fix") return void askFix(pane, text);
                   // last session of an agent pane from a profile: rerun its pane (official hooks), not typed into the shell
                   if (kind === "run" && meta[pane]?.ended?.resume === text && AGENTS.includes(meta[pane].agent)) return void resumeEnded(pane);
                   // FR-56 timeline: Resume/Rerun = run the command in this pane (through the editor so it lands in history)
