@@ -34,7 +34,7 @@ const ALLOWED: &[&str] =
       // FR-114 / SEC-44: remote host pairing management
       "pair.list", "pair.approve", "pair.reject", "pair.remove",
       // FR-125: a host's sleeping panes, its systemd unit and what it has left
-      "host.panes", "host.wake", "host.forget", "host.sleep", "host.idle", "host.autostart", "host.stats",
+      "host.panes", "host.wake", "host.forget", "host.sleep", "host.idle", "host.autostart", "host.stats", "awake.status",
       // FR-127 / SEC-46: opening panes from a terminal on the host
       "console.status", "console.enable", "console.disable", "console.kick"];
 

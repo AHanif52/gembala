@@ -77,6 +77,7 @@ export type Config = {
     limits: { max_panes: number };
     notify: { on_blocked: boolean; on_done: boolean; long_command_secs: number; sound: boolean; on_permission?: boolean; on_answer?: boolean; on_password?: boolean; on_limit?: boolean; on_approve?: boolean; on_failed?: boolean; sound_done?: boolean; permission_bar?: boolean }; // FR-87: per-kind switches; missing (older daemon) = on, sound_done off; FR-99 P2: the permission bar
     toolbar: { left: string[]; right: string[] };
+    awake?: { on: boolean; ac_only: boolean; release_mins: number }; // FR-46 (TECH 79.2)
     telegram?: { away_idle_mins: number; snippet: boolean; snippet_off: string[]; lines: number }; // FR-80
     update?: { check: boolean }; // FR-82
     harness?: { max_rounds: number; total_mins: number; fallback_on: string[]; plan_gate: boolean; token_saver: boolean; notify_gate: boolean; notify_blocked: boolean; notify_done: boolean }; // FR-74

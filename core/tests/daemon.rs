@@ -4985,3 +4985,80 @@ fn fr123_pane_channel_has_no_mobile_methods() {
     }
     assert_eq!(ui.call("mobile.status", json!({}))["result"]["open"], false);
 }
+
+/// FR-46 (TECH 79.2): with `[awake] on`, a working agent makes the daemon hold one `caffeinate -i -w <daemon>`; on
+/// battery (`ac_only`) nothing is held; turning it off lets go at once; and the keeper never outlives the daemon.
+#[cfg(target_os = "macos")]
+#[test]
+fn fr46_mac_stays_awake_while_an_agent_works() {
+    let keepers = |daemon: u32| -> Vec<i32> {
+        let out = Command::new("/usr/bin/pgrep").args(["-P", &daemon.to_string(), "-x", "caffeinate"]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse().ok()).collect()
+    };
+    let changed = |ui: &mut Cli, ok: &dyn Fn(&Value) -> bool| -> Value {
+        loop {
+            let e = next_event(ui, "awake.changed", Duration::from_secs(10));
+            assert!(!e.is_null(), "no awake.changed");
+            if ok(&e["params"]) {
+                return e["params"].clone();
+            }
+        }
+    };
+    let ac = std::env::temp_dir().join(format!("gbl-{}-awake46.ac", std::process::id()));
+    std::fs::write(&ac, "0").unwrap();
+    let d = start_env("awake46", 3600, &[("GEMBALA_AWAKE_AC", &ac)]);
+    let daemon = d.child.id();
+    let mut ui = Cli::ui(&d);
+    let g = env!("CARGO_BIN_EXE_gembala");
+    profiles(&d, &mut ui, &sh_profile("src", &format!("stty raw -echo; '{g}' token > '{}/w.token'; cat -v", d.dir.display())), "src");
+    assert_eq!(ui.call("awake.status", json!({}))["result"], json!({"held": false, "agents": 0, "ac": true}));
+    let made = ui.call("pane.create", json!({"profile":"src", "workspace":"w"}));
+    assert!(made["result"]["pane"].as_u64().is_some(), "{made}");
+    let path = d.dir.join("w.token");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let token = loop {
+        if let Ok(t) = std::fs::read_to_string(&path) && !t.trim().is_empty() { break t; }
+        assert!(Instant::now() < deadline, "token missing");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut pane = Cli::connect(&d, "pane.sock");
+    assert_eq!(pane.call("hello", json!({"proto":1,"client":"cli","token":token.trim()}))["result"]["proto"], 1);
+    assert!(pane.call("hook", json!({"agent":"omp","status":"working"})).get("result").is_some());
+    // off by default: an agent works, nothing is held and nothing is said
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(keepers(daemon).is_empty(), "held while [awake] is off");
+    // on, but on battery: the agent is counted, the Mac is not held
+    assert!(ui.call("config.set", json!({"section":"awake","key":"on","value":true})).get("result").is_some());
+    let e = changed(&mut ui, &|p| p["ac"] == false);
+    assert_eq!(e, json!({"held": false, "agents": 1, "ac": false}));
+    assert!(keepers(daemon).is_empty(), "held on battery");
+    // battery allowed: held, by exactly one keeper that belongs to this daemon
+    assert!(ui.call("config.set", json!({"section":"awake","key":"ac_only","value":false})).get("result").is_some());
+    changed(&mut ui, &|p| p["held"] == true);
+    std::thread::sleep(Duration::from_millis(2200));
+    let held = keepers(daemon);
+    assert_eq!(held.len(), 1, "one keeper, not one per tick");
+    assert_eq!(ui.call("awake.status", json!({}))["result"]["held"], true);
+    // waiting for an answer still counts as working
+    assert!(pane.call("hook", json!({"agent":"omp","status":"blocked"})).get("result").is_some());
+    std::thread::sleep(Duration::from_millis(2200));
+    assert_eq!(keepers(daemon), held);
+    // turned off: let go at once
+    assert!(ui.call("config.set", json!({"section":"awake","key":"on","value":false})).get("result").is_some());
+    changed(&mut ui, &|p| p["held"] == false);
+    assert!(keepers(daemon).is_empty());
+    // on again, then the daemon dies without a goodbye: the keeper goes with it
+    assert!(ui.call("config.set", json!({"section":"awake","key":"on","value":true})).get("result").is_some());
+    changed(&mut ui, &|p| p["held"] == true);
+    let last = keepers(daemon);
+    assert_eq!(last.len(), 1);
+    drop(ui);
+    drop(pane);
+    drop(d);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while unsafe { libc::kill(last[0], 0) } == 0 {
+        assert!(Instant::now() < deadline, "caffeinate {} outlived its daemon", last[0]);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = std::fs::remove_file(&ac);
+}

@@ -373,6 +373,7 @@ mod models;
 mod structured;
 mod hostpanes;
 mod hoststats;
+mod awake;
 mod console;
 
 type Res = Result<Value, &'static str>;
@@ -1071,6 +1072,8 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
         // FR-125: panes a restarted host still knows about (hostpanes.rs)
         "host.panes" | "host.wake" | "host.forget" | "host.sleep" | "host.idle" => hostpanes::method(st, m, p),
         "host.stats" => hoststats::stats(st),
+        // FR-46: is the Mac held awake right now (Settings › General, pen 302)
+        "awake.status" => Ok(awake::status()),
         "console.status" | "console.enable" | "console.disable" | "console.kick" => console::ui(st, m, p),
         // FR-125: "Tetap nyala sesudah VPS restart" = the systemd user unit (unit.rs); without `on` it only reports
         "host.autostart" => {
@@ -3940,6 +3943,8 @@ fn screen_watch(st: Arc<State>) {
         thread::sleep(Duration::from_secs(1));
         let panes: Vec<(u64, Arc<Pane>)> = st.panes.lock().unwrap().iter().map(|(id, p)| (*id, p.clone())).collect();
         let idle_mins = st.config.lock().unwrap()["values"]["ui"]["helper_idle_close"].as_u64().unwrap_or(15);
+        // FR-46: the Mac stays awake while an agent here works or waits for an answer
+        awake::tick(&st, panes.iter().filter(|(_, p)| matches!(*p.status.lock().unwrap(), "working" | "blocked")).count());
         for (id, pane) in panes {
             let Ok(terminal) = pane.terminal() else { continue };
             telegram::tick(&st, id, &pane);
