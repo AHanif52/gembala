@@ -991,8 +991,10 @@ fn baris_terlalu_panjang_ditutup() {
     // an event (`update.changed`) may come first
     let v = std::iter::repeat_with(|| ui.recv()).find(|v| v.get("event").is_none()).unwrap();
     assert_eq!(v["error"]["code"], "line_too_long", "{v}");
-    let mut rest = String::new();
-    assert_eq!(ui.r.read_line(&mut rest).unwrap_or(0), 0, "koneksi harus ditutup");
+    // so may one between the error and the close: read to the end, only a connection left open fails (read timeout)
+    let mut rest = Vec::new();
+    let end = std::io::Read::read_to_end(&mut ui.r, &mut rest);
+    assert!(!matches!(&end, Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)), "koneksi harus ditutup");
 }
 
 /// FR-109: the Markdown panel saves the whole file in one request; a file over the old 64 KB line limit saves too
