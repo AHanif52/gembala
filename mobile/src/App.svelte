@@ -246,7 +246,7 @@
     <div class="scroll">
       {#if opts}
         <h2>{t("new.ws")}</h2>
-        <div class="card" role="radiogroup" aria-label={t("new.ws")}>{#each opts.workspaces as w (w.id)}<button class={["row", { sel: ws === w.id }]} role="radio" aria-checked={ws === w.id} onclick={() => (ws = w.id)}><span class="grow">{w.name}</span>{#if ws === w.id}<Icon n="ok" />{/if}</button>{/each}</div>
+        <div class="card" role="radiogroup" aria-label={t("new.ws")}>{#each opts.workspaces as w (w.id)}<button class={["row", { sel: ws === w.id }]} role="radio" aria-checked={ws === w.id} onclick={() => (ws = w.id)}><span class="grow">{w.name}</span>{#if ws === w.id}<Icon n="ok" />{/if}</button>{:else}<div class="row mute">{t("new.nows")}</div>{/each}</div>
         <h2>{t("new.agent")}</h2>
         <div class="card" role="radiogroup" aria-label={t("new.agent")}>{#each opts.agents as a (a.id)}<button class={["row", { sel: agent === a.id }]} role="radio" aria-checked={agent === a.id} onclick={() => (agent = a.id)}><span class="ag">{ICON[a.id] ?? "◇"}</span><span class="grow">{a.name}</span>{#if agent === a.id}<Icon n="ok" />{/if}</button>{:else}<div class="row mute">{t("new.none")}</div>{/each}</div>
         {#if agent}<div class="card perm"><div class="row"><Icon n="lock" /><span class="grow">{t("new.perm", { p: opts.agents.find((a) => a.id === agent)?.permission || "default" })}<span class="mute block">{t("new.permsub")}</span></span></div></div>{/if}
