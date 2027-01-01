@@ -353,6 +353,49 @@ fn ui_show_reaches_the_other_app() {
     }
 }
 
+/// FR-121 (TECH 76.12) "Tutup obrolan": only from an app's UI connection, only agent panes, only while Terminal is
+/// connected (it closes them), and a working agent only when the request names it in `busy_ok`; checked when it runs
+#[test]
+fn ui_close_checks_when_it_runs() {
+    let d = start("uiclose");
+    let mut chat = Cli::ui(&d);
+    profiles(&d, &mut chat, &sh_profile("obrol", &format!("stty -echo; '{}' token > '{}/c.token'; cat", env!("CARGO_BIN_EXE_gembala"), d.dir.display())), "obrol");
+    let agent = chat.call("pane.create", json!({"profile": "obrol", "workspace": "w"}))["result"]["pane"].as_u64().unwrap();
+    let shell = chat.call("pane.create", json!({"rows": 24, "cols": 80}))["result"]["pane"].as_u64().unwrap();
+    let path = d.dir.join("c.token");
+    let t0 = Instant::now();
+    let token = loop {
+        if let Ok(t) = std::fs::read_to_string(&path) && !t.trim().is_empty() { break t; }
+        assert!(t0.elapsed() < Duration::from_secs(10), "token missing");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut pane = Cli::connect(&d, "pane.sock");
+    assert_eq!(pane.call("hello", json!({"proto":1,"client":"cli","token":token.trim()}))["result"]["proto"], 1);
+    let close = |c: &mut Cli, panes: Value, ok: Value| c.call("ui.close", json!({"panes": panes, "busy_ok": ok}))["error"]["code"].clone();
+    // an agent can't close panes through its own channel
+    assert_eq!(close(&mut pane, json!([agent]), json!([])), "not_allowed");
+    // Terminal isn't open: nothing closes it
+    assert_eq!(close(&mut chat, json!([agent]), json!([])), "no_terminal");
+    let mut term = Cli::ui(&d);
+    term.call("ui.focus", json!({"app": "terminal", "on": false}));
+    assert_eq!(close(&mut chat, json!([agent, shell]), json!([])), "not_agent");
+    assert_eq!(close(&mut chat, json!([]), json!([])), "bad_params");
+    // the agent started working after the person saw the dialog: asked again
+    assert!(pane.call("hook", json!({"agent": "claude", "status": "working"})).get("result").is_some());
+    let t0 = Instant::now();
+    while chat.call("pane.info", json!({"pane": agent}))["result"]["status"] != "working" {
+        assert!(t0.elapsed() < Duration::from_secs(5), "status");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(close(&mut chat, json!([agent]), json!([])), "busy");
+    assert!(chat.call("ui.close", json!({"panes": [agent], "busy_ok": [agent]}))["result"].is_object());
+    let t0 = Instant::now();
+    while !term.events.iter().any(|e| e["event"] == "ui.close" && e["params"]["panes"] == json!([agent])) {
+        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", term.events);
+        term.call("pane.list", json!({}));
+    }
+}
+
 /// SEC-20 lapis 2 (TECH 21.8): on a kernel without a Landlock scope the UI channel is the path socket, and a peer that
 /// carries an injection library is refused even with the right secret (SO_PEERPIDFD pins the pid for the /proc read).
 #[cfg(target_os = "linux")]

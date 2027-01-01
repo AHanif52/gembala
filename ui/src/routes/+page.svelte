@@ -413,6 +413,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const MAIN_AGENTS = ["claude", "codex", "opencode", "omp"];
   let upgrade = $state<{ daemon: string; app: string; panes: number } | null>(null); // FR-21
   let wsAsk = $state<{ wi: number; busy: number } | null>(null); // FR-44: delete a workspace that's still running
+  /// FR-121 (TECH 76.12): "Tutup obrolan" waiting for the person's OK (an agent works, or agent helpers go with it)
+  let chatClose = $state<ReturnType<typeof chatCloseOf> | null>(null);
+  let terminalOn = $state(true); // Chat: Terminal is connected (it does the closing); read when the menu opens
   let rich = $state<{ pane: number; text: string; files?: string[]; error?: string; args?: any } | null>(null); // FR-14; files = attachment chips (pen 04)
   let changes = $state<{ pane: number; diff: any; turns?: any[]; turn?: number | null; ask?: any; act?: any } | null>(null); // FR-22, FR-70, FR-23
   let mdPanel = $state<{ pane: number; path: string } | null>(null);
@@ -2254,11 +2257,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (id === "app.quit_all") return askQuitAll();
     if (id === "app.settings") return void (settingsOpen = !settingsOpen);
     if (settingsOpen || showKey || picker || editing || rich || pal || lempar || newTask) return;
-    if (confirm || quitAsk || linkAsk || wsAsk) return;
+    if (confirm || quitAsk || linkAsk || wsAsk || chatClose) return;
     // one key can arrive through the menu and keydown at once; don't run twice
     if (id === last.id && performance.now() - last.at < 150) return;
     last = { id, at: performance.now() };
     const [, group, arg] = id.split(".");
+    // FR-121 (TECH 76.12): the close key in Chat = "Tutup obrolan"
+    if (chatApp && id === "pane.proc.close") return void (tab && closeChat(at.ws, tab));
     // FR-121: no new, split, moved or killed panes from Chat (see TERMINAL_ONLY)
     if (chatApp && /^(task\.new|pane\.(split|swap|resize|move|proc))/.test(id)) return;
     const cur = order.findIndex((o) => o.wi === at.ws && o.ti === at.tab);
@@ -2487,6 +2492,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const others = wss.map((w, j) => [w.name, () => moveTab(wi, wss[wi].tabs.indexOf(t), j, w.tabs.length)] as MItem).filter((_, j) => j !== wi);
     const [keys] = await invoke<[[string, string, string][], string[]]>("shortcuts").catch(() => [[], []] as [[string, string, string][], string[]]);
     const closeKey = t === tab && panes(t.tree).length === 1 ? keys.find(([id]) => id === "pane.proc.close")?.[2] : "";
+    if (chatApp) terminalOn = await call("daemon.info").then((i) => (i?.apps ?? []).includes("terminal"), () => false);
     // FR-129 (3), pen 198: what you do to an agent first, the tab's own things after
     const need = needList.find((r) => r.pane !== null && panes(t.tree).includes(r.pane));
     const files = meta[t.focus]?.git?.files ?? 0;
@@ -2510,9 +2516,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       [tt("act.worktree"), () => ((at = { ws: wi, tab: ti }), openWorktree(wi))],
       // FR-125: only a host pane sleeps, and not in the middle of a turn
       ...(hostOf(t.focus) && !dead[t.focus] ? [[tt("menu.sleep"), () => sleepPane(t.focus), !paneCut(t.focus) && !["working", "blocked"].includes(meta[t.focus]?.status ?? "")] as MItem] : []),
-      // FR-121: Chat closes no pane (TERMINAL_ONLY refuses pane.close), so it shows no close items that would do nothing
+      // FR-121: Chat closes no pane itself (TERMINAL_ONLY refuses pane.close); "Tutup obrolan" asks Terminal (TECH 76.12)
       ...(chatApp
-        ? []
+        ? ([
+            "-",
+            [terminalOn ? tt("chatClose.item") : tt("chatClose.itemOff"), () => closeChat(wi, t), terminalOn, undefined, { icon: "close", key: t === tab && closeKey ? pretty(closeKey) : "" }],
+          ] as (MItem | "-")[])
         : ([
             "-",
             [tt("menu.closeTab"), () => closeTabs(wi, [t]), true, undefined, { icon: "close", key: closeKey ? pretty(closeKey) : "" }],
@@ -2521,6 +2530,37 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
             ...(meta[t.focus]?.git?.branch?.startsWith("gembala/") ? [[tt("menu.closeWorktree"), () => removeWorktree(wi, t), true, undefined, { danger: true }] as MItem] : []),
           ] as (MItem | "-")[])),
     ]);
+  }
+
+  /// FR-121 (TECH 76.12) "Tutup obrolan": the conversation's agent panes and its agent helpers; shells stay (a split tab
+  /// keeps its shell, a shell helper becomes a plain tab when its owner tab goes: Terminal's onexit)
+  function chatCloseOf(wi: number, t: Tab) {
+    const kids = wss[wi].tabs.filter((x) => x.parent === t.id);
+    const live = (p: number) => !dead[p] && !!meta[p];
+    const helpers = kids.flatMap((k) => panes(k.tree)).filter((p) => live(p) && chatPane(p));
+    const all = [...panes(t.tree).filter((p) => live(p) && chatPane(p)), ...helpers];
+    // Chat keeps no record of a shell it hides: a shell counts while it hasn't exited
+    const shells = [t, ...kids].flatMap((x) => panes(x.tree)).filter((p) => !dead[p] && !chatPane(p)).length;
+    return { wi, tab: t.id, name: title(t), all, helpers, shells, busy: all.filter((p) => ["working", "blocked"].includes(meta[p]?.status ?? "")) };
+  }
+  /// `ok` = the working panes the person agreed to stop. The daemon checks again when it runs: one that started working
+  /// since comes back `busy` and the dialog asks again. Terminal closes; this app drops no row itself, the panes' exit does,
+  /// so a Terminal that doesn't answer leaves the conversation where it was, with a note
+  async function closeChat(wi: number, t: Tab, ok?: number[]) {
+    const c = chatCloseOf(wi, t);
+    if (!c.all.length) return;
+    if (!ok && (c.busy.length || c.helpers.length)) return void (chatClose = c);
+    chatClose = null;
+    const err = await call("ui.close", { panes: c.all, busy_ok: ok ?? [] }).then(() => "", (e) => String(e?.message ?? e));
+    if (err.includes("busy")) return void (chatClose = chatCloseOf(wi, t));
+    if (err) return void say(tt(err.includes("no_terminal") ? "chatClose.noTerminal" : "chatClose.failed"));
+    setTimeout(() => c.all.some((p) => !dead[p] && meta[p]) && say(tt("chatClose.noAnswer")), 5000);
+  }
+  function closeChatNow() {
+    const c = chatClose;
+    const t = c && wss[c.wi]?.tabs.find((x) => x.id === c.tab);
+    chatClose = null;
+    if (c && t) void closeChat(c.wi, t, c.busy);
   }
 
   /// FR-52: new tab from a profile in a given workspace (the + button in the workspace head)
@@ -2818,6 +2858,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (wsAsk) {
       if (e.key === "Enter") removeWorkspace(wsAsk.wi);
       if (e.key === "Escape") wsAsk = null;
+      return stop(e);
+    }
+    if (chatClose) {
+      if (e.key === "Enter") closeChatNow();
+      if (e.key === "Escape") chatClose = null;
       return stop(e);
     }
     // FR-97: Esc = Full mode, never asked again (user decision 10 Nov 2026); Enter does nothing, a choice is a click
@@ -4204,6 +4249,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       }
       if (payload.event === "layout.saved" && chatApp) void chatSync();
       if (payload.event === "ui.adopt" && !chatApp) chatAdopt(payload.params);
+      // TECH 76.12: Chat's "Tutup obrolan", checked by the daemon; onexit then takes them out of the layout and saves it
+      if (payload.event === "ui.close" && !chatApp) for (const p of payload.params?.panes ?? []) call("pane.close", { pane: p }).catch(() => {});
       if (payload.event === "pane.exit" && !tiles[payload.params.pane]) onexit(payload.params.pane);
       // the daemon drops a gone pane's open/close cards before this event: reload them, or the card stays on screen
       if (payload.event === "pane.exit") refreshMsgs();
@@ -5294,6 +5341,19 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       <span class="acts">
         <button class="mini" onclick={() => (wsAsk = null)}>{tt("common.cancel")} <span class="keys">Esc</span></button>
         <button class="mini danger" onclick={() => wsAsk && removeWorkspace(wsAsk.wi)}>{tt("common.delete")} <span class="keys">Enter</span></button>
+      </span>
+    </div>
+  {/if}
+  {#if chatClose}
+    {@const c = chatClose}
+    <div class="confirm ask" role="alertdialog" aria-label={tt("chatClose.aria")}>
+      <b class="ctitle">{tt("chatClose.title", { name: c.name })}</b>
+      {#if c.busy.length}<span>{tt("chatClose.busy", { who: [...new Set(c.busy.map(agentLabel))].join(", ") })}</span>{/if}
+      {#if c.helpers.length}<span>{ttn("chatClose.helpers", c.helpers.length, { list: c.helpers.map((p) => `${meta[p]?.name ?? p} · ${agentLabel(p)}`).join(", ") })}</span>{/if}
+      {#if c.shells}<span>{ttn("chatClose.shells", c.shells)}</span>{/if}
+      <span class="acts">
+        <button class="mini" onclick={() => (chatClose = null)}>{tt("common.cancel")} <span class="keys">Esc</span></button>
+        <button class="mini danger" onclick={closeChatNow}>{tt(c.busy.length ? "chatClose.stop" : "chatClose.go")} <span class="keys">Enter</span></button>
       </span>
     </div>
   {/if}

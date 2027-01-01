@@ -936,6 +936,12 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
             reply(&tx, id, r);
             continue;
         }
+        if method == "ui.close" {
+            // FR-121 (TECH 76.12): Gembala Chat closes a conversation. Only an app's own UI connection: not a pane (agent),
+            // the console or the phone, which have their own method lists
+            reply(&tx, id, if _ui.is_some() { ui_close(&st, p) } else { Err("not_allowed") });
+            continue;
+        }
         let r = ui_method(&st, peer, method, p);
         if method == "pane.write" && st.headless && r.is_ok() {
             console::typed(&st, p); // FR-127: whoever typed last decides the pane's size
@@ -3429,6 +3435,33 @@ fn limit_json_q(st: &State, id: u64, l: &Limit) -> Value {
 
 fn limit_event(st: &State, id: u64, limit: Value) {
     ui_pane_event(st, "pane.limit", json!({"pane": id, "limit": limit}));
+}
+
+/// FR-121 (TECH 76.12) "Tutup obrolan": checked here when it runs, not when Chat asked the person. Every pane must be an
+/// agent (or one whose agent has exited and whose shell sits idle at the prompt), Terminal must be connected (it owns the
+/// layout and does the closing), and a pane working or waiting on the person must be in `busy_ok` (the confirm the person
+/// saw); one that started working since = `busy`, Chat asks again. Shells are never closed from here (`not_agent`).
+fn ui_close(st: &State, p: &Value) -> Result<Value, &'static str> {
+    let ids = p["panes"].as_array().ok_or("bad_params")?.iter().map(|v| v.as_u64().ok_or("bad_params")).collect::<Result<Vec<_>, _>>()?;
+    if ids.is_empty() || ids.len() > 64 {
+        return Err("bad_params");
+    }
+    let ok: Vec<u64> = p["busy_ok"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
+    if !st.ui_apps.lock().unwrap().values().any(|(app, _)| *app == "terminal") {
+        return Err("no_terminal");
+    }
+    for &id in &ids {
+        let pane = st.pane(&json!({"pane": id}))?;
+        let idle_shell = || pane.exited.load(Ordering::Relaxed) && pane.terminal().is_ok_and(|t| pty::busy(&t.master, t.sid).is_none());
+        if pane.agent_name().is_none() && !idle_shell() {
+            return Err("not_agent");
+        }
+        if matches!(*pane.status.lock().unwrap(), "working" | "blocked") && !ok.contains(&id) {
+            return Err("busy");
+        }
+    }
+    ui_pane_event(st, "ui.close", json!({"panes": ids}));
+    Ok(json!({}))
 }
 
 fn ui_pane_event(st: &State, event: &str, params: Value) {
