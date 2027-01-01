@@ -151,7 +151,7 @@
       {:else if r.who === "helper"}
         <div class="helper"><b>{t("chat.helper", { name: r.tool ?? "" })}</b>{#if r.end?.text}<p>{r.end.text}</p>{/if}</div>
       {/if}
-      {#each marks.get(i) ?? [] as m (m.start)}
+      {#each marks.get(i) ?? [] as m (m.n)}
         <button class="mark" disabled={!onturn} onclick={() => onturn?.(m)}>{t("chat.point", { n: m.n, time: hhmm(m.end) })}</button>
       {/each}
     {/each}

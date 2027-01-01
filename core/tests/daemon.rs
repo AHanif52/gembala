@@ -1164,6 +1164,60 @@ fn turn_keeps_the_last_agent_message_as_its_summary() {
     assert!(first.starts_with("Dock cuma memantul saat butuh izin. Token ") && !first.contains("ghp_abc") && !first.contains('\n'), "{first}");
 }
 
+/// FR-128 stage 1 (TECH 77.2): a status change lands in the status log; a notification is noted once per event (the
+/// second app gets `fresh = false`), kept on disk 0600 with no task label, marked seen; mute is held and reported; the
+/// away time follows `ui.focus`.
+#[test]
+fn fr128_notes_status_log_and_mute() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = start("fr128");
+    let mut ui = Cli::ui(&d);
+    let exe = env!("CARGO_BIN_EXE_gembala");
+    let cfg = d.dir.join("cfg");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let fake = cfg.join("fr128-claude.sh");
+    std::fs::write(&fake, format!("#!/bin/sh\nprintf '\\033]2;rahasia tugas\\007'\nprintf '%s' '{{}}' | '{exe}' hook claude prompt\nsleep 60\n")).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    profiles(&d, &mut ui, &format!("[[profile]]\nid = \"claude\"\ncommand = {}\n", json!(fake)), "fr128-claude");
+    let pane = ui.call("pane.create", json!({"profile": "claude", "workspace": "w"}))["result"]["pane"].as_u64().unwrap();
+    let t0 = Instant::now();
+    loop {
+        let log = ui.call("status.log", json!({"since": 0}))["result"].clone();
+        if log.as_array().unwrap().iter().any(|r| r["pane"] == pane && r["status"] == "working" && r["agent"] == "claude") {
+            break;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(20), "status.log: {log}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let add = |ui: &mut Cli, kind: &str, rf: Value| ui.call("notes.add", json!({"pane": pane, "kind": kind, "reason": "permission", "ref": rf}));
+    let first = add(&mut ui, "permission", json!(4))["result"].clone();
+    assert_eq!(first["fresh"], true, "{first}");
+    // the other app noting request 4 = the same row; request 5 a few seconds later = a new one
+    assert_eq!(add(&mut ui, "permission", json!(4))["result"], json!({"id": first["id"], "fresh": false}));
+    assert_eq!(add(&mut ui, "permission", json!(5))["result"]["fresh"], true);
+    assert_eq!(add(&mut ui, "nope", json!(6))["error"]["code"], "bad_params");
+    assert_eq!(add(&mut ui, "approve", json!("bukan kode"))["error"]["code"], "bad_params");
+    assert_eq!(ui.call("notes.add", json!({"pane": pane, "kind": "done", "reason": "ada teks bebas"}))["error"]["code"], "bad_params");
+    let rows = ui.call("notes.list", json!({}))["result"].clone();
+    assert_eq!((rows.as_array().map(Vec::len), &rows[0]["ref"], &rows[0]["seen"]), (Some(2), &json!("5"), &json!(false)), "{rows}");
+    ui.call("notes.seen", json!({"all": true}));
+    assert_eq!(ui.call("notes.list", json!({}))["result"][0]["seen"], true);
+    assert!(ui.events.iter().any(|e| e["event"] == "notes.changed"));
+    let file = cfg.join("notes.jsonl");
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("rahasia"));
+    let until = ui.call("notify.mute", json!({"until": 4_000_000_000u64}))["result"]["until"].clone();
+    assert_eq!(until, 4_000_000_000u64);
+    let info = ui.call("daemon.info", json!({}))["result"].clone();
+    assert_eq!(info["mute_until"], until);
+    assert!(info["away_since"].as_u64().unwrap() > 0, "nobody in front yet: {info}");
+    ui.call("ui.focus", json!({"app": "terminal", "on": true}));
+    assert_eq!(ui.call("daemon.info", json!({}))["result"]["away_since"], 0);
+    ui.call("ui.focus", json!({"app": "terminal", "on": false}));
+    assert!(ui.call("daemon.info", json!({}))["result"]["away_since"].as_u64().unwrap() > 0);
+}
+
 /// TECH 76.3 stage d (pen 127): once a turn is kept the UI hears `pane.turns`, and git.turns already has that turn, so Chat's
 /// last checkpoint mark shows without waiting for another row
 #[test]

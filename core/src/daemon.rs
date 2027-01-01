@@ -313,6 +313,13 @@ struct State {
     ui_apps: Mutex<HashMap<u64, (&'static str, bool)>>,
     /// the app whose window was in front last (a notification opens it, pen 155 "App terakhir")
     last_app: Mutex<&'static str>,
+    /// FR-128 (TECH 77.2): since when no Gembala window is in front (unix s; 0 = one is), for "Selama lu pergi"
+    away_since: AtomicU64,
+    /// FR-128: pop ups, banners and sounds held in both apps until this (unix s), RAM only
+    mute_until: AtomicU64,
+    /// FR-128: the notification history (100 rows) and the 24-hour status log, on disk beside `history`
+    notes: Mutex<notes::Notes>,
+    status_log: Mutex<notes::StatusLog>,
     /// Config in effect + its errors (FR-42). Broken file = the last valid values stay in use.
     config: Mutex<Value>,
     profiles: Mutex<Vec<profile::Profile>>,
@@ -369,6 +376,17 @@ impl Drop for UiClient {
         self.0.ui_clients.fetch_sub(1, Ordering::Relaxed);
         self.0.ui_txs.lock().unwrap().retain(|(id, _, _)| *id != self.1);
         self.0.ui_apps.lock().unwrap().remove(&self.1);
+        focus_changed(&self.0);
+    }
+}
+
+/// FR-128: keeps `away_since` = when the last Gembala window left the front (0 while one is in front)
+fn focus_changed(st: &State) {
+    let any = st.ui_apps.lock().unwrap().values().any(|(_, on)| *on);
+    if any {
+        st.away_since.store(0, Ordering::Relaxed);
+    } else {
+        let _ = st.away_since.compare_exchange(0, history::now(), Ordering::Relaxed, Ordering::Relaxed);
     }
 }
 
@@ -384,6 +402,7 @@ mod hostpanes;
 mod hoststats;
 mod console;
 mod chatlog;
+mod notes;
 
 type Res = Result<Value, &'static str>;
 /// FR-62: (running block + its start time, manual agent block waiting for its resume command)
@@ -446,6 +465,10 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
         ui_next: AtomicU64::new(1),
         ui_apps: Mutex::default(),
         last_app: Mutex::new("terminal"),
+        away_since: AtomicU64::new(history::now()),
+        mute_until: AtomicU64::new(0),
+        notes: Mutex::new(notes::Notes::load(config::path().with_file_name("notes.jsonl"))),
+        status_log: Mutex::new(notes::StatusLog::load(config::path().with_file_name("statuslog.jsonl"), history::now())),
         config: Mutex::new(Value::Null),
         profiles: Mutex::new(profile::builtin()),
         accounts: Mutex::default(),
@@ -905,6 +928,7 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
                     if on {
                         *st.last_app.lock().unwrap() = app;
                     }
+                    focus_changed(&st);
                     Ok(json!({}))
                 }
                 _ => Err("bad_params"),
@@ -1150,6 +1174,7 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
             apps.dedup();
             let info = json!({"boot": st.boot, "daemon": env!("CARGO_PKG_VERSION"), "proto": PROTO, "uis": st.ui_clients.load(Ordering::Relaxed),
                               "apps": apps, "focused": focused, "last_app": *st.last_app.lock().unwrap(),
+                              "away_since": st.away_since.load(Ordering::Relaxed), "mute_until": st.mute_until.load(Ordering::Relaxed),
                               "msg": {"rate_per_min": crate::msg::RATE_PER_MIN, "hop_max": crate::msg::HOP_MAX}});
             // SEC-20 lapis 3: Diagnostik says whether rule changes ask for the login password here
             #[cfg(target_os = "linux")]
@@ -1239,6 +1264,47 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
                 return Err("pane_in_worktree");
             }
             git::worktree_remove(&dir, p["force"].as_bool() == Some(true))
+        }
+        // FR-128 (TECH 77.2): one row per event; `fresh = false` = already noted (by the other app), so no second pop up.
+        // `ref` = which event (the request seq, or the message id for approve); without one, the same pane + kind
+        // within 60 s is the same event
+        "notes.add" => {
+            let code = |v: &Value| match v {
+                Value::Null => Some(String::new()),
+                Value::Number(n) => n.as_u64().map(|n| n.to_string()),
+                Value::String(s) if s.len() <= 40 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') => Some(s.clone()),
+                _ => None,
+            };
+            let kind = p["kind"].as_str().filter(|k| notes::KINDS.contains(k)).ok_or("bad_params")?;
+            let reason = code(&p["reason"]).ok_or("bad_params")?;
+            let rf = code(&p["ref"]).ok_or("bad_params")?;
+            let id = p["pane"].as_u64().ok_or("bad_params")?;
+            let pane = st.pane(p)?;
+            let agent = pane.agent_name().unwrap_or_default();
+            let (n, fresh) = st.notes.lock().unwrap().add(&pane.key, id, &agent, kind, &reason, &rf, history::now());
+            if fresh {
+                ui_broadcast(st, &line(json!({"event": "notes.changed", "params": {}})));
+            }
+            Ok(json!({"id": n, "fresh": fresh}))
+        }
+        "notes.list" => Ok(json!(st.notes.lock().unwrap().list())),
+        "notes.seen" => {
+            let ids: Option<Vec<u64>> = match (&p["ids"], p["all"].as_bool()) {
+                (_, Some(true)) => None,
+                (Value::Array(a), _) => Some(a.iter().map(|v| v.as_u64().ok_or("bad_params")).collect::<Result<_, _>>()?),
+                _ => return Err("bad_params"),
+            };
+            st.notes.lock().unwrap().seen(ids.as_deref());
+            ui_broadcast(st, &line(json!({"event": "notes.changed", "params": {}})));
+            Ok(json!({}))
+        }
+        "status.log" => Ok(json!(st.status_log.lock().unwrap().since(p["since"].as_u64().unwrap_or(0)))),
+        // FR-128: held until `until` (unix s, 0 = now off); it ends by itself, the apps compare it with the clock
+        "notify.mute" => {
+            let until = p["until"].as_u64().ok_or("bad_params")?;
+            st.mute_until.store(until, Ordering::Relaxed);
+            ui_broadcast(st, &line(json!({"event": "notify.mute", "params": {"until": until}})));
+            Ok(json!({"until": until}))
         }
         // FR-70: a pane's turn list, the diff of one turn, restore to before a turn (UI channel only, SEC-20)
         "git.turns" => {
@@ -4266,6 +4332,10 @@ fn set_status(st: &State, id: u64, pane: &Pane, status: &'static str, only_from:
     drop(cur);
     *pane.status_at.lock().unwrap() = std::time::Instant::now();
     turn_edge(st, id, pane, prev, status);
+    // FR-128: "Selama lu pergi" is per agent, so a plain shell keeps no status log
+    if let Some(agent) = pane.agent_name().filter(|a| !a.is_empty()) {
+        st.status_log.lock().unwrap().push(&pane.key, id, &agent, status, history::now());
+    }
     status_changed(st, id, pane, status);
 }
 
