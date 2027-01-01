@@ -3,6 +3,7 @@
   import { onMount, tick, untrack } from "svelte";
   import Tile from "$lib/Tile.svelte";
   import ChatView from "$lib/ChatView.svelte";
+  import HookChat from "$lib/HookChat.svelte";
   import StructuredPane, { forget as forgetCc } from "$lib/StructuredPane.svelte";
   import { agentOpen } from "$lib/commandcode";
   import Settings from "$lib/Settings.svelte";
@@ -1724,10 +1725,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (r.error) return void ((r0.error = r.error), (r0.args = r.args)); // stays open, nothing sent
       text = r.body;
     }
-    const clean = text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
-    const bytes = new TextEncoder().encode(`\x1b[200~${clean}\x1b[201~\r`);
-    call("pane.write", { pane: r0.pane, data: b64(bytes) });
+    pasteEnter(r0.pane, text);
     if (rich === r0) rich = null;
+  }
+  /// text into the agent's prompt as one bracketed paste, then Enter (Rich Input, Gembala Chat for Claude)
+  function pasteEnter(pane: number, text: string) {
+    const clean = text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+    call("pane.write", { pane, data: b64(new TextEncoder().encode(`\x1b[200~${clean}\x1b[201~\r`)) });
   }
 
   /// autofocus loses to the terminal that held focus (same as the palette): focus explicitly
@@ -4233,6 +4237,60 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     </div>
   {/if}
   {#if error}<p class="error">{error}</p>{/if}
+  <!-- FR-99 P2 permission bar; TECH 76.7: the same bar sits under a Claude conversation in Chat -->
+  {#snippet permBar(pane: number)}
+    {#if barShown(pane)}
+      {@const d = dialogs[pane] ?? {}}
+      {@const nk = paneNeedKind(pane)}
+      <div class="pbar {nk}" role="status">
+        <div class="pq">
+          {#if nk === "password"}
+            <b>{tt("bar.password", { name: barWho(pane) })}</b>
+            <small>{tt("bar.passwordNote")}</small>
+          {:else if nk === "trust"}
+            <b>{tt("bar.trust", { name: barWho(pane) })}</b>
+            <small>{tt("bar.trustNote")}</small>
+          {:else if nk === "answer"}
+            <b>{tt("bar.answer", { name: barWho(pane) })}</b>{#if d.question}<span class="qtext">{d.question}</span>{/if}
+          {:else}
+            <b>{tt("bar.permission", { name: barWho(pane) })}</b>{#if d.ask}<span class="cmd">{d.ask}</span>{/if}
+            {#if d.why}<small class="why">{d.why}</small>{/if}
+          {/if}
+        </div>
+        {#if nk === "answer"}
+          {#if d.options?.length}
+            <div class="optlist">
+              {#each d.options as o (o.key)}
+                <button class="opt" onclick={() => answerPane(pane, o.key)}><span class="num">{o.key}</span>{barLabel(o)}</button>
+              {/each}
+            </div>
+          {/if}
+          <div class="reply">
+            <input class="rin" bind:value={answerText[pane]} placeholder={tt("bar.replyPh")} aria-label={tt("bar.replyPh")}
+              onkeydown={(e) => {
+                if (e.key === "Enter" && answerText[pane]?.trim()) (e.preventDefault(), answerPane(pane, undefined, answerText[pane]));
+              }} />
+            <button class="mini pri" disabled={!answerText[pane]?.trim()} onclick={() => answerPane(pane, undefined, answerText[pane])}>{tt("common.send")}</button>
+          </div>
+        {:else if d.options?.length}
+          <div class="acts">
+            {#each d.options as o (o.key)}
+              <button class="mini {o.key === "esc" ? "danger" : o.key === "1" || o.key === "once" ? "pri" : ""}" onclick={() => answerPane(pane, o.key)}>
+                {barLabel(o)}{#if !simple}<span class="keys">{keyHint(o.key)}</span>{/if}
+              </button>
+            {/each}
+            <small>{tt("bar.alsoType")}</small>
+          </div>
+        {:else}
+          <div class="acts">
+            {#if nk !== "password"}<button class="mini pri" onclick={() => chatApp ? showInTerminal(pane) : tiles[pane]?.focus()}>{tt("bar.openAnswer")}</button>{/if}
+            {#if nk === "permission"}<small>{tt("bar.unknown")}</small>{/if}
+          </div>
+        {/if}
+        {#if barError[pane]}<div class="berr" role="alert">{barError[pane]}</div>{/if}
+      </div>
+    {/if}
+  {/snippet}
   <!-- TECH 76.3 b1/b2: a structured pane in Chat is the same view as in Terminal, attached to the same pane (the daemon
        feeds every UI); keyed so switching agents mounts a fresh one -->
   {#snippet chatConv(p: number)}
@@ -4244,11 +4302,17 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         onterminal={() => showInTerminal(p)} onshell={() => showInTerminal(p)} />
     {/key}
   {/snippet}
+  <!-- TECH 76.7 (b1c): Claude Code stays the CLI in its PTY; Chat shows its hooks' conversation and types into it -->
+  {#snippet hookConv(p: number)}
+    {#key p}
+      <HookChat pane={p} gone={!!dead[p]} onsend={(text) => pasteEnter(p, text)} onterminal={() => showInTerminal(p)} bar={permBar} />
+    {/key}
+  {/snippet}
   {#if chatApp}
     {#if tab}
       {@const p = tab.focus}
       <ChatView pane={p} info={meta[p]} title={labels[p] || meta[p]?.name} gone={!!dead[p]} note={chatNote} onterminal={showInTerminal}
-        conv={meta[p]?.kind === "commandcode" && !dead[p] ? chatConv : undefined} />
+        conv={meta[p]?.kind === "commandcode" && !dead[p] ? chatConv : meta[p]?.agent === "claude" || agentOf(p) === "claude" ? hookConv : undefined} />
     {/if}
   {:else}
   {#each wss as w, wi (w.id)}
@@ -4350,57 +4414,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
             <div class="body" class:withbar={bar} class:withhead={head} class:withedit={ed} class:withpbar={barShown(pane)} oncontextmenu={(e) => paneMenu(e, pane)} role="presentation">
               <!-- FR-99 P2: the agent's own question, read from its screen; the buttons are the bot's buttons. The original
                    dialog stays visible in the terminal below. A pane whose bar is off keeps its own dialog as before. -->
-              {#if barShown(pane)}
-                {@const d = dialogs[pane] ?? {}}
-                {@const nk = paneNeedKind(pane)}
-                <div class="pbar {nk}" role="status">
-                  <div class="pq">
-                    {#if nk === "password"}
-                      <b>{tt("bar.password", { name: barWho(pane) })}</b>
-                      <small>{tt("bar.passwordNote")}</small>
-                    {:else if nk === "trust"}
-                      <b>{tt("bar.trust", { name: barWho(pane) })}</b>
-                      <small>{tt("bar.trustNote")}</small>
-                    {:else if nk === "answer"}
-                      <b>{tt("bar.answer", { name: barWho(pane) })}</b>{#if d.question}<span class="qtext">{d.question}</span>{/if}
-                    {:else}
-                      <b>{tt("bar.permission", { name: barWho(pane) })}</b>{#if d.ask}<span class="cmd">{d.ask}</span>{/if}
-                      {#if d.why}<small class="why">{d.why}</small>{/if}
-                    {/if}
-                  </div>
-                  {#if nk === "answer"}
-                    {#if d.options?.length}
-                      <div class="optlist">
-                        {#each d.options as o (o.key)}
-                          <button class="opt" onclick={() => answerPane(pane, o.key)}><span class="num">{o.key}</span>{barLabel(o)}</button>
-                        {/each}
-                      </div>
-                    {/if}
-                    <div class="reply">
-                      <input class="rin" bind:value={answerText[pane]} placeholder={tt("bar.replyPh")} aria-label={tt("bar.replyPh")}
-                        onkeydown={(e) => {
-                          if (e.key === "Enter" && answerText[pane]?.trim()) (e.preventDefault(), answerPane(pane, undefined, answerText[pane]));
-                        }} />
-                      <button class="mini pri" disabled={!answerText[pane]?.trim()} onclick={() => answerPane(pane, undefined, answerText[pane])}>{tt("common.send")}</button>
-                    </div>
-                  {:else if d.options?.length}
-                    <div class="acts">
-                      {#each d.options as o (o.key)}
-                        <button class="mini {o.key === "esc" ? "danger" : o.key === "1" || o.key === "once" ? "pri" : ""}" onclick={() => answerPane(pane, o.key)}>
-                          {barLabel(o)}{#if !simple}<span class="keys">{keyHint(o.key)}</span>{/if}
-                        </button>
-                      {/each}
-                      <small>{tt("bar.alsoType")}</small>
-                    </div>
-                  {:else}
-                    <div class="acts">
-                      {#if nk !== "password"}<button class="mini pri" onclick={() => tiles[pane]?.focus()}>{tt("bar.openAnswer")}</button>{/if}
-                      {#if nk === "permission"}<small>{tt("bar.unknown")}</small>{/if}
-                    </div>
-                  {/if}
-                  {#if barError[pane]}<div class="berr" role="alert">{barError[pane]}</div>{/if}
-                </div>
-              {/if}
+              {@render permBar(pane)}
               <div class="tslot" class:withpbar={barShown(pane)}>
               {#if active && meta[pane]?.kind === "commandcode"}
               <StructuredPane {pane} agent={meta[pane].agent === "agy" ? "agy" : meta[pane].agent === "omp" ? "omp" : "commandcode"} cwd={meta[pane].cwd ?? ""} efforts={openEfforts}

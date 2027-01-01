@@ -374,6 +374,7 @@ mod structured;
 mod hostpanes;
 mod hoststats;
 mod console;
+mod chatlog;
 
 type Res = Result<Value, &'static str>;
 /// FR-62: (running block + its start time, manual agent block waiting for its resume command)
@@ -674,6 +675,13 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
             if me.is_some_and(|id| st.panes.lock().unwrap().get(&id).is_some_and(|pane| pane.messaging().is_err())) {
                 reply(&tx, id, Err("unsupported_kind"));
                 continue;
+            }
+            // FR-121 (TECH 76.7): a Claude hook's conversation row goes into the pane's chat log (Gembala Chat)
+            if method == "hook"
+                && let Some(me) = me
+                && p["chat"].is_object()
+            {
+                chatlog::push(&st, me, &p["chat"]);
             }
             let r = match (method, me) {
                 ("subscribe", Some(me)) => {
@@ -1903,6 +1911,11 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
             let pane = st.pane(p)?;
             let n = p["lines"].as_u64().unwrap_or(8).clamp(1, 20) as usize;
             Ok(json!({"text": scrub(st, &pane.terminal()?.view.lock().unwrap().0.tail(n))}))
+        }
+        "chat.rows" => {
+            // FR-121 (TECH 76.7): a Claude pane's conversation from its hooks, oldest first
+            let pane = st.pane(p)?;
+            Ok(json!(chatlog::rows(&pane)))
         }
         "ui.adopt" => {
             // FR-121 (TECH 76.3 b1): Gembala Chat opened this pane; Terminal gives it a tab (its layout is the saved one).

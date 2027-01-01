@@ -176,6 +176,8 @@ fn hook(args: &[String]) -> ExitCode {
     let limit = (agent == "claude" && json()["hook_event_name"] == "StopFailure").then(|| json()["error"].as_str().map(String::from)).flatten();
     // FR-80: the turn's last answer for the Telegram "done" message, from the hook input itself (see `hook_last`)
     let last = profile::hook_last(agent, &payload);
+    // FR-121 (TECH 76.7): the same input as a row of the pane's conversation in Gembala Chat
+    let chat = profile::hook_chat(agent, event, &payload);
     let dir = std::env::var("CLAUDE_CONFIG_DIR").ok().filter(|_| agent == "claude");
     let Some(sock) = std::env::var_os("GEMBALA_SOCKET") else { return ExitCode::SUCCESS };
     let send = || -> std::io::Result<()> {
@@ -186,7 +188,7 @@ fn hook(args: &[String]) -> ExitCode {
         let mut l = String::new();
         writeln!(s, "{}", serde_json::json!({"id": 1, "method": "hello", "params": {"proto": daemon::PROTO, "client": "hook"}}))?;
         r.read_line(&mut l)?;
-        writeln!(s, "{}", serde_json::json!({"id": 2, "method": "hook", "params": {"status": status, "reply": reply, "last": last, "agent": agent, "session": session, "source": source, "dir": dir, "limit": limit}}))?;
+        writeln!(s, "{}", serde_json::json!({"id": 2, "method": "hook", "params": {"status": status, "reply": reply, "last": last, "agent": agent, "session": session, "source": source, "dir": dir, "limit": limit, "chat": chat}}))?;
         r.read_line(&mut l)?;
         Ok(())
     };

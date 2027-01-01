@@ -248,7 +248,7 @@ fn codex_title_turn(payload: &str) -> bool {
 
 pub fn hook_status(agent: &str, event: &str, payload: &str) -> Option<&'static str> {
     Some(match (agent, event) {
-        ("claude", "prompt" | "tool") => "working",
+        ("claude", "prompt" | "tool" | "toolfail") => "working",
         ("claude", "stop") => "done",
         // FR-61: SessionStart = session id + owning account, status unchanged
         ("claude", "start") => "start",
@@ -287,6 +287,59 @@ pub fn hook_last(agent: &str, payload: &str) -> Option<String> {
         _ => None,
     };
     text.map(|t| t.chars().take(4000).collect::<String>()).filter(|t| !t.trim().is_empty())
+}
+
+/// FR-121 (TECH 76.7): one row of a Claude pane's conversation for Gembala Chat, from the hook input itself (never a
+/// transcript, SEC-15). Text is clipped here, redacted by the daemon. `None` = the event adds nothing to the chat.
+pub fn hook_chat(agent: &str, event: &str, payload: &str) -> Option<Value> {
+    if agent != "claude" {
+        return None;
+    }
+    let v: Value = serde_json::from_str(payload).ok()?;
+    let s = |k: &str| v[k].as_str().unwrap_or_default();
+    let row = match (event, s("hook_event_name")) {
+        ("prompt", _) => json!({"who": "me", "text": clip(s("prompt"), 8000)}),
+        ("tool", "PreToolUse") => json!({"who": "tool", "id": v["tool_use_id"], "tool": v["tool_name"], "text": tool_what(&v["tool_input"]), "diff": tool_diff(s("tool_name"), &v["tool_input"])}),
+        ("tool", "PostToolUse") => json!({"who": "tool_end", "id": v["tool_use_id"], "ok": true, "text": clip(&brief(&v["tool_response"]), 600)}),
+        ("toolfail", _) => json!({"who": "tool_end", "id": v["tool_use_id"], "ok": false, "text": clip(s("error"), 600)}),
+        ("stop", "Stop") if !s("last_assistant_message").trim().is_empty() => json!({"who": "agent", "text": clip(s("last_assistant_message"), 8000)}),
+        ("substart", _) => json!({"who": "helper", "tool": v["agent_type"], "text": ""}),
+        ("substop", _) => json!({"who": "helper_end", "tool": v["agent_type"], "text": clip(s("last_assistant_message"), 2000)}),
+        _ => return None,
+    };
+    Some(row)
+}
+
+fn clip(t: &str, n: usize) -> String {
+    t.chars().take(n).collect()
+}
+
+/// what a step works on: the command, file, pattern or address, else its input in short
+fn tool_what(input: &Value) -> String {
+    ["command", "file_path", "path", "pattern", "url", "query", "description"]
+        .iter()
+        .find_map(|k| input[*k].as_str())
+        .map_or_else(|| clip(&input.to_string(), 300), |t| clip(t, 300))
+}
+
+/// Edit/MultiEdit/Write: the text before and after, clipped (the screen shows a short diff, not the whole file)
+fn tool_diff(tool: &str, input: &Value) -> Value {
+    let pairs: Vec<(&str, &str)> = match tool {
+        "Edit" => vec![(input["old_string"].as_str().unwrap_or_default(), input["new_string"].as_str().unwrap_or_default())],
+        "MultiEdit" => input["edits"].as_array().into_iter().flatten().map(|e| (e["old_string"].as_str().unwrap_or_default(), e["new_string"].as_str().unwrap_or_default())).collect(),
+        "Write" => vec![("", input["content"].as_str().unwrap_or_default())],
+        _ => return Value::Null,
+    };
+    let join = |side: usize| clip(&pairs.iter().map(|p| if side == 0 { p.0 } else { p.1 }).collect::<Vec<_>>().join("\n…\n"), 2000);
+    json!({"file": input["file_path"], "old": join(0), "new": join(1)})
+}
+
+/// a step's result in short: plain text, or the usual output fields, else its JSON
+fn brief(r: &Value) -> String {
+    match r {
+        Value::String(t) => t.clone(),
+        _ => ["stdout", "stderr", "content", "output", "result"].iter().find_map(|k| r[*k].as_str().filter(|t| !t.is_empty())).map_or_else(|| r.to_string(), String::from),
+    }
 }
 
 fn claude_permission(payload: &str) -> bool {
@@ -429,6 +482,8 @@ fn claude_hooks(exe: &str, rtk: bool) -> Value {
     // statusLine.command (read from that account's settings.json, SEC-15 exception 3) and prints its output as is
     json!({"hooks": {
         "UserPromptSubmit": one("prompt"), "PreToolUse": pre, "PostToolUse": one("tool"), "Stop": one("stop"), "StopFailure": one("stop"),
+        // FR-121 (TECH 76.7): a failed step ends its row in Gembala Chat (event present in claude 2.1.352)
+        "PostToolUseFailure": one("toolfail"),
         "Notification": one("notify"), "SessionStart": one("start"),
         // FR-101 item 1: subagent rows in the sidebar count these (TECH 29)
         "SubagentStart": one("substart"), "SubagentStop": one("substop"),
@@ -1467,6 +1522,29 @@ mod tests {
         let l = launch(&by("claude"), None, Some(&bad), false).unwrap();
         assert!(!l.contains("x; rm") && !l.contains("rm -rf"), "{l}");
         assert!(valid_uuid(id) && !valid_uuid("0b6f2a1e"));
+    }
+
+    /// FR-121 (TECH 76.7): Claude hook inputs become chat rows: prompt, a step and its end (ok or failed), the answer;
+    /// events without a row, other agents and an empty answer give none
+    #[test]
+    fn hook_chat_rows_from_claude_hooks() {
+        let row = |ev: &str, p: &str| hook_chat("claude", ev, p).unwrap_or_default();
+        assert_eq!(row("prompt", r#"{"hook_event_name":"UserPromptSubmit","prompt":"benerin tes"}"#), json!({"who":"me","text":"benerin tes"}));
+        let pre = row("tool", r#"{"hook_event_name":"PreToolUse","tool_name":"Edit","tool_use_id":"toolu_1","tool_input":{"file_path":"/a/b.rs","old_string":"x < 1","new_string":"x <= 1"}}"#);
+        assert_eq!((pre["who"].as_str(), pre["id"].as_str(), pre["text"].as_str()), (Some("tool"), Some("toolu_1"), Some("/a/b.rs")));
+        assert_eq!(pre["diff"], json!({"file":"/a/b.rs","old":"x < 1","new":"x <= 1"}));
+        let bash = row("tool", r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"toolu_2","tool_input":{"command":"cargo test"}}"#);
+        assert_eq!((bash["text"].as_str(), bash["diff"].is_null()), (Some("cargo test"), true));
+        let post = row("tool", r#"{"hook_event_name":"PostToolUse","tool_use_id":"toolu_2","tool_response":{"stdout":"ok. 3 passed","stderr":""}}"#);
+        assert_eq!(post, json!({"who":"tool_end","id":"toolu_2","ok":true,"text":"ok. 3 passed"}));
+        let fail = row("toolfail", r#"{"hook_event_name":"PostToolUseFailure","tool_use_id":"toolu_3","error":"exit 1"}"#);
+        assert_eq!((fail["ok"].as_bool(), fail["text"].as_str()), (Some(false), Some("exit 1")));
+        assert_eq!(row("stop", r#"{"hook_event_name":"Stop","last_assistant_message":"Selesai."}"#), json!({"who":"agent","text":"Selesai."}));
+        assert_eq!(hook_chat("claude", "stop", r#"{"hook_event_name":"Stop","last_assistant_message":"  "}"#), None);
+        assert_eq!(hook_chat("claude", "stop", r#"{"hook_event_name":"StopFailure","error":"rate_limit"}"#), None);
+        assert_eq!(hook_chat("claude", "notify", r#"{"hook_event_name":"Notification"}"#), None);
+        assert_eq!(hook_chat("codex", "prompt", r#"{"prompt":"x"}"#), None);
+        assert_eq!(hook_status("claude", "toolfail", ""), Some("working"));
     }
 
     /// FR-80: the turn's answer comes from the hook input; omp's text arrives on stdin (its plugin), so a bare payload

@@ -1738,6 +1738,41 @@ fn sh_profile(id: &str, script: &str) -> String {
     format!("[[profile]]\nid = \"{id}\"\ncommand = \"sh\"\nargs = [\"-c\", {}]\n", json!(script))
 }
 
+/// FR-121 (TECH 76.7): a Claude hook's chat row is kept for its pane (on disk, redacted, known kinds only) and sent to
+/// the UIs as `pane.chat`; Gembala Chat reads it back with `chat.rows`
+#[test]
+fn chat_rows_from_hooks() {
+    let d = start("chatlog");
+    let mut ui = Cli::ui(&d);
+    let g = env!("CARGO_BIN_EXE_gembala");
+    let sh = format!("stty -echo; '{g}' token > '{}/c.token'; cat", d.dir.display());
+    profiles(&d, &mut ui, &sh_profile("obrol", &sh), "obrol");
+    let pane = ui.call("pane.create", json!({"profile":"obrol", "workspace":"w"}))["result"]["pane"].as_u64().unwrap();
+    let path = d.dir.join("c.token");
+    let t0 = Instant::now();
+    let token = loop {
+        if let Ok(t) = std::fs::read_to_string(&path) && !t.trim().is_empty() { break t; }
+        assert!(t0.elapsed() < Duration::from_secs(10), "token missing");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut c = Cli::connect(&d, "pane.sock");
+    assert_eq!(c.call("hello", json!({"proto":1,"client":"cli","token":token.trim()}))["result"]["proto"], 1);
+    let secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    for chat in [json!({"who":"me","text":"halo"}), json!({"who":"tool","id":"t1","tool":"Bash","text":format!("echo {secret}")}), json!({"who":"system","text":"x"})] {
+        assert!(c.call("hook", json!({"agent":"claude","status":"working","chat":chat})).get("result").is_some());
+    }
+    let rows = ui.call("chat.rows", json!({"pane": pane}))["result"].clone();
+    assert_eq!(rows.as_array().map(Vec::len), Some(2), "{rows}");
+    assert_eq!(rows[0]["who"], "me");
+    assert_eq!(rows[1]["tool"], "Bash");
+    assert!(!rows.to_string().contains(secret), "{rows}");
+    let t0 = Instant::now();
+    while !ui.events.iter().any(|e| e["event"] == "pane.chat" && e["params"]["pane"] == pane && e["params"]["row"]["text"] == "halo") {
+        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", ui.events);
+        ui.call("pane.list", json!({}));
+    }
+}
+
 /// FR-4: a custom agent that sent a hook is judged by its hooks; a quiet screen must not turn its `working` into `done`.
 /// One that never sent a hook still follows the screen.
 #[test]
