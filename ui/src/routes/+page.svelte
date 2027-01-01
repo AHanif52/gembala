@@ -4334,7 +4334,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   {#if chatApp}
     {#if tab}
       {@const p = tab.focus}
-      <ChatView pane={p} info={meta[p]} title={labels[p] || meta[p]?.name} gone={!!dead[p]} note={chatNote} onterminal={showInTerminal}
+      <ChatView pane={p} info={meta[p]} title={labels[p] || meta[p]?.name} gone={!!dead[p]} note={chatNote} onterminal={showInTerminal} onchanges={showChanges}
         conv={meta[p]?.kind === "commandcode" && !dead[p] ? chatConv : HOOK_CHAT.includes(paneAgent(p)) ? hookConv : undefined} />
     {/if}
   {:else}

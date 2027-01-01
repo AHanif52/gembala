@@ -11,6 +11,7 @@
     gone = false,
     note = "",
     onterminal,
+    onchanges,
     conv,
   }: {
     pane: number;
@@ -20,6 +21,8 @@
     gone?: boolean;
     note?: string;
     onterminal: (pane: number) => void;
+    /// TECH 76.3 stage d (pen 127): the changes panel with this agent's turns and "Balikin" (FR-70)
+    onchanges?: (pane: number) => void;
     /// the conversation of a structured pane, rendered for `pane`
     conv?: Snippet<[number]>;
   } = $props();
@@ -32,6 +35,7 @@
   <header>
     <b>{title || name}</b>{#if title && title !== name}<span class="nm">{name}</span>{/if}
     {#if status}<span class="st {status}">{tOr(`status.${status}`, status)}</span>{/if}
+    {#if conv && onchanges && !gone}<button class="mini chg" onclick={() => onchanges(pane)}>{t("chat.changes")}</button>{/if}
   </header>
   {#if conv}
     <div class="conv">{@render conv(pane)}</div>
@@ -48,6 +52,15 @@
 </div>
 
 <style>
+  .chg {
+    margin-left: auto;
+    padding: 4px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: none;
+    color: inherit;
+    font: inherit;
+  }
   .chat {
     position: absolute;
     inset: 0;
