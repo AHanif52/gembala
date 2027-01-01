@@ -37,6 +37,8 @@ let trying = false;
 let watched = 0;
 const waits = new Map<number, { ok: (v: any) => void; no: (e: Error) => void; timer: number }>();
 const cache = (m: string) => `state:${m}`;
+/// when this phone last had a machine's state, in ms (0 = never)
+export const lastSeen = (m: string): number => JSON.parse(localStorage.getItem(cache(m)) ?? "null")?.at ?? 0;
 
 function drop(e: string) {
   for (const w of waits.values()) clearTimeout(w.timer), w.no(new Error(e));

@@ -12,6 +12,7 @@
     lock: "M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4",
     ok: "M5 12l5 5L20 7",
     term: "m5 7 5 5-5 5m7 0h7",
+    scan: "M4 8V5a1 1 0 0 1 1-1h3m8 0h3a1 1 0 0 1 1 1v3m0 8v3a1 1 0 0 1-1 1h-3m-8 0H5a1 1 0 0 1-1-1v-3M8 12h8",
   };
   let { n }: { n: string } = $props();
 </script>

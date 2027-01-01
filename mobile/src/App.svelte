@@ -5,7 +5,7 @@
   import { version } from "../package.json"; // the app version (ci.yml keeps it equal to tauri.conf.json); no IPC permission
   import Icon from "./Icon.svelte";
   import PaneView from "./PaneView.svelte";
-  import { call, cancelPair, confirm, forget, net, open, pair, start, type Pane } from "./net.svelte";
+  import { call, cancelPair, confirm, forget, lastSeen, net, open, pair, start, type Pane } from "./net.svelte";
   import { ago, clock, err, id as indo, t } from "./text";
   import { setTheme, theme, type Theme } from "./theme";
   import { answer } from "./answer";
@@ -78,12 +78,14 @@
     was = net.machines.length;
   });
 
-  // pen 150, 167, 176: the machine's load, read every 3 s while a Mesin screen is open
+  // pen 150, 167, 176: the machine's load, read every 3 s while a Mesin screen is open; pen A131: every 10 s on the home
+  // screen, for the CPU under the title
   let stat = $state<{ m: string; s: MachineStats; l: Load } | null>(null);
   let statErr = $state("");
   $effect(() => {
     const m = net.cur;
-    if ((route !== "machines" && route !== "machine") || !net.up) return;
+    const home = route === "";
+    if ((!home && route !== "machines" && route !== "machine") || !net.up) return;
     let prev: MachineStats | null = null;
     let live = true;
     const read = () =>
@@ -92,14 +94,18 @@
         (e) => live && (statErr = e instanceof Error ? e.message : String(e)),
       );
     read();
-    const i = setInterval(read, 3000);
-    return () => ((live = false), clearInterval(i));
+    // CPU needs two readings: the second comes soon, not a whole interval later
+    const j = setTimeout(read, 1500);
+    const i = setInterval(read, home ? 10000 : 3000);
+    return () => ((live = false), clearTimeout(j), clearInterval(i));
   });
   const mine = $derived(stat?.m === net.cur ? stat : null);
   const ram = $derived(mine && parts(mine.l));
   const cpu = $derived(mine?.l.cpu == null ? "…" : `${Math.round(mine.l.cpu)}%`);
   const up = $derived(mine?.s.uptime == null ? null : upFor(mine.s.uptime * 1000));
   const lang = indo ? "id-ID" : "en";
+  // pen A150 "terakhir nyambung 28 Des": the clock today, the date before
+  const day = (ms: number) => new Date(ms).toDateString() === new Date().toDateString() ? clock(ms / 1000) : new Date(ms).toLocaleDateString(lang, { day: "numeric", month: "short" });
   // pen 166 "Tampilan"
   let shade = $state<Theme>(theme());
   let looking = $state(false);
@@ -285,14 +291,17 @@
           <button class="btn" onclick={() => forget(net.revoked)}>{t("gone.drop")}</button>
         </div>
       {:else if route === "machines"}
-        <h1>{t("tab.machine")}</h1>
+        <div class="title"><h1>{t("tab.machine")}</h1><button class="icon" aria-label={t("m.add")} onclick={() => ((net.pairErr = ""), go("add"))}><Icon n="scan" /></button></div>
         <div class="stack gap">
           {#each net.machines as m (m.id)}
-            <button class="card row" onclick={() => (m.id === net.cur && net.up ? go("machine") : (void open(m.id), go("", true)))}>
+            <button class="card row mcard" onclick={() => (m.id === net.cur && net.up ? go("machine") : (void open(m.id), go("", true)))}>
               <Icon n="machine" />
-              <span class="grow"><b>{m.name}</b><span class="mute block">{m.id !== net.cur ? t("m.tap") : net.up ? t("m.now", { n: net.ms }) : t("m.off")}</span>
-                {#if m.id === net.cur && st && mine}<span class="mute block small">{t("m.agents", { n: st.panes.filter((p) => p.agent).length })}, {need.length} {t("m.need")}, CPU {cpu}</span>{/if}</span>
+              <span class="grow"><b>{m.name}</b><span class="mute block">{m.id !== net.cur ? (lastSeen(m.id) ? t("m.seen", { t: day(lastSeen(m.id)) }) : t("m.tap")) : net.up ? t("m.now", { n: net.ms }) : t("m.off")}</span></span>
               {#if m.id === net.cur && st && !mine}<span class="mute">{t("m.agents", { n: st.panes.filter((p) => p.agent).length })}</span>{/if}
+              <Icon n="go" />
+              {#if m.id === net.cur && st && mine}
+                <span class="nums"><span><b>{st.panes.filter((p) => p.agent).length}</b>{t("m.col")}</span><span><b class={need.length ? "blocked" : ""}>{need.length}</b>{t("m.need")}</span><span><b>{cpu}</b>CPU</span></span>
+              {/if}
             </button>
           {/each}
           <button class="btn" onclick={() => ((net.pairErr = ""), go("add"))}>{t("m.add")}</button>
@@ -322,7 +331,7 @@
         {/if}
       {:else}
         <h1>{t("tab.agent")}</h1>
-        <div class="mute"><span class="dot" style:color={net.up ? "var(--green)" : "var(--red)"}></span>{cur?.name}{net.up ? "" : `, ${t("m.off")}`}</div>
+        <div class="mute"><span class="dot" style:color={net.up ? "var(--green)" : "var(--red)"}></span>{cur?.name}{net.up ? (mine?.l.cpu != null ? `, CPU ${cpu}` : "") : `, ${t("m.off")}`}</div>
         {#if !net.up && (net.retry || net.fatal)}
           <div class="card pad stack gap">
             <b>{t("off.title", { m: cur?.name ?? "" })}</b>
@@ -394,6 +403,13 @@
   .sum { display: flex; justify-content: space-between; font-size: 13px; }
   .need { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; padding: 14px; border-color: var(--yellow-line); background: var(--yellow-bg); }
   .top { display: flex; align-items: center; gap: 12px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+  .mcard { flex-wrap: wrap; }
+  .title { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; }
+  .title h1 { margin: 0; }
+  .nums { flex-basis: 100%; display: grid; grid-template-columns: repeat(3, 1fr); padding-left: 32px; }
+  .nums > span { display: flex; flex-direction: column; color: var(--mute); font-size: 13px; }
+  .nums b { font-size: 17px; }
+  .nums b:not(.blocked) { color: var(--fg); }
   .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .code { padding: 10px 12px; border-radius: 10px; background: var(--term); font-size: 14px; }
   .sel { background: color-mix(in srgb, var(--pri) 18%, transparent); }
