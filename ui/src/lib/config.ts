@@ -21,6 +21,9 @@ export type Ui = {
   omp_structured: boolean;
   on_quit: "keep" | "stop";
   helper_idle_close: number; // FR-86: minutes a replied helper may sit quiet before it's closed; 0 = never
+  chat_app: boolean; // FR-121 pen 155: saved only, Gembala Chat isn't built yet
+  terminal_app: boolean;
+  notify_opens: "last" | "chat" | "terminal";
 };
 
 export type Profile = {
@@ -109,6 +112,9 @@ export const UI_DEFAULT: Ui = {
   omp_structured: false,
   on_quit: "keep",
   helper_idle_close: 15,
+  chat_app: true,
+  terminal_app: true,
+  notify_opens: "last",
 };
 
 // macOS shows symbols (`Cmd+Shift+[` → ⌘⇧[); other systems keep the words Rust sends (`Ctrl+Shift+[`, FR-98)
