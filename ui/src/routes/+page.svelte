@@ -58,7 +58,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { safeResume, suggestion } from "$lib/resume";
   import { newer, noteLines, upgradeCmd, type Upd } from "$lib/update";
   import { cleanTitle, mentionLabel } from "$lib/label";
-  import { KINDS, actKey, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind, type NoteRow, type Popup, type Fail, type Lane, AWAY_MIN_S, appendDraft, fixPane, lastLines, retryable, awayLanes, deliver, rowMark, stillOpen } from "$lib/notice";
+  import { KINDS, actKey, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind, type NoteRow, type Popup, type Fail, type Lane, AWAY_MIN_S, popGone, appendDraft, fixPane, lastLines, retryable, awayLanes, deliver, rowMark, stillOpen } from "$lib/notice";
   import { frontCard, needPanes, needRows, type GateNeed, type HeldNeed, type MsgNeed, type NeedRow, type OpenNeed, type PaneNeed, type ReplyNeed, type StuckNeed } from "$lib/attention";
   import type { UsageRow } from "$lib/usage";
   import { cleanGrid, crossLink, GRID_MAX, type GridLine, gridInsert, gridLines, gridMove, gridRatio, gridRects, ownerDot, relRows, splitRows, subtabRows, type HelperDot } from "$lib/subtabs";
@@ -3731,8 +3731,23 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const p: Popup = { id: ++popId, pane, kind, at: Date.now(), msg, dur: kind === "done" ? lastWork[pane] : undefined, fail };
     // new ones go under the stack, so the ones already there never slide under the cursor; two messages are two pop ups
     popups = [...popups.filter((x) => x.pane !== pane || x.kind !== kind || x.msg !== msg), p];
-    if (!KINDS[kind].waits) setTimeout(() => (popups = popups.filter((x) => x.id !== p.id)), 5000);
   }
+  /// pop ups the cursor, focus or a running Ulangi holds (Popups), and when each hold ended: done/failed go by popGone
+  let popHeld = $state<number[]>([]);
+  const popFree: Record<number, number> = {};
+  function holdPops(ids: number[]) {
+    for (const id of popHeld) if (!ids.includes(id)) popFree[id] = Date.now();
+    popHeld = ids;
+  }
+  $effect(() => {
+    if (!popups.some((x) => !KINDS[x.kind].waits)) return;
+    const id = setInterval(() => {
+      const n = Date.now();
+      const keep = popups.filter((x) => KINDS[x.kind].waits || !popGone(x.at, popFree[x.id], popHeld.includes(x.id), n));
+      if (keep.length !== popups.length) popups = keep;
+    }, 250);
+    return () => clearInterval(id);
+  });
   /// a waiting pop up goes once its pane stops waiting (answered here, on its screen, or from the phone)
   const shownPopups = $derived(popups.filter((x) => meta[x.pane] && !dead[x.pane] && (!KINDS[x.kind].waits || stillWaits(x.pane, x.kind))));
   const dropPop = (p: Popup) => (popups = popups.filter((x) => x.id !== p.id));
@@ -5437,7 +5452,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     onanswer={(p, key) => void answerPane(p.pane, key).finally(backToTerminal)}
     onopen={(p) => (dropPop(p), chatApp && p.kind === "password" ? void showInTerminal(p.pane) : jumpTo(p.pane))}
     onapprove={(p) => void popSend(p, "msg.approve")} onreject={(p) => void popSend(p, "msg.reject")}
-    onretry={popRetry} onfix={(p) => void popFix(p)} fixAgent={(p) => ((f) => (f === undefined ? "" : agentLabel(f)))(fixOf(p))}
+    onretry={popRetry} onfix={(p) => void popFix(p)} onhold={holdPops} fixAgent={(p) => ((f) => (f === undefined ? "" : agentLabel(f)))(fixOf(p))}
     onchanges={(p) => (dropPop(p), showChanges(p.pane), backToTerminal())} onclose={(p) => (dropPop(p), backToTerminal())} />
 </div>
 {#if __GEMBALA_DEBUG__}<span class="devtag" title={__GEMBALA_DEBUG__}>{__GEMBALA_DEBUG__}</span>{/if}

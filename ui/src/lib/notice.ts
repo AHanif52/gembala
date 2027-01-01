@@ -275,3 +275,8 @@ export function fixPane(steps: { kind: string; shell: boolean; human: boolean; p
 export const lastLines = (log: string, n = 2) => log.split("\n").map((l) => l.trimEnd()).filter((l) => l.trim()).slice(-n);
 /// "Suruh benerin" adds under what is already typed in that pane's box, never over it
 export const appendDraft = (draft: string, text: string) => (draft.trim() ? `${draft.trimEnd()}\n\n${text}` : text);
+
+/// done and failed pop ups go 5 s after they came, or after the cursor/focus left them or Ulangi got its answer;
+/// never while held (`free` = when the hold ended)
+export const POP_LIVE_MS = 5_000;
+export const popGone = (at: number, free: number | undefined, held: boolean, now: number) => !held && now - Math.max(at, free ?? 0) >= POP_LIVE_MS;

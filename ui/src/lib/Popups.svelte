@@ -7,7 +7,7 @@
   import { KINDS, popChoices, popQuick, popReady, popStack, type PopDialog, type Popup } from "./notice";
   import { t } from "./i18n/state.svelte";
 
-  let { items, left, titleOf, agentOf, textOf, dialogOf, msgOf, ageOf, onanswer, onopen, onapprove, onreject, onchanges, onclose, onretry, onfix, fixAgent }: {
+  let { items, left, titleOf, agentOf, textOf, dialogOf, msgOf, ageOf, onanswer, onopen, onapprove, onreject, onchanges, onclose, onretry, onfix, fixAgent, onhold }: {
     items: Popup[];
     left: number;
     titleOf: (pane: number) => string;
@@ -28,8 +28,13 @@
     onfix: (p: Popup) => void;
     /// the agent "Suruh <agent> benerin" would write to; "" = no button
     fixAgent: (p: Popup) => string;
+    /// the pop ups that must not go yet: under the cursor, holding focus, or waiting on Ulangi's answer
+    onhold: (ids: number[]) => void;
   } = $props();
   let retrying = $state<number | null>(null);
+  let over = $state<number[]>([]);
+  const hold = (ids: number[], on: boolean) => (over = on ? [...new Set([...over, ...ids])] : over.filter((x) => !ids.includes(x)));
+  $effect(() => onhold(retrying === null ? over : [...new Set([...over, retrying])]));
   const retry = (p: Popup) =>
     go(() => {
       if (retrying !== null) return;
@@ -74,7 +79,8 @@
   <div class="pops" style:left="{left}px" style:top="{top}px" style:width="{W}px" role="region" aria-label={t("pop.region")}>
     {#each stack as s ("group" in s ? "g" + s.group[0].id : s.id)}
       {#if "group" in s}
-        <div class="pop done" role="status">
+        {@const ids = s.group.map((g) => g.id)}
+        <div class="pop done" role="status" onmouseenter={() => hold(ids, true)} onmouseleave={() => hold(ids, false)} onfocusin={() => hold(ids, true)} onfocusout={() => hold(ids, false)}>
           <div class="top">
             <span class="boxes">{#each s.group.slice(0, 3) as g (g.id)}<AgentBox agent={agentOf(g.pane)} dot="done" />{/each}</span>
             <span class="txt">
@@ -95,7 +101,7 @@
       {@const quick = p.kind === "permission" ? popQuick(d) : null}
       {@const choices = p.kind === "answer" ? popChoices(d) : null}
       {@const m = p.kind === "approve" ? msgOf(p.msg) : null}
-      <div class="pop {p.kind}" class:wait={KINDS[p.kind].waits} role="status">
+      <div class="pop {p.kind}" class:wait={KINDS[p.kind].waits} role="status" onmouseenter={() => hold([p.id], true)} onmouseleave={() => hold([p.id], false)} onfocusin={() => hold([p.id], true)} onfocusout={() => hold([p.id], false)}>
         <div class="top">
           <AgentBox agent={agentOf(p.pane)} dot={DOT[p.kind] ?? "blocked"} big />
           <span class="txt">

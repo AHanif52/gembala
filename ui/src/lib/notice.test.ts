@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { KINDS, appendDraft, fixPane, lastLines, retryable, popStack, trayRest, awayLanes, bannerApp, deliver, blockedKind, clear, enabled, newState, noteGroups, placeOf, plan, popChoices, popQuick, popReady, rowMark, stillOpen, settle, soundOn, where } from "./notice.ts";
+import { KINDS, popGone, appendDraft, fixPane, lastLines, retryable, popStack, trayRest, awayLanes, bannerApp, deliver, blockedKind, clear, enabled, newState, noteGroups, placeOf, plan, popChoices, popQuick, popReady, rowMark, stillOpen, settle, soundOn, where } from "./notice.ts";
 
 const ev = (pane, kind, now, over = {}) => ({
   pane,
@@ -259,4 +259,12 @@ test("FR-128 pen 193: Ulangi only for a stage that can go again; Suruh benerin w
   assert.equal(appendDraft("", "fix it"), "fix it");
   assert.equal(appendDraft("  ", "fix it"), "fix it");
   assert.equal(appendDraft("cek juga X\n", "fix it"), "cek juga X\n\nfix it");
+});
+
+test("FR-128: a done/failed pop up stays while the cursor, focus or Ulangi holds it, and 5 s after that", () => {
+  assert.equal(popGone(0, undefined, false, 4_999), false);
+  assert.equal(popGone(0, undefined, false, 5_000), true);
+  assert.equal(popGone(0, undefined, true, 60_000), false); // hovered long after its 5 s
+  assert.equal(popGone(0, 58_000, false, 60_000), false); // let go 2 s ago
+  assert.equal(popGone(0, 58_000, false, 63_000), true);
 });
