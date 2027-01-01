@@ -482,7 +482,7 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
     let st6 = st.clone();
     thread::spawn(move || screen_watch(st6));
     let st5 = st.clone();
-    thread::spawn(move || *st5.agents.lock().unwrap() = profile::detect()); // FR-28: on first open
+    thread::spawn(move || detected(&st5, true)); // FR-28: on first open
     let st2 = st.clone();
     thread::spawn(move || accept(pn, st2, Chan::Pane));
     accept(ui, st, Chan::Ui);
@@ -1232,11 +1232,8 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
         }
         "agents.detect" => {
             // FR-28: hasil tersimpan; "Periksa ulang" = refresh
-            if p["refresh"].as_bool() == Some(true) || st.agents.lock().unwrap().is_null() {
-                let found = profile::detect();
-                *st.agents.lock().unwrap() = found;
-            }
-            Ok(st.agents.lock().unwrap().clone())
+            let found = detected(st, p["refresh"].as_bool() == Some(true));
+            Ok(if found.is_null() { json!([]) } else { found })
         }
         "msg.list" => {
             let eng = st.engine.lock().unwrap();
@@ -4209,6 +4206,18 @@ fn write_hook_files(h: &profile::Hooks) {
             eprintln!("gembala daemon: write hook {name}: {e}");
         }
     }
+}
+
+/// FR-28: the kept detection, asked again when `refresh` or nothing is kept yet. One that passed its time limit never
+/// replaces a good one and isn't kept, so the next call asks again. Null = still unknown.
+fn detected(st: &State, refresh: bool) -> Value {
+    if refresh || st.agents.lock().unwrap().is_null() {
+        let found = profile::detect();
+        if !found.is_null() {
+            *st.agents.lock().unwrap() = found;
+        }
+    }
+    st.agents.lock().unwrap().clone()
 }
 
 /// Reload config; broken file = last valid values stay, errors updated. Every UI is told.
