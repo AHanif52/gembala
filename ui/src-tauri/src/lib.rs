@@ -606,6 +606,11 @@ fn withdraw(titles: Vec<String>) {
     #[allow(deprecated)] // the plugin's backend is the old center too; both move together
     {
         use objc2_foundation::NSUserNotificationCenter;
+        // outside an .app bundle (a bare debug binary) macOS has no center for this process: the call returns NULL
+        // and the binding panics on it, taking the app down
+        if !std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/")) {
+            return;
+        }
         let center = NSUserNotificationCenter::defaultUserNotificationCenter();
         for n in center.deliveredNotifications().iter() {
             if n.title().is_some_and(|t| titles.iter().any(|x| *x == t.to_string())) {
