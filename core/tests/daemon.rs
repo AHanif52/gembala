@@ -1145,7 +1145,9 @@ fn turn_keeps_the_last_agent_message_as_its_summary() {
     let hook = |ev: &str, body: &str| format!("printf '%s' '{body}' | '{exe}' hook claude {ev}\n");
     let msg = r#"{"last_assistant_message":"Dock cuma memantul saat butuh izin.\n\nToken ghp_abcdefghijklmnopqrstuvwxyz0123456789 jangan bocor."}"#;
     let fake = cfg.join("turn-claude.sh");
-    std::fs::write(&fake, format!("#!/bin/sh\ncd '{}'\n{}sleep 1\necho one > a.txt\n{}sleep 1\n{}sleep 1\necho two > b.txt\n{}sleep 60\n", repo.display(), hook("prompt", "{}"), hook("stop", msg), hook("prompt", "{}"), hook("stop", "{}"))).unwrap();
+    // 3 s before each change: the snapshot at the turn's start is queued, and on a busy machine it can come after 1 s
+    // (the change is then already in it, and a turn that changed nothing isn't kept)
+    std::fs::write(&fake, format!("#!/bin/sh\ncd '{}'\n{}sleep 3\necho one > a.txt\n{}sleep 1\n{}sleep 3\necho two > b.txt\n{}sleep 60\n", repo.display(), hook("prompt", "{}"), hook("stop", msg), hook("prompt", "{}"), hook("stop", "{}"))).unwrap();
     std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     profiles(&d, &mut ui, &format!("[[profile]]\nid = \"claude\"\ncommand = {}\n", json!(fake)), "turn-claude");
     let pane = ui.call("pane.create", json!({"profile": "claude", "workspace": "w"}))["result"]["pane"].as_u64().unwrap();
@@ -1240,7 +1242,7 @@ fn pane_turns_event_comes_once_the_turn_is_kept() {
     git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"]);
     let hook = |ev: &str| format!("printf '%s' '{{}}' | '{exe}' hook claude {ev}\n");
     let fake = cfg.join("turns-ev-claude.sh");
-    std::fs::write(&fake, format!("#!/bin/sh\ncd '{}'\n{}sleep 1\necho one > a.txt\n{}sleep 60\n", repo.display(), hook("prompt"), hook("stop"))).unwrap();
+    std::fs::write(&fake, format!("#!/bin/sh\ncd '{}'\n{}sleep 3\necho one > a.txt\n{}sleep 60\n", repo.display(), hook("prompt"), hook("stop"))).unwrap();
     std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     profiles(&d, &mut ui, &format!("[[profile]]\nid = \"claude\"\ncommand = {}\n", json!(fake)), "turns-ev-claude");
     let pane = ui.call("pane.create", json!({"profile": "claude", "workspace": "w"}))["result"]["pane"].as_u64().unwrap();
