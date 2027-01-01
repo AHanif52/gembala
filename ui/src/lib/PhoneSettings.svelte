@@ -35,13 +35,15 @@
     if (d.invite) until = Date.now() + d.invite.secs * 1000;
   }
   async function act(method: string, params: Record<string, unknown> = {}) {
+    // an answer from the machine picked before is dropped: its code and phones must not show on another machine's page
+    const host = on;
     err = "";
     dropAsk = "";
     try {
-      const r = await call(method, params, on || undefined);
-      if (r && "phones" in r) take(r);
+      const r = await call(method, params, host || undefined);
+      if (host === on && r && "phones" in r) take(r);
     } catch (e) {
-      err = errText(String(e));
+      if (host === on) err = errText(String(e));
     }
   }
   const check = () => act("tailscale.check");
