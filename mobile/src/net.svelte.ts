@@ -62,6 +62,9 @@ export async function ready(ms = 8000) {
   for (const t0 = Date.now(); !net.up && Date.now() - t0 < ms; ) await new Promise((f) => setTimeout(f, 100));
 }
 
+// the `proto` that `connect` in src-tauri/src/lib.rs sends in hello
+const PROTO = 1;
+
 export function watch(pane: number) {
   watched = pane;
   // leaving a pane (0) keeps its last screen: the daemon sends a screen only when it changed, so an idle
@@ -90,6 +93,8 @@ function onMsg(c: number, v: any) {
   if (v.error && v.id === undefined) {
     // refused before anything else: a removed phone keeps nothing of that machine (FR-123 (9))
     if (v.error === "not_paired") wipe(net.cur), (net.revoked = net.cur);
+    // TECH 79.4: the machine says which version it speaks (older daemons don't), so name the side to update
+    else if (v.error === "version_mismatch" && typeof v.proto === "number") net.fatal = v.proto > PROTO ? "app_old" : "machine_old";
     else net.fatal = v.error;
     net.up = false;
     drop("offline");

@@ -4897,6 +4897,11 @@ fn fr123_phone_pairs_answers_and_is_revoked() {
     assert_eq!(ui.call("mobile.approve", json!({"words": p.l.words}))["result"]["phones"][0]["name"], "Pixel uji");
     p.event("paired", |v| v["ok"] == true);
 
+    // TECH 79.4: a paired phone that speaks another version is told which one this machine speaks
+    let mut newer = Phone::dial(&inv, &private);
+    newer.send(json!({"method": "hello", "params": {"proto": 99, "lang": "id"}}));
+    assert_eq!(newer.recv(), json!({"error": "version_mismatch", "proto": 1}));
+
     // a tailnet device with its own key, and the used code again: refused
     let (stranger, _) = gembala_link::keypair().unwrap();
     assert_eq!(Phone::hello(&inv, &stranger).recv()["error"], "not_paired");

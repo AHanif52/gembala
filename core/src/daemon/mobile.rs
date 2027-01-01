@@ -521,7 +521,8 @@ fn session(st: &Arc<State>, conn: u64, sock: TcpStream) -> io::Result<()> {
             };
             changed(st);
             if p["proto"] != 1 {
-                return push(&out, &json!({"error": "version_mismatch"}));
+                // TECH 79.4: with the version this machine speaks, so the phone can say which side to update
+                return push(&out, &json!({"error": "version_mismatch", "proto": 1}));
             }
             sock.set_read_timeout(Some(QUIET))?;
             let id_l = p["lang"] != "en";
