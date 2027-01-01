@@ -64,6 +64,8 @@ pub(super) struct Door {
     /// what this daemon last wrote; a file that says something else closes the door (SEC-45 (4))
     saved: String,
     open: Option<Arc<AtomicBool>>,
+    /// TECH 79.6: shut from the machine itself (`gembala tutup-hp`): when, and from where by the command's own word
+    closed: Option<(u64, String)>,
     busy: bool,
     error: &'static str,
     invite: Option<(String, Instant, u32)>,
@@ -95,12 +97,17 @@ impl Door {
             .filter(|p| !p.id.is_empty() && link::decode(&p.key).is_some())
             .take(PHONES_MAX).collect();
         let key = Some(s(&v["key"])).filter(|k| link::decode(k).is_some()).unwrap_or_default();
-        Door { on: v["on"] == true && !key.is_empty(), write: v["write"] != false, port: v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(0), key, phones, saved: text.into(), ..Default::default() }
+        let closed = v["closed"]["at"].as_u64().map(|at| (at, clean_from(v["closed"]["from"].as_str().unwrap_or_default())));
+        Door { on: v["on"] == true && !key.is_empty(), write: v["write"] != false, port: v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(0), key, phones, closed, saved: text.into(), ..Default::default() }
     }
 
     fn save(&mut self) -> Result<(), &'static str> {
         let phones: Vec<Value> = self.phones.iter().map(|p| json!({"id": p.id, "name": p.name, "key": p.key, "since": p.since, "seen": p.seen})).collect();
-        let text = format!("{:#}\n", json!({"on": self.on, "write": self.write, "port": self.port, "key": self.key, "phones": phones}));
+        let mut v = json!({"on": self.on, "write": self.write, "port": self.port, "key": self.key, "phones": phones});
+        if let Some((at, from)) = &self.closed {
+            v["closed"] = json!({"at": at, "from": from});
+        }
+        let text = format!("{v:#}\n");
         config::write_atomic(&file(), text.as_bytes()).map_err(|_| "io")?;
         self.saved = text;
         Ok(())
@@ -175,6 +182,7 @@ fn status(st: &State) -> Value {
     json!({
         "on": d.on, "open": d.open.is_some(), "busy": d.busy, "write": d.write, "port": d.port,
         "error": (!d.error.is_empty()).then_some(d.error),
+        "closed": d.closed.as_ref().map(|(at, from)| json!({"at": at, "from": from})),
         // `key` is the phone's public key: the app hands it to another machine (`mobile.enroll`, TECH 79.7)
         "phones": d.phones.iter().map(|p| json!({"id": p.id, "name": p.name, "key": p.key, "since": p.since, "seen": p.seen, "online": d.live.iter().any(|l| l.phone == p.id)})).collect::<Vec<_>>(),
         "invite": invite,
@@ -296,6 +304,10 @@ pub(super) fn method(st: &Arc<State>, m: &str, p: &Value) -> Res {
                 }
                 d.busy = true;
                 d.error = "";
+                if on {
+                    // opened again from a paired app: the note about the shutting goes
+                    d.closed = None;
+                }
                 if !on {
                     d.shut();
                 }
@@ -495,6 +507,36 @@ fn settle(d: &mut Door) -> Result<(), &'static str> {
     let _ = push(&p.out, &json!({"event": "paired", "params": {"ok": saved.is_ok()}}));
     p.close();
     saved
+}
+
+/// What a command said about where it ran (`SSH_CONNECTION`): anyone can set it, so it is shown as a claim only
+pub(crate) fn clean_from(s: &str) -> String {
+    s.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-')).take(64).collect()
+}
+
+/// TECH 79.6, SEC-45 (9): `gembala tutup-hp` on the machine. Phones are out first, then the Tailscale forward goes.
+/// It only takes access away, so it needs no proof beyond reaching the UI channel; opening again is the paired app's.
+pub(super) fn close_from(st: &State, from: &str) -> Res {
+    let (was, phones) = {
+        let mut d = st.mobile.lock().unwrap();
+        let was = d.open.is_some() || d.on;
+        d.shut();
+        d.error = "";
+        (was, d.phones.len())
+    };
+    let off = turn_off(st);
+    {
+        let mut d = st.mobile.lock().unwrap();
+        d.closed = Some((history::now(), clean_from(from)));
+        d.save()?;
+    }
+    if let Some(a) = &st.audit {
+        let m = bus::Msg { id: String::new(), from: 0, from_name: format!("cli {}", clean_from(from)), to: 0, to_name: "mobile".into(), body: String::new(), reply_to: None, hop: 0, is_reply: false, at: std::time::SystemTime::now(), tag: Default::default() };
+        a.write("mobile_closed", &m, None);
+    }
+    changed(st);
+    off?;
+    Ok(json!({"was_on": was, "phones": phones}))
 }
 
 fn clean_name(v: &Value) -> String {

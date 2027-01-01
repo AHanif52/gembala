@@ -366,6 +366,7 @@ impl Drop for UiClient {
 mod runner;
 mod telegram;
 mod mobile;
+pub(crate) use mobile::clean_from;
 mod claude;
 mod update;
 mod usage;
@@ -625,6 +626,14 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
                 nonce = r.as_ref().ok().and_then(|v| v["nonce"].as_str().map(String::from));
                 reply(&tx, id, r);
                 continue;
+            }
+            // TECH 79.6: `gembala tutup-hp` on this machine shuts the phone door. This hello is the whole request.
+            if method == "hello" && chan == Chan::Ui && p["client"] == "phone-off" {
+                let r = if p["proto"].as_u64() != Some(PROTO) { Err("version_mismatch") } else if tainted { Err("unauthorized") } else {
+                    mobile::close_from(&st, p["from"].as_str().unwrap_or_default())
+                };
+                reply(&tx, id, r);
+                return Ok(());
             }
             // FR-127: a person at a terminal on the host, not an app: its own proof and its own methods
             if method == "hello" && chan == Chan::Ui && p["client"] == "console" {

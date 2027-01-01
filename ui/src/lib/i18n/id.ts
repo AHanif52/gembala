@@ -1039,6 +1039,8 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "set.mob.shareOk": "terdaftar",
   "set.mob.shareSent": "Sudah dikirim ke HP. Mesin barunya muncul di tab Mesin.",
   "set.mob.shareWait": "HP lagi nggak nyambung. Dikirim begitu HP nyambung, selama halaman ini masih terbuka.",
+  "set.mob.closed": "Pintu HP ditutup dari mesinnya sendiri pada {d} (gembala tutup-hp). HP tetap terdaftar tapi nggak bisa nyambung sampai dinyalain lagi di sini.",
+  "set.mob.closedFrom": "Pintu HP ditutup dari mesinnya sendiri pada {d} (gembala tutup-hp), asalnya {from} menurut perintah itu. HP tetap terdaftar tapi nggak bisa nyambung sampai dinyalain lagi di sini.",
   "set.mob.dropSure": "Yakin cabut?",
   "set.mob.rules": "Aturan",
   "set.mob.path": "Jalur Tailscale",

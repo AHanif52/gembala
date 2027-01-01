@@ -1049,6 +1049,8 @@ export default {
   "set.mob.shareOk": "registered",
   "set.mob.shareSent": "Sent to the phone. It shows the new machines in its Machines tab.",
   "set.mob.shareWait": "The phone isn't connected now. It gets them as soon as it connects, while this page stays open.",
+  "set.mob.closed": "The phone door was shut on the machine itself on {d} (gembala tutup-hp). Phones stay listed but can't connect until you turn it on again here.",
+  "set.mob.closedFrom": "The phone door was shut on the machine itself on {d} (gembala tutup-hp), from {from} by the command's own account. Phones stay listed but can't connect until you turn it on again here.",
   "set.mob.dropSure": "Remove for real?",
   "set.mob.rules": "Rules",
   "set.mob.path": "Tailscale path",
