@@ -4922,10 +4922,14 @@ fn fr123_phone_pairs_answers_and_is_revoked() {
     let mut online = Phone::hello(&inv, &private);
     online.event("state", |_| true);
     let me = two[0]["id"].as_str().unwrap();
-    let cards = json!([card, {"host": "x", "port": 0, "key": pk, "name": "port salah"}, {"host": "100.64.0.9", "port": 47601, "key": "??", "name": "kunci salah"}]);
+    // a long machine name (a CI runner's) reaches the phone whole, up to the invitation's 64
+    let long = json!({"host": "100.64.0.8", "port": 47602, "key": pk, "name": "m".repeat(70)});
+    let mut cut = long.clone();
+    cut["name"] = json!("m".repeat(64));
+    let cards = json!([card, long, {"host": "x", "port": 0, "key": pk, "name": "port salah"}, {"host": "100.64.0.9", "port": 47601, "key": "??", "name": "kunci salah"}]);
     assert_eq!(ui.call("mobile.machines", json!({"phone": gone, "cards": cards}))["result"]["sent"], 0, "a phone that is not connected gets nothing");
     assert_eq!(ui.call("mobile.machines", json!({"phone": me, "cards": cards}))["result"]["sent"], 1);
-    assert_eq!(online.event("machines", |_| true)["cards"], json!([card]), "cards that can't be dialled are dropped here");
+    assert_eq!(online.event("machines", |_| true)["cards"], json!([card, cut]), "cards that can't be dialled are dropped here");
     // a phone can't ask for any of it
     for m in ["mobile.card", "mobile.enroll", "mobile.machines"] {
         assert_eq!(online.call(m, json!({"key": other, "name": "x", "phone": me, "cards": []}))["error"], "not_allowed", "{m}");

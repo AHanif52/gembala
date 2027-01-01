@@ -400,7 +400,8 @@ pub(super) fn method(st: &Arc<State>, m: &str, p: &Value) -> Res {
             let id = p["phone"].as_str().ok_or("bad_params")?;
             let cards: Vec<Value> = p["cards"].as_array().ok_or("bad_params")?.iter().take(16)
                 .filter(|c| c["host"].as_str().is_some_and(|h| h.len() <= 253) && c["port"].as_u64().is_some_and(|n| n != 0 && n <= 65535) && c["key"].as_str().and_then(link::decode).is_some())
-                .map(|c| json!({"host": c["host"], "port": c["port"], "key": c["key"], "name": clean_name(&c["name"])}))
+                // a machine's name keeps the invitation's length (64), not a phone name's
+                .map(|c| json!({"host": c["host"], "port": c["port"], "key": c["key"], "name": c["name"].as_str().unwrap_or_default().chars().filter(|c| !c.is_control()).take(64).collect::<String>()}))
                 .collect();
             let outs: Vec<Out> = st.mobile.lock().unwrap().live.iter().filter(|l| l.phone == id).map(|l| l.out.clone()).collect();
             // 0 = that phone is not connected now: the app sends again when it is
