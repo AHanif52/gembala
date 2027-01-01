@@ -99,7 +99,7 @@ fn watch(app: &AppHandle, m: &Value, cfg: &Value, me: u64) -> Option<()> {
         let pane = p["pane"].as_u64().unwrap_or(0);
         if v["event"] == "notice" {
             let (title, text, public) = words(p, machine, cfg["lang"] == "id");
-            if sys::show(&format!("{tag}:{pane}"), &title, &text, (cfg["hide"] != false).then_some(public.as_str())) {
+            if sys::show(&format!("{tag}:{pane}"), pane, &title, &text, (cfg["hide"] != false).then_some(public.as_str())) {
                 // only a notice that is really on the screen stops the bot's message
                 l.tx.send(&mut s, &json!({"method": "notice_ok", "params": {"n": p["n"]}}).to_string()).ok()?;
             }
@@ -108,6 +108,11 @@ fn watch(app: &AppHandle, m: &Value, cfg: &Value, me: u64) -> Option<()> {
         }
     }
     Some(())
+}
+
+/// The notice the user tapped, once: `"<machine id>:<pane>"`
+pub fn take() -> Option<String> {
+    sys::take()
 }
 
 /// (title, body, what the lock screen may show): the public line names the agent and the kind, never the content
@@ -182,7 +187,7 @@ mod sys {
     }
 
     /// True = handed to the system with the permission in place
-    pub fn show(tag: &str, title: &str, text: &str, public: Option<&str>) -> bool {
+    pub fn show(tag: &str, pane: u64, title: &str, text: &str, public: Option<&str>) -> bool {
         if !allowed() {
             return false;
         }
@@ -200,12 +205,18 @@ mod sys {
                 env.call_method(&b, "setVisibility", "(I)Landroid/app/Notification$Builder;", &[JValue::Int(0)])?;
                 env.call_method(&b, "setPublicVersion", "(Landroid/app/Notification;)Landroid/app/Notification$Builder;", &[(&pn).into()])?;
             }
-            // a tap opens the app; which pane is not carried yet
+            // a tap opens the app on that pane: `MainActivity` keeps the extra, `take` hands it to the page
             let pm = env.call_method(ctx(), "getPackageManager", "()Landroid/content/pm/PackageManager;", &[])?.l()?;
             let pkg = env.call_method(ctx(), "getPackageName", "()Ljava/lang/String;", &[])?.l()?;
             let open = env.call_method(&pm, "getLaunchIntentForPackage", "(Ljava/lang/String;)Landroid/content/Intent;", &[(&pkg).into()])?.l()?;
-            // 0x0400_0000 = FLAG_IMMUTABLE, 0x0800_0000 = FLAG_UPDATE_CURRENT
-            let pi = env.call_static_method("android/app/PendingIntent", "getActivity", "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;", &[(&ctx()).into(), JValue::Int(0), (&open).into(), JValue::Int(0x0c00_0000)])?.l()?;
+            let (k, v) = (env.new_string("open")?, env.new_string(tag)?);
+            env.call_method(&open, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;", &[(&k).into(), (&v).into()])?;
+            // 0x0400_0000 = FLAG_IMMUTABLE, 0x0800_0000 = FLAG_UPDATE_CURRENT. One request code per notice: with the same
+            // code the system would hand every notice the newest one's pane.
+            // ponytail: the code is the tag's bytes summed with the pane, so two machines can collide on a pane number; then
+            // the older notice opens the newer one's pane. A real hash if that is ever seen.
+            let code = tag.bytes().fold(pane as i32, |a, b| a.wrapping_mul(31).wrapping_add(i32::from(b)));
+            let pi = env.call_static_method("android/app/PendingIntent", "getActivity", "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;", &[(&ctx()).into(), JValue::Int(code), (&open).into(), JValue::Int(0x0c00_0000)])?.l()?;
             env.call_method(&b, "setContentIntent", "(Landroid/app/PendingIntent;)Landroid/app/Notification$Builder;", &[(&pi).into()])?;
             let n = env.call_method(&b, "build", "()Landroid/app/Notification;", &[])?.l()?;
             let tag = env.new_string(tag)?;
@@ -213,6 +224,24 @@ mod sys {
             Ok(())
         })
         .is_some()
+    }
+
+    /// `MainActivity` writes the tapped notice into the app's own preferences; read once and cleared
+    pub fn take() -> Option<String> {
+        with(|env| {
+            let (file, key) = (env.new_string("kabar")?, env.new_string("open")?);
+            let prefs = env.call_method(ctx(), "getSharedPreferences", "(Ljava/lang/String;I)Landroid/content/SharedPreferences;", &[(&file).into(), JValue::Int(0)])?.l()?;
+            let v = env.call_method(&prefs, "getString", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", &[(&key).into(), (&JObject::null()).into()])?.l()?;
+            if v.is_null() {
+                return Ok(None);
+            }
+            let text: String = env.get_string(&v.into())?.into();
+            let edit = env.call_method(&prefs, "edit", "()Landroid/content/SharedPreferences$Editor;", &[])?.l()?;
+            env.call_method(&edit, "remove", "(Ljava/lang/String;)Landroid/content/SharedPreferences$Editor;", &[(&key).into()])?;
+            env.call_method(&edit, "apply", "()V", &[])?;
+            Ok(Some(text))
+        })
+        .flatten()
     }
 
     pub fn gone(tag: &str) {
@@ -249,8 +278,11 @@ mod sys {
         false
     }
     pub fn ask() {}
-    pub fn show(_: &str, _: &str, _: &str, _: Option<&str>) -> bool {
+    pub fn show(_: &str, _: u64, _: &str, _: &str, _: Option<&str>) -> bool {
         false
+    }
+    pub fn take() -> Option<String> {
+        None
     }
     pub fn gone(_: &str) {}
     pub fn keep_alive(_: usize, _: bool) {}

@@ -13,6 +13,7 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    tapped(intent)
     // an edge-to-edge window isn't resized for the keyboard: shrink the page instead of letting it slide under the status bar
     ViewCompat.setOnApplyWindowInsetsListener(findViewById<View>(android.R.id.content)) { v, insets ->
       v.setPadding(0, 0, 0, insets.getInsets(WindowInsetsCompat.Type.ime()).bottom)
@@ -23,9 +24,17 @@ class MainActivity : TauriActivity() {
   // TECH 79.8: the Rust side asks for the notification permission through here; only an Activity can put the question
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
+    tapped(intent)
     if (intent.getStringExtra("ask") == "android.permission.POST_NOTIFICATIONS" && Build.VERSION.SDK_INT >= 33) {
       requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 7)
     }
+  }
+
+  // a tapped notice names its machine and pane; the page asks for it (`notify_take`) when it is shown again
+  private fun tapped(intent: Intent?) {
+    val open = intent?.getStringExtra("open") ?: return
+    getSharedPreferences("kabar", MODE_PRIVATE).edit().putString("open", open).apply()
+    intent.removeExtra("open")
   }
 
   // the theme can change while the app is open (`uiMode` is in configChanges): the status bar icons follow it

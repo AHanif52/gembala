@@ -204,6 +204,12 @@ fn notify_set(app: AppHandle, cfg: Value) -> Result<Value, String> {
     notify::set(&app, &cfg)
 }
 
+/// The notice the user tapped to get here, if any
+#[tauri::command(async)]
+fn notify_take() -> Option<String> {
+    notify::take()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let b = tauri::Builder::default().plugin(tauri_plugin_opener::init()).manage(Net::default());
@@ -213,7 +219,7 @@ pub fn run() {
         notify::start(app.handle());
         Ok(())
     });
-    b.invoke_handler(tauri::generate_handler![machines, pair, connect, send, hang_up, forget, vpn, open_tailscale, notify_get, notify_set])
+    b.invoke_handler(tauri::generate_handler![machines, pair, connect, send, hang_up, forget, vpn, open_tailscale, notify_get, notify_set, notify_take])
         .run(tauri::generate_context!())
         .expect("error while running Gembala Mobile");
 }

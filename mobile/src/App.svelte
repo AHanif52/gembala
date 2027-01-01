@@ -48,6 +48,20 @@
     document.addEventListener("visibilitychange", readNotify);
     return () => (window.removeEventListener("focus", readNotify), document.removeEventListener("visibilitychange", readNotify));
   });
+  // a tapped notice opens its pane, on its machine
+  const tapped = () =>
+    void invoke<string | null>("notify_take").then(async (v) => {
+      const [m, pane] = v?.split(":") ?? [];
+      if (!m || !net.machines.some((x) => x.id === m)) return;
+      if (m !== net.cur) await open(m);
+      go(`pane/${pane}/chat`);
+    }, () => {});
+  $effect(() => {
+    tapped();
+    window.addEventListener("focus", tapped);
+    document.addEventListener("visibilitychange", tapped);
+    return () => (window.removeEventListener("focus", tapped), document.removeEventListener("visibilitychange", tapped));
+  });
   const setNotify = (patch: Partial<Notify>) => invoke<Notify>("notify_set", { cfg: { ...nt, ...patch, lang: indo ? "id" : "en" } }).then((v) => (nt = v), (e) => say(err(e)));
   const flip = (list: string[], k: string) => (list.includes(k) ? list.filter((x) => x !== k) : [...list, k]);
 
