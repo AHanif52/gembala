@@ -17,25 +17,24 @@
   --add: #15291c;
   --del: #321b1b;
 }
-@media (prefers-color-scheme: light) {
-  :root {
-    color-scheme: light;
-    --bg: #fafafa;
-    --card: #ffffff;
-    --chip: #ececec;
-    --line: #e0e0e0;
-    --fg: #171717;
-    --mute: #666666;
-    --term: #ffffff;
-    --blue: #1d4ed8;
-    --yellow: #a16207;
-    --yellow-bg: #fef9e7;
-    --yellow-line: #e8cf83;
-    --green: #15803d;
-    --red: #b91c1c;
-    --add: #e3f5e8;
-    --del: #fbe6e6;
-  }
+/* theme.ts sets data-theme from the pick or the phone's own setting */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #fafafa;
+  --card: #ffffff;
+  --chip: #ececec;
+  --line: #e0e0e0;
+  --fg: #171717;
+  --mute: #666666;
+  --term: #ffffff;
+  --blue: #1d4ed8;
+  --yellow: #a16207;
+  --yellow-bg: #fef9e7;
+  --yellow-line: #e8cf83;
+  --green: #15803d;
+  --red: #b91c1c;
+  --add: #e3f5e8;
+  --del: #fbe6e6;
 }
 * {
   box-sizing: border-box;

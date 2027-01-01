@@ -7,7 +7,7 @@ import { id as indo } from "./text";
 export type Option = { key: string; label: string };
 /// `ask` = what it wants to run (a permission); `question` alone = the agent asks the user something
 export type Dialog = { ask?: string; question?: string; why?: string; options?: Option[]; password?: boolean } | null;
-/// `status: "asleep"` = a host's pane asleep (TECH 74.9): it has a `key` and no id, seq, at, last or dialog yet
+/// `status: "asleep"` = a host's pane asleep (TECH 74.9): it has a `key`, `at` = since when, and no id, seq, last or dialog
 export type Pane = { id: number; key?: string; name: string; title: string; ws: string; agent: string | null; status: string; seq: number; at: number; last: string | null; structured: boolean; dialog: Dialog };
 export type State = { machine: string; boot: string; write: boolean; names: Record<string, string>; panes: Pane[] };
 export type Machine = { id: string; name: string; host: string };
