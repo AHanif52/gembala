@@ -4082,7 +4082,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   {:else if c === "diff" && g?.repo && g.files}
     <button class="chip box c-diff" title={tt("chip.diffTip", { key: combo("pane.diff.toggle") })} onclick={() => openChanges(pane)}>{@render icon("file")}{tt("chip.changes", { n: g.files })} <span class="plus">+{g.add}</span> <span class="minus">−{g.del}</span></button>
   {:else if c === "rich_input"}
-    <button class="chip box c-rich" onclick={() => openRich(pane)}>{@render icon("rich")}{tt("chip.rich")} <span class="n">{combo("pane.input.rich")}</span></button>
+    <button class="chip box c-rich" onclick={() => openRich(pane)}>{@render icon("rich")}<span class="cl">{tt("chip.rich")} <span class="n">{combo("pane.input.rich")}</span></span></button>
   {:else if c === "cwd"}
     <button class="chip box quiet c-cwd" class:on={folderPanel?.pane === pane} title="{meta[pane]?.cwd ?? ""} · {tt("folder.toggle")}" aria-pressed={folderPanel?.pane === pane} onclick={() => toggleFolder(pane)}>{@render icon("folder")}{short(meta[pane]?.cwd) || "~"}</button>
   {:else if c === "branch" && g?.repo && g.branch}
@@ -4291,16 +4291,17 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                   <span class="hssh" title={tt("host.sshTip", { from: s.from || "?" })}>{tt("host.sshOpen")}{s.size ? ` · ${s.size.cols} × ${s.size.rows}` : ""}</span>
                   <button class="hb hkick" onclick={() => kickSsh(pane, s.id)}>{tt("host.sshKick")}</button>
                 {:else if kicked[pane]}
-                  <span class="hssh">{tt("host.sshKicked")}</span>
+                  <span class="hssh" title={tt("host.sshKicked")}>{tt("host.sshKicked")}</span>
                   <button class="hb hkick" onclick={() => (delete kicked[pane], (settingsSec = "host"), (settingsOpen = true))}>{tt("host.sshNewCode")}</button>
                   <button class="hb" aria-label={tt("host.sshHide")} title={tt("host.sshHide")} onclick={() => delete kicked[pane]}>×</button>
                 {/if}
                 {#if heldBy(pane)}
                   {@const r = heldBy(pane)!}
-                  <span class="hssh">{tt("pane.held", { recipe: r.recipe, step: r.steps[r.current!]?.name ?? "" })}</span>
+                  {@const held = tt("pane.held", { recipe: r.recipe, step: r.steps[r.current!]?.name ?? "" })}
+                  <span class="hssh" title={held}>{held}</span>
                   <button class="hb hkick" onclick={() => call("harness.takeover", { run: r.run }).then((x) => x?.run && onRun(x)).catch((e) => say(errText(e)))}>{tt("hn.takeover")}</button>
                 {:else if drafting[pane] && rtabs.some((x) => x.key === drafting[pane])}
-                  <span class="hssh">{tt("pane.drafting")}</span>
+                  <span class="hssh" title={tt("pane.drafting")}>{tt("pane.drafting")}</span>
                   <button class="hb hkick" onclick={() => showRecipe(drafting[pane], wi)}>{tt("pane.backToForm")}</button>
                 {/if}
                 <!-- FR-78: add-ons of the running agent in this workspace, names in the tooltip -->
@@ -6541,11 +6542,18 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     flex: none;
     color: var(--muted);
   }
+  /* a note in the head shrinks (full text in its title); the buttons after it always stay */
   .hssh {
-    flex: none;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
     color: var(--tx-amber);
     font-size: 11px;
+    text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .head :is(.hb, .st) {
+    flex: none;
   }
   .hb.hkick {
     width: auto;
@@ -6653,7 +6661,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .bar .chip.box.c-more {
     display: none;
   }
-  @container (max-width: 760px) {
+  @container (max-width: 1010px) {
     .bar .chip.box.c-cwd {
       display: none;
     }
@@ -6667,12 +6675,19 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     }
   }
   /* the labelled doors (FR-99 P4) need ~710px with every label: shed the longest label first, then the next */
-  @container (max-width: 780px) {
+  @container (max-width: 900px) {
     .bar .chip.box.c-send .cl {
       display: none;
     }
   }
-  @container (max-width: 700px) {
+  /* measured 1 Jan 2027 (pen 199 review): from ~580 to ~960 px the bar ran past its edge on main too (by up to ~95 px);
+     the ladder moved up: folder below 1010 px, "Tulis pesan panjang ⌘G" below 960, send label below 900, message label below 840 */
+  @container (max-width: 960px) {
+    .bar .chip.box.c-rich .cl {
+      display: none;
+    }
+  }
+  @container (max-width: 840px) {
     .bar .chip.box.c-msg .cl,
     .bar .chip.acc.c-acc {
       display: none;
