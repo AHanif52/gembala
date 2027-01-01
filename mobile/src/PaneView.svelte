@@ -19,6 +19,7 @@
   let text = $state("");
   let why = $state("");
   let peek = $state(false); // the chat was opened from the permission screen
+  let pick = $state(""); // pen A173: a question's answer is picked first, then sent
   let busy = $state(false);
   let end = $state<HTMLElement>();
 
@@ -121,9 +122,23 @@
       {:else if !d?.options?.length}
         <div class="card note">{d?.password ? t("err.password") : t("ask.mac")}</div>
       {:else}
-        {#each d.options as o, i (o.key)}
-          <button class="btn" class:warn={i === 0 && !asks} class:no={o.key === "esc"} disabled={busy} onclick={() => reply(o.key)}>{o.label.replace(/^\d+\. /, "")}</button>
-        {/each}
+        {#if asks}
+          {@const opts = d.options.filter((o) => o.key !== "esc")}
+          {@const mine = pick && opts.some((o) => o.key === pick) ? pick : (opts[0]?.key ?? "")}
+          <div class="card" role="radiogroup" aria-label={asks}>
+            {#each opts as o (o.key)}
+              <button class={["row", { sel: mine === o.key && !why.trim() }]} role="radio" aria-checked={mine === o.key && !why.trim()} onclick={() => ((pick = o.key), (why = ""))}><span class="grow">{o.label.replace(/^\d+\. /, "")}</span>{#if mine === o.key && !why.trim()}<Icon n="ok" />{/if}</button>
+            {/each}
+          </div>
+          {#if d.options.some((o) => o.key === "esc")}
+            <input class="field" bind:value={why} placeholder={t("ask.other")} aria-label={t("ask.other")} />
+          {/if}
+          <button class="btn pri" disabled={busy || (!mine && !why.trim())} onclick={() => (why.trim() ? refuse() : reply(mine))}>{t("ask.send")}</button>
+        {:else}
+          {#each d.options as o, i (o.key)}
+            <button class="btn" class:warn={i === 0} class:no={o.key === "esc"} disabled={busy} onclick={() => reply(o.key)}>{o.label.replace(/^\d+\. /, "")}</button>
+          {/each}
+        {/if}
         {#if !asks && d.options.some((o) => o.key === "esc")}
           <form class="no-form" onsubmit={(e) => (e.preventDefault(), why.trim() && refuse())}>
             <input class="field" bind:value={why} placeholder={t("ask.no")} aria-label={t("ask.no")} enterkeyhint="send" />
@@ -245,6 +260,7 @@
   .plain { background: none; }
   .foot { padding: 8px 16px 12px; }
   .no-form { margin: 0; }
+  .sel { background: color-mix(in srgb, var(--pri) 18%, transparent); }
   .note { padding: 12px 14px; color: var(--mute); font-size: 14px; }
   .edge { margin: 8px 16px; }
   .chat { gap: 14px; }
