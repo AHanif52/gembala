@@ -35,6 +35,8 @@
     ondone = () => {},
     codexPane = false,
     ssh = null,
+    busy = false,
+    fixer = "",
   }: {
     pane: number;
     focused: boolean;
@@ -49,10 +51,12 @@
     ontype: (text: string) => boolean; // FR-59: true = letters taken by the input editor, not passed to the shell
     onfocusin: () => void; // FR-59: the terminal has keyboard focus (the page moves it to the editor when shown)
     onused: () => void; // FR-59: the screen already had text at attach (pane isn't new)
-    onblock: (kind: "cmd" | "out" | "reuse" | "copy" | "run" | "output", text: string) => void; // FR-58: block action buttons; FR-56: timeline
+    onblock: (kind: "cmd" | "out" | "reuse" | "copy" | "run" | "output" | "fix", text: string) => void; // FR-58: block action buttons; FR-56: timeline
     ondone?: (cmd: string, code: number) => void; // FR-99 P1: a shell command finished (OSC 133 D) with its exit code
     ssh?: { rows: number; cols: number } | null; // FR-127: a terminal on the host set the pane's size; null = this window does
     codexPane?: boolean; // Codex runs in this pane: its footer is drawn as the status overlay
+    busy?: boolean; // FR-129 (6): a program is in front of the shell: Ulangi waits
+    fixer?: string; // FR-129 (6): agent that "Suruh <agent> benerin" goes to ("" = no button)
   } = $props();
 
   // ponytail: two fixed palettes; a 16-color palette from config comes later if asked for
@@ -195,7 +199,7 @@
 
   /// FR-58: command block timeline from the shell's OSC 133 markers (A prompt, C command runs + base64 text, D done + exit code).
   /// Only blocks from the stream since attach; the attach snapshot holds no markers.
-  type Block = { a: IMarker; c?: IMarker; d?: IMarker; cmd: string; dir?: string; code?: number; t0?: number; ms?: number; live?: { dispose(): void } };
+  type Block = { a: IMarker; c?: IMarker; d?: IMarker; cmd: string; dir?: string; code?: number; t0?: number; ms?: number; live?: { dispose(): void }; tight?: boolean };
   let blocks: Block[] = [];
   let kitty: number[] = []; // stack of kitty keyboard protocol flags the app in this pane asked for
   /// FR-58: Settings > Appearance > "Command timeline". Off = shell panes become plain terminals (no line, dot,
@@ -205,7 +209,7 @@
   $effect(() => {
     if (!ready) return;
     const on = timeline;
-    void i18n.lang; // decorations hold text: redraw on a language switch
+    void [i18n.lang, fixer]; // decorations hold text (and the fixer's name): redraw on a change
     blocks.forEach((b) => (b.live?.dispose(), (b.live = undefined)));
     hover = null;
     sticky = null;
@@ -266,11 +270,16 @@
   };
   /// shell block timeline (Gembala.pen screen 02): line + dot in the left gutter outside the grid. The editor prompt starts with a blank
   /// line (zsh hook): head `~/…/app · 0.4 s · exit 1` on that line; user's own prompt = duration to the right of the command
+  /// FR-129 (6), pen 199: each command block is a rounded card behind its rows (A to D); a failed one carries
+  /// Ulangi, Ubah perintah and Suruh <agent> benerin in its head row (the output has no free row below for them)
   function decorate(b: Block) {
     const height = Math.max(1, (b.d?.line ?? b.a.line) - b.a.line);
     const hd = !term.buffer.active.getLine(b.a.line)?.translateToString(true).trim();
+    const failed = !!(b.d && b.code);
+    const card = term.registerDecoration({ marker: b.a, width: term.cols, height, layer: "bottom" });
+    card?.onRender((el) => (el.classList.add("blk-card"), el.classList.toggle("fail", failed), el.classList.toggle("run", !b.d)));
     const d = term.registerDecoration({ marker: b.a, width: term.cols, height, layer: "top" });
-    const info = [hd && b.dir ? short(b.dir) : "", !b.d ? (hd ? t("tile.running") : "") : b.ms !== undefined ? dur(b.ms) : ""].filter(Boolean).join(" · ");
+    const info = [hd && b.dir ? short(b.dir) : "", !b.d ? t("tile.running") : failed ? "" : b.ms !== undefined ? dur(b.ms) : ""].filter(Boolean).join(" · ");
     d?.onRender((el) => {
       if (!el.dataset.tl) {
         el.dataset.tl = "1";
@@ -278,13 +287,64 @@
         el.innerHTML = `<i class="tl-dot"></i><span class="tl-meta"></span>`;
         const m = el.querySelector(".tl-meta") as HTMLElement;
         m.textContent = info; // folder from the shell: text, not HTML
-        if (b.code) m.append(Object.assign(document.createElement("b"), { textContent: ` · ${t("tile.exit", { code: b.code })}` }));
+        if (failed) m.append(Object.assign(document.createElement("b"), { textContent: `${info ? " · " : ""}${t("tile.failed", { code: b.code! })}` }));
+        if (failed) {
+          const acts = Object.assign(document.createElement("span"), { className: "tl-fix" });
+          const btn = (label: string, cls: string, go: () => void) => {
+            const x = Object.assign(document.createElement("button"), { textContent: label, className: cls });
+            x.addEventListener("mousedown", (e) => e.preventDefault());
+            x.addEventListener("click", (e) => (e.stopPropagation(), go()));
+            acts.append(x);
+            return x;
+          };
+          const again = btn(t("tile.rerun"), "rerun", () => rerun(b.cmd));
+          again.title = t("tile.rerunTip");
+          reruns.add(again);
+          again.disabled = busy || hold;
+          btn(t("tile.editCmd"), "", () => onblock("reuse", b.cmd)).title = t("tile.editTip");
+          if (fixer) btn(t("tile.fix", { agent: fixer }), "pri", () => onblock("fix", fixAsk(b)));
+          m.append(acts);
+        }
       }
       // row height can be 0 on first render: position is recomputed every render
       el.style.setProperty("--rh", `${rowHeight()}px`);
+      fitMeta(b, el, hd);
     });
-    return d;
+    return { dispose: () => (card?.dispose(), d?.dispose()) };
   }
+  /// the command stays readable (review g-vps): what is right of it shows only if it fits beside the command's text.
+  /// Too narrow for the buttons = status only, the buttons come on hover; too narrow for that = the red dot alone.
+  /// Measured again only when the width changes.
+  function fitMeta(b: Block, el: HTMLElement, hd: boolean) {
+    const w = el.clientWidth;
+    if (!w || el.dataset.w === String(w)) return;
+    el.dataset.w = String(w);
+    el.classList.remove("tight", "bare");
+    const m = el.querySelector(".tl-meta") as HTMLElement;
+    const text = hd ? 0 : (term.buffer.active.getLine(b.a.line)?.translateToString(true).trimEnd().length ?? 0);
+    const free = w - 12 - ((text + 2) * w) / term.cols;
+    const acts = m.querySelector(".tl-fix") as HTMLElement | null;
+    const full = m.offsetWidth;
+    const bare = full - (acts ? acts.offsetWidth + 10 : 0);
+    b.tight = !!acts && full > free;
+    if (b.tight) el.classList.add(bare > free ? "bare" : "tight");
+    else if (full > free) el.classList.add("bare");
+  }
+  /// TECH 78.3: Ulangi is off while a program is in front of the shell, and for 1 s after a click (no double run)
+  const reruns = new Set<HTMLButtonElement>();
+  let hold = $state(false);
+  $effect(() => {
+    const off = busy || hold;
+    for (const x of reruns) x.isConnected ? (x.disabled = off) : reruns.delete(x);
+  });
+  function rerun(cmd: string) {
+    if (busy || hold) return;
+    hold = true;
+    setTimeout(() => (hold = false), 1000);
+    onblock("run", cmd);
+  }
+  /// the agent gets the command, its exit code and the last 20 output rows, in its Rich Input (not sent)
+  const fixAsk = (b: Block) => t("tile.fixAsk", { cmd: b.cmd, code: b.code ?? 0, out: outputOf(b).split("\n").slice(-20).join("\n") });
   /// FR-56/62: agent session summary blocks and "Sesi sebelumnya" history are written by the daemon as text (no markers,
   /// also in the attach snapshot): block head = dim line `<folder> (<duration>)`, so its line is attached from the buffer content
   let summary: { dispose(): void }[] = [];
@@ -467,7 +527,11 @@
     if (!timeline || !rows || term.buffer.active.type === "alternate") return void (hover = null);
     const vy = term.buffer.active.viewportY;
     const b = blockOn(Math.floor((e.clientY - rows.top) / rowHeight()) + vy);
-    hover = b ? { top: (b.a.line - vy) * rowHeight() + lift, b } : null;
+    // a failed card shows its own buttons, unless they didn't fit beside the command (then here, on hover)
+    // (below the command's last wrapped row then, so the command it belongs to stays readable)
+    let y = b?.a.line ?? 0;
+    if (b?.tight) while (y + 1 < (b.d?.line ?? y + 1) - 1 && term.buffer.active.getLine(y + 1)?.isWrapped) y++;
+    hover = b && !(b.d && b.code && !b.tight) ? { top: (y - vy + (b.tight ? 1 : 0)) * rowHeight() + lift, b } : null;
   }
   // FR-58: content stacks from the bottom up (like Warp): while the buffer isn't full, the xterm screen is shifted down by
   // the blank rows below the cursor; once full (there's scrollback) or a full-screen TUI, it isn't shifted
@@ -809,10 +873,17 @@
 
 {#snippet acts(b: Block)}
   <span class="bacts-in">
+    {#if b.d && b.code}
+      <!-- FR-129 (6): a failed card's buttons, when its head row had no room for them -->
+      <button disabled={busy || hold} title={t("tile.rerunTip")} onclick={() => rerun(b.cmd)}>{t("tile.rerun")}</button>
+      <button title={t("tile.editTip")} onclick={() => onblock("reuse", b.cmd)}>{t("tile.editCmd")}</button>
+      {#if fixer}<button class="pri" onclick={() => onblock("fix", fixAsk(b))}>{t("tile.fix", { agent: fixer })}</button>{/if}
+    {:else}
     <button class="ghost" title={t("tile.copyCmd")} onclick={() => onblock("cmd", b.cmd)}>{t("tile.copy")}</button>
     <button class="ghost" title={t("tile.copyOut")} onclick={() => onblock("out", outputOf(b))} disabled={!b.d}>{t("tile.output")}</button>
     <button title={t("tile.editTip")} onclick={() => onblock("reuse", b.cmd)}>{t("tile.edit")}</button>
     {#if b.code}<button class="pri" title={t("tile.rerunTip")} onclick={() => onblock("run", b.cmd)}>{t("tile.rerun")}</button>{/if}
+    {/if}
   </span>
 {/snippet}
 
@@ -1047,6 +1118,50 @@
   .term :global(.tl-x.ok) {
     color: var(--muted);
   }
+  /* FR-129 (6), pen 199: command block card; drawn by ::before from 1 px into its first row to the block's last pixel,
+     so neither line touches a letter and cards that follow each other keep a 1 px gap; the head buttons are short
+     enough to clear the top line; the status dot sits inside its left edge; see-through like .tl-card (the decoration
+     layer sits above the text) */
+  .term :global(.blk-card) {
+    width: calc(100% + 21px) !important;
+    margin-left: -21px;
+    pointer-events: none;
+  }
+  .term :global(.blk-card::before) {
+    content: "";
+    position: absolute;
+    inset: 1px 0 0;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--fg) 4%, transparent);
+  }
+  .term :global(.blk-card.fail::before) {
+    border-color: color-mix(in srgb, var(--tx-red) 40%, transparent);
+  }
+  .term :global(.tl.sh::before) {
+    display: none; /* the card frames the block: no timeline line through it */
+  }
+  .term :global(.tl.sh.run .tl-meta) {
+    color: var(--tx-blue);
+  }
+  .term :global(.tl-fix) {
+    display: inline-flex;
+    gap: 6px;
+    margin-left: 10px;
+    vertical-align: middle;
+  }
+  .term :global(.tl-fix button) {
+    height: max(12px, calc(var(--rh, 20px) - 6px));
+  }
+  .term :global(.tl.tight .tl-fix),
+  .term :global(.tl.bare .tl-meta) {
+    display: none;
+  }
+  .term :global(.tl-fix button:disabled) {
+    opacity: 0.45;
+    filter: none;
+    cursor: default;
+  }
   .term :global(.tl-card) {
     width: calc(100% + 18px) !important;
     margin-left: -18px;
@@ -1072,7 +1187,7 @@
     background: color-mix(in srgb, var(--fg) 12%, transparent);
   }
   /* buttons fit inside the head row (don't spill upward), vertically centered */
-  .term :global(.tl-acts button) {
+  .term :global(.tl-acts button), .term :global(.tl-fix button) {
     display: flex;
     align-items: center;
     height: max(14px, calc(var(--rh, 20px) - 3px));
@@ -1086,7 +1201,7 @@
     pointer-events: auto;
     cursor: pointer;
   }
-  .term :global(.tl-acts button.pri) {
+  .term :global(.tl-acts button.pri), .term :global(.tl-fix button.pri) {
     border-color: var(--pri-line);
     background: var(--pri-line);
     color: #fff;
@@ -1099,13 +1214,10 @@
   .term :global(.tl-acts button.ghost:hover) {
     color: var(--fg);
   }
-  .term :global(.tl-acts button:not(.ghost):hover) {
+  .term :global(.tl-acts button:not(.ghost):hover), .term :global(.tl-fix button:not(:disabled):hover) {
     filter: brightness(1.25);
   }
   /* FR-58 shell blocks: line + dot in the left gutter (outside the grid, column 0 is used by the prompt), duration on the right */
-  .term :global(.tl.sh:not(.hd)) {
-    border-top: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
-  }
   .term :global(.tl.sh.run .tl-dot) {
     border-color: var(--tx-blue);
     background: var(--tx-blue);
