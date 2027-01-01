@@ -47,7 +47,6 @@ fn disk(path: &Path) -> Option<(u64, u64)> {
     (unsafe { libc::statvfs(c.as_ptr(), &mut s) } == 0).then(|| (s.f_blocks as u64 * s.f_frsize as u64, s.f_bavail as u64 * s.f_frsize as u64))
 }
 
-/// a clock that never jumps, for the time between two answers
 /// Seconds since the machine booted (pen 167 "Nyala terus"); not Gembala's own uptime
 fn uptime() -> Option<u64> {
     #[cfg(target_os = "macos")]
@@ -65,6 +64,7 @@ fn uptime() -> Option<u64> {
     }
 }
 
+/// a clock that never jumps, for the time between two answers
 fn started() -> std::time::Instant {
     static AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     *AT.get_or_init(std::time::Instant::now)
