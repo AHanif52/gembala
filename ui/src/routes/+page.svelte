@@ -3673,7 +3673,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let popId = 0;
   function pop(pane: number, kind: NoticeKind, msg?: string) {
     const p = { id: ++popId, pane, kind, at: Date.now(), msg };
-    popups = [p, ...popups.filter((x) => x.pane !== pane || x.kind !== kind)];
+    // new ones go under the stack, so the ones already there never slide under the cursor; two messages are two pop ups
+    popups = [...popups.filter((x) => x.pane !== pane || x.kind !== kind || x.msg !== msg), p];
     if (!KINDS[kind].waits) setTimeout(() => (popups = popups.filter((x) => x.id !== p.id)), 5000);
   }
   /// a waiting pop up goes once its pane stops waiting (answered here, on its screen, or from the phone)
@@ -3682,7 +3683,18 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /// never leave focus on a pop up: Enter in the terminal must not answer one
   const backToTerminal = () => void (tab && tiles[tab.focus]?.focus());
   const popText = (p: Popup) => ((s) => s.charAt(0).toUpperCase() + s.slice(1))(kindText(p.kind, p.kind === "permission" || p.kind === "answer" ? (waitingReasonKey(meta[p.pane]?.reason ?? "") ?? "") : ""));
-  const popMsg = (id?: string) => ((m) => (m ? { from: m.from, preview: m.preview } : null))(id ? (msgData?.pending ?? []).find((m: any) => m.id === id) : undefined);
+  const popMsg = (id?: string) => ((m) => (m ? { from: m.from, to: m.to, body: m.body ?? m.preview ?? "" } : null))(id ? (msgData?.pending ?? []).find((m: any) => m.id === id) : undefined);
+  /// a message that failed to go stays on screen with why, it never looks sent
+  async function popSend(p: Popup, method: "msg.approve" | "msg.reject") {
+    try {
+      await call(method, { id: p.msg });
+      dropPop(p);
+      refreshMsgs();
+    } catch (e) {
+      say(errText(e));
+    }
+    backToTerminal();
+  }
   const unseen = $derived(noteRows.filter((n) => !n.seen).length);
   /// the live pane of a row: rows outlive daemon restarts, so they are matched by the pane's history key
   const paneOfNote = (n: { key: string }) => Object.keys(meta).map(Number).find((p) => meta[p]?.hist === n.key && !dead[p]);
@@ -5322,11 +5334,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   <ContextMenu bind:menu />
   <div class="toast" class:show={!!toast} role="status" aria-live="polite">{toast}</div>
   <!-- FR-128: inside .grid, where the permission bar snippet lives -->
-  <Popups items={shownPopups} left={(chatApp || !sidebar ? 48 : sideW) + 8} {now} titleOf={(p) => labels[p] || meta[p]?.name || agentLabel(p)} agentOf={paneAgent}
-    textOf={popText} msgOf={popMsg} ageOf={(at) => (now - at < 60_000 ? tt("pop.justNow") : ago(now - at))} bar={permBar}
+  <Popups items={shownPopups} left={(chatApp || !sidebar ? 48 : sideW) + 8} titleOf={(p) => labels[p] || meta[p]?.name || agentLabel(p)} agentOf={paneAgent}
+    textOf={popText} dialogOf={(p) => dialogs[p]} msgOf={popMsg} ageOf={(at) => (now - at < 60_000 ? tt("pop.justNow") : ago(now - at))}
+    onanswer={(p, key) => void answerPane(p.pane, key).finally(backToTerminal)}
     onopen={(p) => (dropPop(p), chatApp && p.kind === "password" ? void showInTerminal(p.pane) : jumpTo(p.pane))}
-    onapprove={(p) => void call("msg.approve", { id: p.msg }).then(refreshMsgs, () => {}).finally(() => (dropPop(p), backToTerminal()))}
-    onreject={(p) => void call("msg.reject", { id: p.msg }).then(refreshMsgs, () => {}).finally(() => (dropPop(p), backToTerminal()))}
+    onapprove={(p) => void popSend(p, "msg.approve")} onreject={(p) => void popSend(p, "msg.reject")}
     onchanges={(p) => (dropPop(p), showChanges(p.pane), backToTerminal())} onclose={(p) => (dropPop(p), backToTerminal())} />
 </div>
 {#if __GEMBALA_DEBUG__}<span class="devtag" title={__GEMBALA_DEBUG__}>{__GEMBALA_DEBUG__}</span>{/if}

@@ -160,3 +160,23 @@ export function placeOf(o: { seen: boolean; visible: boolean; sidebar: boolean; 
 
 /// FR-128 pen 191/193: one pop up; `msg` = the engine message id an approve pop up answers
 export type Popup = { id: number; pane: number; kind: NoticeKind; at: number; msg?: string };
+
+/// a pane dialog as `pane.dialogs` gives it (FR-99)
+export type PopDialog = { password?: boolean; ask?: string; question?: string; options?: { key: string; label: string }[] };
+// the daemon's words for a one-time yes (telegram.rs option_label); "Izinkan terus" and raw agent text are not in here
+const ONCE = ["Izinkan", "Izinkan sekali", "Allow", "Allow once"];
+/// FR-128 item 3 (the rule of quickOf in mobile/src/quick.ts): Tolak/Izinkan sekali right in a pop up only for a plain
+/// one-time permission whose whole command is shown; a cut command, a password, "allow always" first, raw option text
+/// or no clear no = only "Buka pane"
+export function popQuick(d: PopDialog | undefined): { yes: string; no: string } | null {
+  const o = d?.options ?? [];
+  const no = o.find((x) => x.key === "esc");
+  if (!d?.ask || d.password || d.ask.endsWith("…") || !no || o[0] === no) return null;
+  return ONCE.includes(o[0].label.replace(/^\d+\.\s*/, "")) ? { yes: o[0].key, no: no.key } : null;
+}
+/// a question is answered in a pop up only when its whole text and its choices are there
+export const popChoices = (d: PopDialog | undefined) => (d?.question && !d.question.endsWith("…") && !d.password && d.options?.length ? d.options : null);
+/// FR-128: an answer button takes no click this long after the stack moved, so a click meant for what was under the
+/// cursor never answers a pop up that just slid there
+export const POP_SETTLE_MS = 500;
+export const popReady = (movedAt: number, now: number) => now - movedAt >= POP_SETTLE_MS;

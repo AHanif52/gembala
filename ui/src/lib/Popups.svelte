@@ -1,24 +1,23 @@
 <script lang="ts">
   // FR-128 pen 191/193 (TECH 77.3): pop ups beside the rail, answered in place. Yellow = waits on you and stays; done and
   // failed go after 5 s (History keeps them). Never takes focus: the page gives it back to the terminal after a click,
-  // so Enter in a terminal never answers a pop up. Permission, question and password show the pane's own permission bar
-  // (the same source and answer path, `pane.answer` with its seq).
-  import type { Snippet } from "svelte";
+  // so Enter in a terminal never answers a pop up. Nothing is answered from a pop up that isn't shown whole (BRD FR-128
+  // item 3): a cut command, an unreadable dialog or a cut question only opens the pane.
   import AgentBox from "./AgentBox.svelte";
-  import { KINDS, type Popup } from "./notice";
+  import { KINDS, popChoices, popQuick, popReady, type PopDialog, type Popup } from "./notice";
   import { t } from "./i18n/state.svelte";
 
-  let { items, left, now, titleOf, agentOf, textOf, msgOf, ageOf, bar, onopen, onapprove, onreject, onchanges, onclose }: {
+  let { items, left, titleOf, agentOf, textOf, dialogOf, msgOf, ageOf, onanswer, onopen, onapprove, onreject, onchanges, onclose }: {
     items: Popup[];
     left: number;
-    now: number;
     titleOf: (pane: number) => string;
     agentOf: (pane: number) => string;
     textOf: (p: Popup) => string;
+    dialogOf: (pane: number) => PopDialog | undefined;
     /// the message an approve pop up is about (FR-87), by id; none = an agent asking to open one: only "Buka pane"
-    msgOf: (id?: string) => { from: string; preview: string } | null;
+    msgOf: (id?: string) => { from: string; to: string; body: string } | null;
     ageOf: (at: number) => string;
-    bar: Snippet<[number]>;
+    onanswer: (p: Popup, key: string) => void;
     onopen: (p: Popup) => void;
     onapprove: (p: Popup) => void;
     onreject: (p: Popup) => void;
@@ -26,31 +25,68 @@
     onclose: (p: Popup) => void;
   } = $props();
 
+  const W = 380;
   const DOT: Record<string, string> = { done: "done", failed: "stuck", approve: "approve" };
+  // below any permission bar in the same columns, so a pop up never covers the buttons of the pane being answered
+  let top = $state(90);
+  let movedAt = $state(0);
+  function place() {
+    let y = 90;
+    for (const el of document.querySelectorAll(".pbar")) {
+      const r = el.getBoundingClientRect();
+      if (r.width && r.right > left && r.left < left + W) y = Math.max(y, Math.round(r.bottom) + 8);
+    }
+    if (y !== top) (top = y), (movedAt = Date.now());
+  }
+  $effect(() => {
+    void items.map((x) => x.id).join();
+    void left;
+    movedAt = Date.now();
+    place();
+    const id = setInterval(place, 1000);
+    return () => clearInterval(id);
+  });
+  /// a click right after the stack moved was meant for what was under the cursor before
+  const go = (f: () => void) => popReady(movedAt, Date.now()) && f();
 </script>
 
 {#if items.length}
-  <div class="pops" style:left="{left}px" role="region" aria-label={t("pop.region")}>
+  <div class="pops" style:left="{left}px" style:top="{top}px" style:width="{W}px" role="region" aria-label={t("pop.region")}>
     {#each items as p (p.id)}
+      {@const d = dialogOf(p.pane)}
+      {@const quick = p.kind === "permission" ? popQuick(d) : null}
+      {@const choices = p.kind === "answer" ? popChoices(d) : null}
       {@const m = p.kind === "approve" ? msgOf(p.msg) : null}
       <div class="pop {p.kind}" class:wait={KINDS[p.kind].waits} role="status">
         <div class="top">
           <AgentBox agent={agentOf(p.pane)} dot={DOT[p.kind] ?? "blocked"} big />
           <span class="txt">
             <b>{titleOf(p.pane)}</b>
-            <small>{m ? `"${m.preview}"` : textOf(p)}</small>
+            <small>{m ? t("pop.msgFromTo", { from: m.from, to: m.to }) : textOf(p)}</small>
           </span>
           <span class="age">{ageOf(p.at)}</span>
         </div>
-        {#if p.kind === "permission" || p.kind === "answer" || p.kind === "password"}
-          <div class="body">{@render bar(p.pane)}</div>
-        {/if}
+        {#if quick}<pre class="box">{d?.ask}</pre>
+        {:else if choices}
+          <p class="q">{d?.question}</p>
+          <div class="opts">
+            {#each choices as o (o.key)}<button class="opt" onclick={() => go(() => onanswer(p, o.key))}><span>{o.key}</span>{o.label.replace(/^\d+\.\s*/, "")}</button>{/each}
+          </div>
+        {:else if m}<blockquote class="box">{m.body}</blockquote>{/if}
         <div class="acts">
-          {#if p.kind === "approve" && m}
+          {#if quick}
+            <button class="plain" onclick={() => onopen(p)}>{t("pop.openPane")}</button>
+            <span class="grow"></span>
+            <button class="btn" onclick={() => go(() => onanswer(p, quick.no))}>{t("msg.reject")}</button>
+            <button class="btn pri" onclick={() => go(() => onanswer(p, quick.yes))}>{t("pop.allowOnce")}</button>
+          {:else if choices}
+            <span class="grow"></span>
+            <button class="btn" onclick={() => onopen(p)}>{t("pop.answerOther")}</button>
+          {:else if m}
             <button class="plain" onclick={() => onopen(p)}>{t("pop.editFirst")}</button>
             <span class="grow"></span>
-            <button class="btn" onclick={() => onreject(p)}>{t("msg.reject")}</button>
-            <button class="btn pri" onclick={() => onapprove(p)}>{t("pop.send")}</button>
+            <button class="btn" onclick={() => go(() => onreject(p))}>{t("msg.reject")}</button>
+            <button class="btn pri" onclick={() => go(() => onapprove(p))}>{t("pop.send")}</button>
           {:else if p.kind === "limit"}
             <span class="grow"></span>
             <button class="btn" onclick={() => onclose(p)}>{t("pop.wait")}</button>
@@ -60,9 +96,9 @@
             <button class="btn" onclick={() => onchanges(p)}>{t("pop.changes")}</button>
             <button class="btn" onclick={() => onopen(p)}>{t("pop.open")}</button>
           {:else}
-            <button class="plain" onclick={() => onopen(p)}>{t(p.kind === "password" ? "pop.openTerminal" : "pop.openPane")}</button>
             <span class="grow"></span>
-            {#if !KINDS[p.kind].waits}<button class="btn" onclick={() => onclose(p)}>{t("common.close")}</button>{/if}
+            {#if !KINDS[p.kind].waits}<button class="plain" onclick={() => onclose(p)}>{t("common.close")}</button>{/if}
+            <button class="btn" class:pri={KINDS[p.kind].waits} onclick={() => onopen(p)}>{t(p.kind === "password" ? "pop.openTerminal" : "pop.openPane")}</button>
           {/if}
         </div>
       </div>
@@ -73,12 +109,10 @@
 <style>
   .pops {
     position: fixed;
-    top: 90px;
     z-index: 8;
     display: flex;
     flex-direction: column;
     gap: 8px;
-    width: 380px;
     max-width: calc(100vw - 80px);
     max-height: calc(100vh - 120px);
     overflow-y: auto;
@@ -114,19 +148,52 @@
     flex-direction: column;
     gap: 2px;
   }
-  .txt small {
-    overflow: hidden;
-    color: var(--muted);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
+  .txt small,
   .age {
     color: var(--muted);
+  }
+  .age {
     font-size: 12px;
     white-space: nowrap;
   }
-  .body :global(.pbar) {
+  /* the whole command or message, wrapped and scrolled, never cut */
+  .box {
+    max-height: 140px;
     margin: 0;
+    padding: 8px 10px;
+    overflow-y: auto;
+    border-radius: 6px;
+    background: var(--bg);
+    font: 12px var(--mono, ui-monospace, monospace);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  blockquote.box {
+    font: inherit;
+  }
+  .q {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .opts {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .opt {
+    display: flex;
+    gap: 10px;
+    padding: 7px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--fg);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .opt span {
+    color: var(--muted);
   }
   .acts {
     display: flex;

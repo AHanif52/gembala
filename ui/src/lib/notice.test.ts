@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { KINDS, bannerApp, blockedKind, clear, enabled, newState, noteGroups, placeOf, plan, rowMark, stillOpen, settle, soundOn, where } from "./notice.ts";
+import { KINDS, bannerApp, blockedKind, clear, enabled, newState, noteGroups, placeOf, plan, popChoices, popQuick, popReady, rowMark, stillOpen, settle, soundOn, where } from "./notice.ts";
 
 const ev = (pane, kind, now, over = {}) => ({
   pane,
@@ -162,4 +162,23 @@ test("FR-128 where(): banner when away, nothing on screen, the sidebar row when 
   assert.equal(at(true, false, true, false), "mark");
   assert.equal(at(true, false, false, false), "popup");
   assert.equal(at(true, false, true, true), "popup");
+});
+
+test("FR-128 item 3: a pop up answers a permission only when its whole command shows (quickOf's rule)", () => {
+  const opts = [{ key: "1", label: "1. Izinkan sekali" }, { key: "2", label: "Izinkan terus" }, { key: "esc", label: "Tolak" }];
+  assert.deepEqual(popQuick({ ask: "npm test", options: opts }), { yes: "1", no: "esc" });
+  assert.equal(popQuick({ ask: "rm -rf build/ && make …", options: opts }), null);
+  assert.equal(popQuick({ ask: "sudo x", password: true, options: opts }), null);
+  assert.equal(popQuick({ ask: "npm test", options: [opts[1], opts[0], opts[2]] }), null);
+  assert.equal(popQuick({ ask: "npm test", options: opts.slice(0, 2) }), null);
+  assert.equal(popQuick({ ask: "", options: opts }), null);
+  assert.equal(popQuick(undefined), null);
+  assert.deepEqual(popChoices({ question: "Session atau JWT?", options: opts.slice(0, 1) }), opts.slice(0, 1));
+  assert.equal(popChoices({ question: "Pilih yang mana dari …", options: opts }), null);
+  assert.equal(popChoices({ question: "Q?", options: [] }), null);
+});
+
+test("FR-128: answer buttons wait 500 ms after the stack moved", () => {
+  assert.equal(popReady(1000, 1499), false);
+  assert.equal(popReady(1000, 1500), true);
 });
