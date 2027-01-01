@@ -325,7 +325,14 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /// stays listed until it closes, so it doesn't vanish when its agent quits. The layout itself is unchanged.
   let agentSeen = $state<Record<number, true>>({});
   /// pen 128: the start of a conversation, from the + button (with no agent on screen it shows by itself)
-  let chatStart = $state<{ wi: number } | null>(null);
+  let chatStart = $state<{ wi: number; ws: number; tab: number; draft?: string } | null>(null);
+  /// the start screen belongs to the tab that was on screen when it opened: any move (click, Cmd+1..9, Cari, a pop up,
+  /// "Buka dan jawab") ends it. `chatBusy` = a pane is being made, so a second Enter doesn't open a second agent
+  const startOn = $derived(!!chatStart && chatStart.ws === at.ws && chatStart.tab === at.tab);
+  let chatBusy = $state(false);
+  $effect(() => {
+    if (chatStart && !startOn) chatStart = null;
+  });
   let chatAgents = $state<{ id: string; agent: string; name: string }[]>([]);
   /// FR-121: `ask` is a ui.* call answering `others`; when the other app isn't running, start it (Chat: the bundle it lives
   /// in; Terminal: the Chat bundle inside it) and ask again once it has connected (up to ~10 s)
@@ -467,7 +474,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let helperTip = $state((() => { try { return localStorage.getItem(TIP_KEY) !== "done"; } catch { return true; } })());
   const dismissHelperTip = () => { helperTip = false; try { localStorage.setItem(TIP_KEY, "done"); } catch {} };
   const openTab = (wi: number, t: Tab) => {
-    chatStart = null; // opening a tab leaves the start screen
+    chatStart = null; // opening a tab leaves the start screen (also the one already on screen)
     at = { ws: wi, tab: wss[wi].tabs.indexOf(t) };
     if (latestHelper?.id === t.id) latestHelper = null;
     zoomed = false;
@@ -1044,13 +1051,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /// busy/blocked (starting, trust dialog) instead of waiting a fixed time; 30 s later the text goes to the input box
   async function firstMessage(id: number, task: string) {
     const until = Date.now() + 30_000;
-    while (Date.now() < until) {
+    // Gembala Chat has no Rich Input: the text waits for the agent (a trust question may take minutes) and is never dropped
+    while (chatApp ? meta[id] && !dead[id] : Date.now() < until) {
       // `call` rejects with the error code
       const err = await call("msg.send", { to: id, body: task }).then(() => "", (e) => String(e?.message ?? e));
       if (!err) return;
       if (err !== "target_busy" && err !== "target_blocked") break;
       await new Promise((res) => setTimeout(res, 500));
     }
+    if (chatApp) return newChat(at.ws, task);
     rich = { pane: id, text: task };
   }
   /// FR-101 (5): what the "⋯" of a narrow pane bar offers (the chips the width hid, and the rest)
@@ -2164,18 +2173,29 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   $effect(() => {
     if (chatApp && cfg && !agentsAsked) ((agentsAsked = true), void loadChatAgents());
   });
-  function newChat(wi = at.ws) {
-    chatStart = { wi: Math.max(0, Math.min(wi, wss.length - 1)) };
+  function newChat(wi = at.ws, draft?: string) {
+    chatStart = { wi: Math.max(0, Math.min(wi, wss.length - 1)), ws: at.ws, tab: at.tab, draft };
     void loadChatAgents();
   }
   /// the new pane starts in the workspace's folder, not in the folder of whatever pane was open (a shell in ~)
   async function startChat(profile: string | undefined, wi: number, account: string | undefined, text: string) {
-    chatStart = null;
+    if (chatBusy) return;
+    chatBusy = true;
     const w = wss[wi];
     const talk = ["commandcode", "agy", "omp"].includes((cfg?.values.profiles ?? []).find((p) => p.id === profile)?.agent ?? "");
-    const id = await newTab(profile, wi, account, { from_pane: undefined, cwd: w.root, ...(talk ? { kind: "commandcode" } : {}) });
-    if (text) void firstMessage(id, text);
-    return id;
+    try {
+      const id = await newTab(profile, wi, account, { from_pane: undefined, cwd: w.root, ...(talk ? { kind: "commandcode" } : {}) });
+      chatStart = null;
+      if (text) void firstMessage(id, text);
+      return id;
+    } catch (e) {
+      // no pane: the start stays with what was written
+      error = errText(e);
+      if (chatStart) chatStart.draft = text;
+      else newChat(wi, text);
+    } finally {
+      chatBusy = false;
+    }
   }
 
   async function openPicker() {
@@ -2215,7 +2235,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   function goto(i: number) {
     const o = order[i];
     if (!o) return;
-    chatStart = null;
     at = { ws: o.wi, tab: o.ti };
     zoomed = false;
   }
@@ -3632,6 +3651,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   });
 
   function jumpTo(p: number) {
+    chatStart = null;
     for (const [wi, w] of wss.entries())
       for (const [ti, t] of w.tabs.entries())
         if (panes(t.tree).includes(p)) {
@@ -4511,17 +4531,19 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     {/key}
   {/snippet}
   {#if chatApp}
-    {@const shownTab = tab && ws && !chatStart && shownTabs(ws).includes(tab) ? tab : null}
+    {@const shownTab = tab && ws && !startOn && shownTabs(ws).includes(tab) ? tab : null}
     {#if shownTab}
       {@const p = chatPane(shownTab.focus) ? shownTab.focus : (panes(shownTab.tree).find(chatPane) ?? shownTab.focus)}
       <ChatView pane={p} info={meta[p]} title={labels[p] || meta[p]?.name} gone={!!dead[p]} note={chatNote} onterminal={showInTerminal} onchanges={showChanges}
         conv={meta[p]?.kind === "commandcode" && !dead[p] ? chatConv : HOOK_CHAT.includes(paneAgent(p)) ? hookConv : undefined} />
     {:else}
       <!-- pen 128: no agent on screen (a shell, an empty workspace, the first launch) or the + button -->
-      <ChatStart {wss} wi={chatStart?.wi ?? at.ws} agents={chatAgents} accounts={cfg?.values.accounts ?? []}
+      {#key chatStart?.draft}
+      <ChatStart {wss} wi={chatStart?.wi ?? at.ws} draft={chatStart?.draft ?? ""} busy={chatBusy} agents={chatAgents} accounts={cfg?.values.accounts ?? []}
         onstart={(profile, wi, account, text) => void startChat(profile, wi, account, text)}
-        onshell={(wi) => void startChat(undefined, wi, undefined, "").then((id) => showInTerminal(id))}
+        onshell={(wi) => void startChat(undefined, wi, undefined, "").then((id) => id !== undefined && showInTerminal(id))}
         onterminal={() => void invoke("open_terminal").catch(() => {})} />
+      {/key}
     {/if}
   {:else}
   {#each wss as w, wi (w.id)}

@@ -38,6 +38,8 @@
     {#if conv && onchanges && !gone}<button class="mini chg" onclick={() => onchanges(pane)}>{t("chat.changes")}</button>{/if}
   </header>
   {#if conv}
+    <!-- "Buka tampilan terminal" while Terminal can't be opened says so here too, not only on the card -->
+    {#if note}<p class="note top" role="status">{note}</p>{/if}
     <div class="conv">{@render conv(pane)}</div>
   {:else}
   <div class="body">
@@ -122,6 +124,13 @@
   }
   .note {
     font-size: 12px;
+  }
+  .note.top {
+    flex: none;
+    margin: 0;
+    padding: 6px 16px;
+    border-bottom: 1px solid var(--line);
+    color: var(--tx-amber);
   }
   /* same as the page's main button (FR-119 Saran) */
   .mini.pri {

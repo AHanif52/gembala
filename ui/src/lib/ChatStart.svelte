@@ -11,6 +11,8 @@
   let {
     wss,
     wi = $bindable(0),
+    draft = "",
+    busy = false,
     agents,
     accounts,
     onstart,
@@ -19,6 +21,10 @@
   }: {
     wss: { id: string; name: string; color?: string | null }[];
     wi?: number;
+    /// what was written before a start that failed: it comes back, never lost
+    draft?: string;
+    /// a pane is being made: one Enter, one agent
+    busy?: boolean;
     /// installed agent profiles, in the user's order (no shell)
     agents: Pick[];
     accounts: { id: string; name: string; agent: string }[];
@@ -30,14 +36,15 @@
 
   let sel = $state(0);
   let account = $state("");
-  let text = $state("");
+  // svelte-ignore state_referenced_locally
+  let text = $state(draft);
   const who = $derived(agents[sel] ?? agents[0]);
   const own = $derived(accounts.filter((a) => a.agent === who?.agent));
   // an account belongs to one agent: switching agent falls back to Utama
   $effect(() => {
     if (account && !own.some((a) => a.id === account)) account = "";
   });
-  const go = () => who && onstart(who.id, wi, account || undefined, text.trim());
+  const go = () => who && !busy && onstart(who.id, wi, account || undefined, text.trim());
 </script>
 
 <div class="start">
@@ -62,7 +69,7 @@
             </select>
           </label>
         {/if}
-        <button class="send" disabled={!who} onclick={go} aria-label={t("common.send")}><Icon name="up" size={14} /></button>
+        <button class="send" disabled={!who || busy} onclick={go} aria-label={t("common.send")}><Icon name="up" size={14} /></button>
       </div>
     </div>
     <div class="cards" role="radiogroup" aria-label={t("chatStart.agent")}>
