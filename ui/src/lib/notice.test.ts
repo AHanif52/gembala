@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { KINDS, bannerApp, blockedKind, clear, enabled, newState, noteGroups, plan, rowMark, stillOpen, settle, soundOn, where } from "./notice.ts";
+import { KINDS, bannerApp, blockedKind, clear, enabled, newState, noteGroups, placeOf, plan, rowMark, stillOpen, settle, soundOn, where } from "./notice.ts";
 
 const ev = (pane, kind, now, over = {}) => ({
   pane,
@@ -152,4 +152,14 @@ test("pen 189: the sidebar mark is the pane's newest unseen done/failed, only wh
   assert.equal(rowMark([{ id: 3, key: "a", kind: "permission", seen: false }, ...done], "a", quiet), null);
   assert.equal(rowMark([{ ...done[0], seen: true }], "a", quiet), null);
   assert.equal(rowMark(done, "b", quiet), null);
+});
+
+test("FR-128 where(): banner when away, nothing on screen, the sidebar row when it is open, else a pop up", () => {
+  const at = (seen, visible, sidebar, chat) => placeOf({ seen, visible, sidebar, chat });
+  assert.equal(at(false, false, true, false), "banner");
+  assert.equal(at(false, true, true, false), "banner");
+  assert.equal(at(true, true, false, true), "none");
+  assert.equal(at(true, false, true, false), "mark");
+  assert.equal(at(true, false, false, false), "popup");
+  assert.equal(at(true, false, true, true), "popup");
 });

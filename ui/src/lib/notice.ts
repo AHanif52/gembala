@@ -147,3 +147,16 @@ export function rowMark<T extends { key: string; kind: NoticeKind; seen: boolean
   if (!r || r.seen || (r.kind !== "done" && r.kind !== "failed")) return null;
   return pane.limit || ["working", "blocked", "approve"].includes(pane.status) ? null : r;
 }
+
+/// FR-128 (TECH 77.3 `where()`): where an event shows. No Gembala window looked at = the banner (FR-87); its pane on
+/// screen = nothing; the window looked at with the sidebar open (Terminal) = the sidebar row and the bell; the sidebar
+/// folded, or Gembala Chat = a pop up.
+export type Place = "none" | "mark" | "popup" | "banner";
+export function placeOf(o: { seen: boolean; visible: boolean; sidebar: boolean; chat: boolean }): Place {
+  if (!o.seen) return "banner";
+  if (o.visible) return "none";
+  return o.sidebar && !o.chat ? "mark" : "popup";
+}
+
+/// FR-128 pen 191/193: one pop up; `msg` = the engine message id an approve pop up answers
+export type Popup = { id: number; pane: number; kind: NoticeKind; at: number; msg?: string };

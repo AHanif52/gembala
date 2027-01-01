@@ -4,6 +4,7 @@
   import Tile from "$lib/Tile.svelte";
   import ChatView from "$lib/ChatView.svelte";
   import HookChat from "$lib/HookChat.svelte";
+  import Popups from "$lib/Popups.svelte";
   import { turnOf } from "$lib/points";
   import StructuredPane, { forget as forgetCc } from "$lib/StructuredPane.svelte";
   import { agentOpen } from "$lib/commandcode";
@@ -55,7 +56,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { safeResume, suggestion } from "$lib/resume";
   import { newer, noteLines, upgradeCmd, type Upd } from "$lib/update";
   import { cleanTitle, mentionLabel } from "$lib/label";
-  import { KINDS, actKey, bannerApp, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind, type NoteRow, rowMark, stillOpen } from "$lib/notice";
+  import { KINDS, actKey, bannerApp, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind, type NoteRow, type Popup, placeOf, rowMark, stillOpen } from "$lib/notice";
   import { frontCard, needPanes, needRows, type GateNeed, type HeldNeed, type MsgNeed, type NeedRow, type OpenNeed, type PaneNeed, type ReplyNeed, type StuckNeed } from "$lib/attention";
   import type { UsageRow } from "$lib/usage";
   import { cleanGrid, crossLink, GRID_MAX, type GridLine, gridInsert, gridLines, gridMove, gridRatio, gridRects, ownerDot, relRows, splitRows, subtabRows, type HelperDot } from "$lib/subtabs";
@@ -3600,7 +3601,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const nst = newState();
   function notice(pane: number | undefined, kind: NoticeKind, o: { detail?: string; force?: boolean; bell?: boolean; run?: string; ref?: string | number } = {}) {
     const m = pane === undefined ? undefined : meta[pane];
-    if (m && pane !== undefined && o.bell !== false) note(pane, kind, o.detail, o.ref);
+    if (m && pane !== undefined && o.bell !== false) {
+      const place = placeOf({ seen, visible: onScreen(pane), sidebar, chat: chatApp });
+      const on = o.force || enabled(kind, notify);
+      void note(pane, kind, o.detail, o.ref).then((fresh) => fresh && on && place === "popup" && pop(pane, kind, typeof o.ref === "string" ? o.ref : undefined));
+    }
     if (seen || (!o.force && !enabled(kind, notify))) return;
     if (m && cfg?.values.profiles.find((p) => p.id === m.profile)?.notify === false && !o.force) return;
     const t = pane === undefined ? undefined : tabOf(pane);
@@ -3655,12 +3660,29 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const onScreen = (pane: number) => seen && !settingsOpen && !!tab && panes(tab.tree).includes(pane);
   /// `ref` names the event for both apps: the pane's status_seq (the daemon's count of its status changes) or the message
   /// id; none = the 60 s rule
-  function note(pane: number, kind: NoticeKind, detail = "", ref?: string | number) {
+  /// resolves to `fresh`: false = the other app noted this event already (it shows the pop up, not this one)
+  function note(pane: number, kind: NoticeKind, detail = "", ref?: string | number): Promise<boolean> {
     const reason = detail.replace(/^reason\./, "");
-    call("notes.add", { pane, kind, reason: /^[\w-]{0,40}$/.test(reason) ? reason : "", ref })
-      .then((r: { id?: number }) => r?.id && onScreen(pane) && seeNotes([r.id]))
-      .catch(() => {});
+    return call("notes.add", { pane, kind, reason: /^[\w-]{0,40}$/.test(reason) ? reason : "", ref }).then(
+      (r: { id?: number; fresh?: boolean }) => (r?.id && onScreen(pane) && seeNotes([r.id]), !!r?.fresh),
+      () => false,
+    );
   }
+  // FR-128 pen 191/193: pop ups while a Gembala window is looked at but the event's pane isn't on screen (placeOf)
+  let popups = $state<Popup[]>([]);
+  let popId = 0;
+  function pop(pane: number, kind: NoticeKind, msg?: string) {
+    const p = { id: ++popId, pane, kind, at: Date.now(), msg };
+    popups = [p, ...popups.filter((x) => x.pane !== pane || x.kind !== kind)];
+    if (!KINDS[kind].waits) setTimeout(() => (popups = popups.filter((x) => x.id !== p.id)), 5000);
+  }
+  /// a waiting pop up goes once its pane stops waiting (answered here, on its screen, or from the phone)
+  const shownPopups = $derived(popups.filter((x) => meta[x.pane] && !dead[x.pane] && (!KINDS[x.kind].waits || stillWaits(x.pane, x.kind))));
+  const dropPop = (p: Popup) => (popups = popups.filter((x) => x.id !== p.id));
+  /// never leave focus on a pop up: Enter in the terminal must not answer one
+  const backToTerminal = () => void (tab && tiles[tab.focus]?.focus());
+  const popText = (p: Popup) => ((s) => s.charAt(0).toUpperCase() + s.slice(1))(kindText(p.kind, p.kind === "permission" || p.kind === "answer" ? (waitingReasonKey(meta[p.pane]?.reason ?? "") ?? "") : ""));
+  const popMsg = (id?: string) => ((m) => (m ? { from: m.from, preview: m.preview } : null))(id ? (msgData?.pending ?? []).find((m: any) => m.id === id) : undefined);
   const unseen = $derived(noteRows.filter((n) => !n.seen).length);
   /// the live pane of a row: rows outlive daemon restarts, so they are matched by the pane's history key
   const paneOfNote = (n: { key: string }) => Object.keys(meta).map(Number).find((p) => meta[p]?.hist === n.key && !dead[p]);
@@ -5299,6 +5321,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   {#if zoomed}<span class="zoom">{tt("main.zoomed", { key: combo("pane.zoom.toggle") })}</span>{/if}
   <ContextMenu bind:menu />
   <div class="toast" class:show={!!toast} role="status" aria-live="polite">{toast}</div>
+  <!-- FR-128: inside .grid, where the permission bar snippet lives -->
+  <Popups items={shownPopups} left={(chatApp || !sidebar ? 48 : sideW) + 8} {now} titleOf={(p) => labels[p] || meta[p]?.name || agentLabel(p)} agentOf={paneAgent}
+    textOf={popText} msgOf={popMsg} ageOf={(at) => (now - at < 60_000 ? tt("pop.justNow") : ago(now - at))} bar={permBar}
+    onopen={(p) => (dropPop(p), chatApp && p.kind === "password" ? void showInTerminal(p.pane) : jumpTo(p.pane))}
+    onapprove={(p) => void call("msg.approve", { id: p.msg }).then(refreshMsgs, () => {}).finally(() => (dropPop(p), backToTerminal()))}
+    onreject={(p) => void call("msg.reject", { id: p.msg }).then(refreshMsgs, () => {}).finally(() => (dropPop(p), backToTerminal()))}
+    onchanges={(p) => (dropPop(p), showChanges(p.pane), backToTerminal())} onclose={(p) => (dropPop(p), backToTerminal())} />
 </div>
 {#if __GEMBALA_DEBUG__}<span class="devtag" title={__GEMBALA_DEBUG__}>{__GEMBALA_DEBUG__}</span>{/if}
 <!-- outside .grid: a fixed .grid is its own stacking layer, so inside it Settings (z-index 10) lost to the sidebar grip (4) and the rail (6) -->
