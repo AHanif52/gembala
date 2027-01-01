@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { invoke } from "@tauri-apps/api/core";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { cancel, Format, requestPermissions, scan } from "@tauri-apps/plugin-barcode-scanner";
   import { version } from "../package.json"; // the app version (ci.yml keeps it equal to tauri.conf.json); no IPC permission
@@ -35,6 +36,12 @@
 
   const st = $derived(net.state);
   const cur = $derived(net.machines.find((m) => m.id === net.cur));
+  // TECH 79.9: while the machine is out of reach, ask the system each retry tick whether this phone is on a VPN at all
+  let vpn = $state("unknown");
+  $effect(() => {
+    if (!net.up && net.retry) void invoke<string>("vpn").then((v) => (vpn = v), () => (vpn = "unknown"));
+  });
+  const openTailscale = () => invoke<boolean>("open_tailscale").catch(() => false).then((ok) => void (ok || openUrl("https://play.google.com/store/apps/details?id=com.tailscale.ipn").catch(() => {})));
   const part = $derived(route.split("/"));
   const pane = $derived(part[0] === "pane" ? st?.panes.find((p) => p.id === +part[1]) : undefined);
   const ORDER = ["blocked", "working", "done", "idle"];
@@ -339,10 +346,20 @@
         <div class="mute"><span class="dot" style:color={net.up ? "var(--green)" : "var(--red)"}></span>{cur?.name}{net.up ? (mine?.l.cpu != null ? `, CPU ${cpu}` : "") : `, ${t("m.off")}`}</div>
         {#if !net.up && (net.retry || net.fatal)}
           <div class="card pad stack gap">
-            <b>{t("off.title", { m: cur?.name ?? "" })}</b>
-            <span class="mute">{net.fatal ? err(net.fatal) : `${net.seen ? t("off.last", { t: clock(net.seen / 1000) }) : ""} ${t("off.sub")}`}</span>
-            {#if !net.fatal}<ul class="mute"><li>{t("off.ts")}</li><li>{t("off.sleep")}</li></ul>{/if}
-            <button class="btn pri" onclick={() => open()}>{t("off.retry")}</button>
+            {#if net.fatal}
+              <b>{t("off.title", { m: cur?.name ?? "" })}</b>
+              <span class="mute">{err(net.fatal)}</span>
+            {:else if vpn === "none" || vpn === "other"}
+              <!-- pen A310: it's this phone, not the machine -->
+              <b>{t(vpn === "none" ? "off.ts.title" : "off.vpn.title")}</b>
+              <span class="mute">{t(vpn === "none" ? "off.ts.sub" : "off.vpn.sub", { m: cur?.name ?? "" })} {net.seen ? t("off.last", { t: clock(net.seen / 1000) }) : ""}</span>
+              <button class="btn pri" onclick={openTailscale}>{t("off.open")}</button>
+            {:else}
+              <b>{t("off.title", { m: cur?.name ?? "" })}</b>
+              <span class="mute">{net.seen ? t("off.last", { t: clock(net.seen / 1000) }) : ""} {t("off.sub")}</span>
+              <ul class="mute"><li>{t(vpn === "tailnet" ? "off.there" : "off.ts")}</li><li>{t("off.sleep")}</li></ul>
+            {/if}
+            <button class={["btn", { pri: net.fatal || (vpn !== "none" && vpn !== "other") }]} onclick={() => open()}>{t("off.retry")}</button>
             {#if net.retry}<div class="mute center">{t("off.auto", { n: net.retry })}</div>{/if}
           </div>
           {#if st}<h2>{t("off.state", { t: clock(net.seen / 1000) })}</h2>{/if}

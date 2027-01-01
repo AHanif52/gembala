@@ -11,7 +11,7 @@ mod imp {
     const ENCRYPT: i32 = 1;
     const DECRYPT: i32 = 2;
 
-    fn with<T>(f: impl FnOnce(&mut JNIEnv) -> jni::errors::Result<T>) -> Option<T> {
+    pub(crate) fn with<T>(f: impl FnOnce(&mut JNIEnv) -> jni::errors::Result<T>) -> Option<T> {
         let vm = unsafe { JavaVM::from_raw(ndk_context::android_context().vm().cast()) }.ok()?;
         let mut env = vm.attach_current_thread().ok()?;
         let r = f(&mut env);
@@ -90,4 +90,6 @@ mod imp {
     }
 }
 
+#[cfg(target_os = "android")]
+pub(crate) use imp::with;
 pub use imp::{open, seal};
