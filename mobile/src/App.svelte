@@ -7,6 +7,7 @@
   import PaneView from "./PaneView.svelte";
   import { call, cancelPair, confirm, forget, net, open, pair, start, type Pane } from "./net.svelte";
   import { ago, clock, err, id as indo, t } from "./text";
+  import { setTheme, theme, type Theme } from "./theme";
   import { gbTotal, gbUsed, loadOf, mb, parts, upFor, type Load, type MachineStats } from "./mesin";
 
   // the hash is the route, so Android's back button (webview history) walks the screens
@@ -97,6 +98,10 @@
   const cpu = $derived(mine?.l.cpu == null ? "…" : `${Math.round(mine.l.cpu)}%`);
   const up = $derived(mine?.s.uptime == null ? null : upFor(mine.s.uptime * 1000));
   const lang = indo ? "id-ID" : "en";
+  // pen 166 "Tampilan"
+  let shade = $state<Theme>(theme());
+  let looking = $state(false);
+  const THEMES: [Theme, string][] = [["", "set.follow"], ["dark", "set.dark"], ["light", "set.light"]];
 
   // "Obrolan baru" (A168)
   let opts = $state<{ workspaces: { id: string; name: string }[]; agents: { id: string; name: string; permission: string }[] } | null>(null);
@@ -281,7 +286,10 @@
         <h2>{t("set.phone")}</h2>
         <div class="card">
           <div class="row"><span class="grow">{t("set.lock")}</span><span class="done">{t("set.always")}</span></div>
-          <div class="row"><span class="grow">{t("set.theme")}</span><span class="mute">{t("set.follow")}</span></div>
+          <button class="row" aria-expanded={looking} onclick={() => (looking = !looking)}><span class="grow">{t("set.theme")}</span><span class="mute">{t(THEMES.find((x) => x[0] === shade)![1])}</span></button>
+          {#if looking}
+            <div role="radiogroup" aria-label={t("set.theme")}>{#each THEMES as [k, label] (k)}<button class={["row", { sel: shade === k }]} role="radio" aria-checked={shade === k} onclick={() => (setTheme(k), (shade = k), (looking = false))}><span class="grow">{t(label)}</span>{#if shade === k}<Icon n="ok" />{/if}</button>{/each}</div>
+          {/if}
           <div class="row"><span class="grow">{t("set.version")}</span><span class="mute">{version}</span></div>
         </div>
         <p class="mute">{t("set.tg")}</p>
@@ -290,6 +298,8 @@
           <div class="card">{#each ["answer", "start", "type"] as k}<div class="row"><span class="grow">{t(`set.${k}`)}</span><span class={st.write ? "done" : "mute"}>{t(st.write ? "set.yes" : "set.no")}</span></div>{/each}</div>
           <p class="mute">{t("set.mac", { m: st.machine })}</p>
         {/if}
+        <h2>{t("set.conn")}</h2>
+        <div class="card"><button class="row" onclick={() => go("machines", true)}><span class="grow">{t("set.machines")}</span><span class="mute">{net.machines.length}</span></button></div>
         {#if cur}
           <button class="btn no" onclick={() => (sure ? forget(cur.id).then(() => go("", true)) : (sure = true))}>{sure ? t("set.dropsure") : t("set.drop", { m: cur.name })}</button>
           <p class="mute">{t("set.dropsub")}</p>
