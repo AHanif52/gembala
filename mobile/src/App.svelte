@@ -5,7 +5,7 @@
   import { version } from "../package.json"; // the app version (ci.yml keeps it equal to tauri.conf.json); no IPC permission
   import Icon from "./Icon.svelte";
   import PaneView from "./PaneView.svelte";
-  import { call, cancelPair, confirm, forget, lastSeen, net, open, pair, start, type Pane } from "./net.svelte";
+  import { call, cancelPair, confirm, forget, lastSeen, net, open, pair, phoneName, start, type Pane } from "./net.svelte";
   import { ago, clock, err, id as indo, t } from "./text";
   import { setTheme, theme, type Theme } from "./theme";
   import { answer } from "./answer";
@@ -314,6 +314,7 @@
         <h1>{t("tab.set")}</h1>
         <h2>{t("set.phone")}</h2>
         <div class="card">
+          <div class="row"><span class="grow">{t("set.name")}</span><span class="mute">{phoneName()}</span></div>
           <div class="row"><span class="grow">{t("set.lock")}</span><span class="done">{t("set.always")}</span></div>
           <button class="row" aria-expanded={looking} onclick={() => (looking = !looking)}><span class="grow">{t("set.theme")}</span><span class="mute">{t(THEMES.find((x) => x[0] === shade)![1])}</span></button>
           {#if looking}
