@@ -78,7 +78,9 @@ fn view(v: &Value) -> Value {
     let mut peers: Vec<Value> = v["Peer"].as_object().into_iter().flatten().map(|(_, p)| {
         // Tailscale only knows the path of a peer it is talking to right now
         let path = if p["CurAddr"].as_str().is_some_and(|a| !a.is_empty()) { "direct" } else if p["Active"] == true { "relay" } else { "" };
-        json!({"name": name(p), "os": p["OS"], "ip": ip(p), "online": p["Online"], "path": path})
+        // seen + dns: FR-124 (3), the "add a machine" list (TECH 74.6)
+        let dns = p["DNSName"].as_str().map(|d| d.trim_end_matches('.')).filter(|d| !d.is_empty());
+        json!({"name": name(p), "os": p["OS"], "ip": ip(p), "online": p["Online"], "path": path, "seen": p["LastSeen"], "dns": dns})
     }).collect();
     peers.sort_by_key(|p| (p["online"] != true, p["name"].as_str().unwrap_or_default().to_string()));
     peers.truncate(50);
@@ -150,12 +152,15 @@ mod tests {
         let v = view(&json!({"BackendState": "Running",
             "Self": {"DNSName": "mac-kantor.x.ts.net.", "TailscaleIPs": ["100.64.0.1", "fd7a::1"], "UserID": 7},
             "User": {"7": {"DisplayName": "Raka", "LoginName": "raka@example.com"}},
-            "Peer": {"a": {"HostName": "Pixel", "DNSName": "", "OS": "android", "Online": false, "Relay": "sin"},
+            "Peer": {"a": {"HostName": "Pixel", "DNSName": "", "OS": "android", "Online": false, "Relay": "sin", "LastSeen": "2026-12-31T10:00:00Z"},
                      "b": {"DNSName": "devbox.x.ts.net.", "OS": "linux", "Online": true, "CurAddr": "1.2.3.4:5", "TailscaleIPs": ["100.64.0.2"]},
                      "c": {"DNSName": "zz.x.ts.net.", "OS": "linux", "Online": true, "Active": true, "CurAddr": "", "Relay": "sin"}}}));
         assert_eq!((v["state"].as_str(), v["name"].as_str(), v["ip"].as_str(), v["user"].as_str()), (Some("on"), Some("mac-kantor"), Some("100.64.0.1"), Some("Raka")));
         let p: Vec<_> = v["peers"].as_array().unwrap().iter().map(|p| (p["name"].as_str().unwrap(), p["path"].as_str().unwrap())).collect();
         assert_eq!(p, [("devbox", "direct"), ("zz", "relay"), ("Pixel", "")]);
+        let d = &v["peers"][0];
+        assert_eq!((d["dns"].as_str(), d["ip"].as_str()), (Some("devbox.x.ts.net"), Some("100.64.0.2")));
+        assert_eq!((v["peers"][2]["dns"].clone(), v["peers"][2]["seen"].as_str()), (Value::Null, Some("2026-12-31T10:00:00Z")));
     }
 
     #[test]

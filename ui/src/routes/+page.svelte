@@ -14,7 +14,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { loadOf, sum, type Load, type Stats, type Use } from "$lib/load";
   import LoadCard from "$lib/LoadCard.svelte";
   import SideRail from "$lib/SideRail.svelte";
-  import type { IconName } from "$lib/Icon.svelte";
+  import Icon, { type IconName } from "$lib/Icon.svelte";
   import Changes from "$lib/Changes.svelte";
   import MdPanel from "$lib/MdPanel.svelte";
   import FolderPanel from "$lib/FolderPanel.svelte";
@@ -745,7 +745,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   // FR-72: agents with their own session picker (OpenCode has none from the command line)
   const pickable = $derived(startProfiles.filter((p) => ["claude", "codex", "omp", "commandcode"].includes(p.agent)));
   // FR-71: agent in a new worktree (pen screen 07): name, folder (default `<repo>.<name>`), profile
-  let wt = $state<{ pane: number; wi: number; root: string; name: string; dir: string; dirSet: boolean; prof: number; err: string } | null>(null);
+  // TECH 75.4: `parent` = folder picked with the button next to Folder; the worktree goes in it as <parent>/<name>
+  let wt = $state<{ pane: number; wi: number; root: string; name: string; dir: string; dirSet: boolean; prof: number; err: string; parent?: string } | null>(null);
+  const wtDir = (w: { root: string; name: string; parent?: string }) => (w.parent ? `${w.parent}/${w.name.trim()}` : `${w.root}.${w.name.trim()}`);
+  async function pickWtParent() {
+    const path = await invoke<string | null>("pick_folder").catch(() => null);
+    if (path && wt) Object.assign(wt, { parent: path, dirSet: false, dir: wtDir({ ...wt, parent: path }) });
+  }
   // worktree errors have their own wording (wt.err.<code>), anything else goes through errText
   function openWorktree(wi = at.ws) {
     const w = wss[wi];
@@ -5164,8 +5170,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       <b>{tt("wt.title")}</b>
       <span class="m">{tt("wt.from", { dir: home(wt.root) })}</span>
       <label>{tt("set.prof.name")} <input class="edit" bind:value={wt.name} spellcheck="false" autocapitalize="off"
-        oninput={() => wt && !wt.dirSet && (wt.dir = `${wt.root}.${wt.name.trim()}`)} /></label>
-      <label>{tt("set.prof.folder")} <input class="edit" bind:value={wt.dir} spellcheck="false" autocapitalize="off" oninput={() => wt && (wt.dirSet = true)} /></label>
+        oninput={() => wt && !wt.dirSet && (wt.dir = wtDir(wt))} /></label>
+      <label>{tt("set.prof.folder")} <span class="wtdir"><input class="edit" bind:value={wt.dir} spellcheck="false" autocapitalize="off" oninput={() => wt && (wt.dirSet = true)} />
+        <button class="mini" type="button" title={tt("wt.pickParent")} aria-label={tt("wt.pickParent")} onclick={pickWtParent}><Icon name="folder" size={14} /></button></span></label>
       <label>{tt("wt.branch")} <input class="edit" value={`gembala/${wt.name.trim()}`} disabled /></label>
       <label>{tt("wt.profile")}
         <select class="edit" bind:value={wt.prof}>
@@ -7336,6 +7343,19 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     gap: 4px;
     color: var(--muted);
     font-size: 12px;
+  }
+  .wtdir {
+    display: flex;
+    gap: 6px;
+  }
+  .wtdir .edit {
+    flex: 1;
+    min-width: 0;
+  }
+  .wtdir .mini {
+    display: grid;
+    place-items: center;
+    padding: 0 8px;
   }
   .wtdlg .edit {
     color: var(--fg);
