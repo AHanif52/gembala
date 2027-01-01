@@ -1,0 +1,34 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Gembala Chat",
+  "mainBinaryName": "gembala-chat",
+  "identifier": "dev.gembala.chat",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Gembala Chat",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 720,
+        "minHeight": 440,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
+      }
+    ]
+  },
+  "bundle": {
+    "targets": ["app"],
+    "externalBin": [],
+    "fileAssociations": null,
+    "macOS": {
+      "files": {
+        "Helpers/Gembala Daemon.app": null,
+        "Helpers/Gembala Chat.app": null
+      }
+    }
+  }
+}

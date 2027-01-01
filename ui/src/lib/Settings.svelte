@@ -185,6 +185,23 @@
     isNew: boolean;
   };
   let form = $state<Form | null>(null);
+  // TECH 76.9 (pen 187): Gembala's Codex hooks, allowed once for every Codex pane (Chat and Terminal)
+  let codexHooks = $state("");
+  let codexAt = $state(0);
+  let codexErr = $state("");
+  $effect(() => {
+    if (form?.agent === "codex") call("codex.hooks", {}).then((r: { state: string; at: number }) => ((codexHooks = r.state), (codexAt = r.at)), () => {});
+  });
+  async function setCodexHooks(on: boolean) {
+    codexErr = "";
+    try {
+      const r = await call("codex.hooks", { on });
+      codexHooks = r.state;
+      codexAt = r.at;
+    } catch (e) {
+      codexErr = errText(e);
+    }
+  }
   let base = ""; // the form as it was opened or last saved: an untouched form follows config.toml
   const BUILTIN = ["shell", "claude", "codex", "opencode", "omp", "commandcode", "gemini", "agy"];
 
@@ -819,6 +836,7 @@
       </div>
         {/if}
       </section>
+      {#if form.agent === "codex"}{@render codexChat()}{/if}
     {:else}
       <h4>{t("set.prof.profileH")}</h4>
       <section>
@@ -857,6 +875,7 @@
         <input type="checkbox" role="switch" bind:checked={form.notify} aria-label={t("set.prof.notify")} />
       </div>
       </section>
+      {#if form.agent === "codex"}{@render codexChat()}{/if}
       <h4>{t("set.prof.dangerH")}</h4>
       <section>
         <div class="row">
@@ -872,6 +891,24 @@
       </span>
     </div>
   {/if}
+{/snippet}
+
+{#snippet codexChat()}
+  {@const on = codexHooks === "on"}
+  <h4>Gembala Chat</h4>
+  <section>
+    <div class="row">
+      <span class="grow">{t("set.prof.codexHooks")}<small>{on ? t("set.prof.codexHooksSub", { date: new Date(codexAt * 1000).toLocaleDateString(loc(), { day: "numeric", month: "short" }) }) : t("set.prof.codexHooksSubOff")}</small></span>
+      {#if on}
+        <span class="ok state">✓ {t("set.prof.codexHooksOn")}</span>
+        <button class="mini danger" onclick={() => setCodexHooks(false)}>{t("set.prof.codexHooksOff")}</button>
+      {:else if codexHooks}
+        <span class="state">{t("set.prof.codexHooksOffState")}</span>
+        <button class="mini pri" onclick={() => setCodexHooks(true)}>{t("chat.codexAllow")}</button>
+      {/if}
+    </div>
+  </section>
+  <p class="note">{codexErr || t(codexHooks === "on" ? "set.prof.codexHooksNote" : "set.prof.codexHooksNoteOff")}</p>
 {/snippet}
 
 {#snippet caps(text: string)}
@@ -1730,19 +1767,14 @@
           <p class="warnbox">⚠ {t("set.tg.risk")}</p>
         {/if}
       {:else if sec === "apps"}
-        <!-- FR-121 pen 155, TECH 75 (user's pick B): Gembala Chat isn't built yet (FR-122), so its switch and the "Chat"
-             choice are locked and Terminal stays on; flip CHAT_BUILT when the second app ships -->
-        {@const CHAT_BUILT = false}
+        <!-- FR-121 pen 155, TECH 75 (user's pick B), 76.4 stage d: notifications follow the choice (bannerApp). Both apps
+             always show in Applications (user's decision 1 Jan 2027: no switches, Chat lives inside Gembala.app) -->
         <h4>{t("set.apps.shown")}</h4>
         <section>
-          {#each [["chat_app", "chat", "message"], ["terminal_app", "terminal", "terminal"]] as const as [key, name, badge]}
-            {@const on = CHAT_BUILT ? ui[key] : key === "terminal_app"}
+          {#each [["chat", "message"], ["terminal", "terminal"]] as const as [name, badge]}
             <div class="row lead">
               <span class="appico"><img src={appIcon} alt="" /><i><Icon name={badge} size={9} /></i></span>
-              <span class="grow">{t(`set.apps.${name}`)}<small>{!CHAT_BUILT && key === "chat_app" ? t("set.apps.notYet") : t(`set.apps.${name}Sub`)}</small></span>
-              <!-- at least one stays on -->
-              <input type="checkbox" role="switch" aria-label={t(`set.apps.${name}`)} checked={on}
-                disabled={!CHAT_BUILT || (on && !ui[key === "chat_app" ? "terminal_app" : "chat_app"])} onchange={(e) => set(key, e.currentTarget.checked)} />
+              <span class="grow">{t(`set.apps.${name}`)}<small>{t(`set.apps.${name}Sub`)}</small></span>
             </div>
           {/each}
         </section>
@@ -1752,7 +1784,7 @@
             <span class="grow">{t("set.apps.notif")}<small>{t("set.apps.notifSub")}</small></span>
             <span class="seg" role="group" aria-label={t("set.apps.notif")}>
               {#each ["last", "chat", "terminal"] as const as v}
-                <button class:on={ui.notify_opens === v} disabled={!CHAT_BUILT && v === "chat"} onclick={() => set("notify_opens", v)}>{t(`set.apps.open.${v}`)}</button>
+                <button class:on={ui.notify_opens === v} onclick={() => set("notify_opens", v)}>{t(`set.apps.open.${v}`)}</button>
               {/each}
             </span>
           </div>
@@ -1761,7 +1793,6 @@
             <small>{t("set.apps.always")}</small>
           </div>
         </section>
-        <p class="note">{t("set.apps.note")}</p>
       {:else if sec === "mobile" || sec === "tailscale"}
         <PhoneSettings page={sec} onpage={(p) => (sec = p)} ontelegram={() => (sec = "telegram")} machines={hosts.filter((h) => h.state === "ok").map((h) => ({ name: h.name, label: h.label || h.name }))} />
       {:else if sec === "host"}
@@ -3064,6 +3095,10 @@
     background: var(--bg);
     font: 12px "SF Mono", Menlo, monospace;
     white-space: pre-wrap;
+  }
+  .state {
+    white-space: nowrap;
+    color: var(--muted);
   }
   .rdiff .add,
   .ok {

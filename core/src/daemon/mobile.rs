@@ -835,7 +835,7 @@ fn wake(st: &Arc<State>, phone: &str, p: &Value) -> Res {
 }
 
 /// Check and write under the status lock: a permission dialog that comes up in between never gets the Enter
-fn write_unblocked(st: &State, id: u64, pane: &Pane, data: &[u8]) -> Result<(), &'static str> {
+pub(super) fn write_unblocked(st: &State, id: u64, pane: &Pane, data: &[u8]) -> Result<(), &'static str> {
     {
         let status = pane.status.lock().unwrap();
         if *status == "blocked" {

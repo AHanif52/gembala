@@ -50,6 +50,9 @@ elif p.startswith('exit:'):
     code = int(p.split(':')[1])
     result('max_turns' if code == 8 else 'error')
     sys.exit(code)
+elif p.endswith('\nfail'):
+    result('error')
+    sys.exit(1)
 elif p == 'mismatch':
     result()
     sys.exit(3)
@@ -68,6 +71,10 @@ elif p == 'ring':
     for _ in range(150):
         emit(dict(type='event', event=dict(type='text_delta', delta='x' * 65536)))
     result()
+elif p == 'leftover':
+    import subprocess
+    subprocess.Popen(['sleep', '4'], start_new_session=True)
+    result(text='the answer')
 elif p == 'spoof':
     root = Path.cwd()
     address = (root/'ui.addr').read_text().strip() if (root/'ui.addr').exists() else str(root/'ui.sock')
@@ -169,6 +176,7 @@ impl Client {
         loop {
             let r = self.call("cc.attach", json!({"pane":pane}));
             let state = &r["result"]["snapshot"]["state"];
+            if state == "protocol_error" { eprintln!("protocol_error: {} exit {} {}", r["result"]["snapshot"]["diagnostic"], r["result"]["snapshot"]["exitCode"], r["result"]["snapshot"]["stderr"]); }
             if state != "working" { return r["result"].clone(); }
             assert!(start.elapsed() < Duration::from_secs(15), "run did not finish");
             std::thread::sleep(Duration::from_millis(20));
@@ -246,7 +254,8 @@ fn terminal_operations_and_untrusted_flags_are_rejected() {
         assert_eq!(c.call(method, params)["error"]["code"], "wrong_kind", "{method}");
     }
     assert_eq!(c.call("cc.run", json!({"pane":pane,"requestId":"flags","prompt":"x","yolo":true}))["error"]["code"], "bad_params");
-    assert_eq!(c.call("harness.preflight", json!({"from_pane":pane}))["error"]["code"], "unsupported_kind");
+    // TECH 76.8: a harness run can start from a structured pane's folder
+    assert_ne!(c.call("harness.preflight", json!({"from_pane":pane}))["error"]["code"], "unsupported_kind");
     assert!(!d.dir.join("pid").exists());
     for prompt in ["--yolo", "--tools-all", "$(touch injected)"] {
         assert!(c.run(pane, prompt, prompt)["result"]["runId"].is_string());
@@ -257,6 +266,26 @@ fn terminal_operations_and_untrusted_flags_are_rejected() {
     }
     assert!(!d.dir.join("injected").exists());
     // A terminal pane authenticates via token on the pane channel; cc.* stays UI-only.
+    let (terminal, mut remote) = remote(&d, &mut c);
+    // TECH 76.8: a message starts a run; the run's final answer comes back as the reply to that message
+    let sent = remote.call("send", json!({"to":"commandcode-1","body":"tolong cek"}));
+    assert_eq!(sent["result"]["result"], "accepted", "{sent}");
+    let id = sent["result"]["id"].as_str().unwrap().to_string();
+    let reply = remote.call("wait", json!({"reply":id, "timeout_ms":10_000}));
+    assert_eq!(reply["result"]["reply"]["body"], "Halo 🌱", "{reply}");
+    let args: Vec<String> = serde_json::from_str(&std::fs::read_to_string(d.dir.join("argv.json")).unwrap()).unwrap();
+    assert!(args.iter().any(|a| a.starts_with("--print=[Gembala · from ") && a.ends_with("]\ntolong cek")), "{args:?}");
+    for method in ["read", "wait"] {
+        assert_eq!(remote.call(method, json!({"target":"commandcode-1"}))["error"]["code"], "unsupported_kind", "{method}");
+    }
+    for method in ["cc.create","cc.run","cc.attach","cc.detach","cc.cancel","cc.sessions","cc.resume","cc.access"] {
+        assert_eq!(remote.call(method, json!({"pane":pane}))["error"]["code"], "not_allowed", "{method}");
+    }
+    c.call("pane.close", json!({"pane":terminal}));
+}
+
+/// a shell pane in workspace "test" on the pane channel, authenticated with its own token
+fn remote(d: &Daemon, c: &mut Client) -> (Value, Client) {
     let terminal = c.call("pane.create", json!({"profile":"shell", "cmd":"printf '%s' \"$GEMBALA_TOKEN\" > remote-token; sleep 60", "cwd":d.dir, "workspace":"test"}))["result"]["pane"].clone();
     let start = Instant::now();
     let token = loop {
@@ -265,15 +294,71 @@ fn terminal_operations_and_untrusted_flags_are_rejected() {
         std::thread::sleep(Duration::from_millis(10));
     };
     let socket = UnixStream::connect(d.dir.join("pane.sock")).unwrap();
-    socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    socket.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     let mut remote = Client { r:BufReader::new(socket.try_clone().unwrap()), w:socket, id:0, events:Vec::new() };
     assert!(remote.call("hello", json!({"proto":1,"token":token}))["result"].is_object());
-    for method in ["send", "read", "wait"] {
-        assert_eq!(remote.call(method, json!({"to":"commandcode-1","target":"commandcode-1","body":"x"}))["error"]["code"], "unsupported_kind", "{method}");
+    (terminal, remote)
+}
+
+fn wait_pid_file(d: &Daemon) {
+    let start = Instant::now();
+    while !d.dir.join("pid").exists() { assert!(start.elapsed() < Duration::from_secs(5)); std::thread::sleep(Duration::from_millis(10)); }
+}
+
+#[test]
+fn messages_wait_for_the_run_and_each_answers_its_own_request() {
+    let d = start("msgq"); let mut c = Client::ui(&d); let pane = c.create(&d);
+    let (terminal, mut remote) = remote(&d, &mut c);
+    // busy with the user's own run: a message waits (never steers), the user's run answers nobody
+    let run = c.run(pane, "user", "slow")["result"]["runId"].clone();
+    wait_pid_file(&d);
+    let first = remote.call("send", json!({"to":"commandcode-1","body":"satu","queue":true}));
+    assert_eq!(first["result"]["result"], "queued", "{first}");
+    let second = remote.call("send", json!({"to":"commandcode-1","body":"dua","queue":true}));
+    assert_eq!(second["result"]["result"], "queued", "{second}");
+    c.call("cc.cancel", json!({"pane":pane,"runId":run}));
+    for sent in [&first, &second] {
+        let id = sent["result"]["id"].as_str().unwrap();
+        let reply = remote.call("wait", json!({"reply":id, "timeout_ms":15_000}));
+        assert_eq!(reply["result"]["reply"]["body"], "Halo 🌱", "{reply}");
     }
-    for method in ["cc.create","cc.run","cc.attach","cc.detach","cc.cancel","cc.sessions","cc.resume","cc.access"] {
-        assert_eq!(remote.call(method, json!({"pane":pane}))["error"]["code"], "not_allowed", "{method}");
+    // a run that fails answers with a note from Gembala, not a reply from the agent
+    let failed = remote.call("send", json!({"to":"commandcode-1","body":"fail"}));
+    let note = remote.call("wait", json!({"reply":failed["result"]["id"], "timeout_ms":15_000}));
+    assert_eq!(note["result"]["reply"]["from"], "gembala", "{note}");
+    let snapshot = c.finish(pane)["snapshot"].clone();
+    let prompts: Vec<&str> = snapshot["runs"].as_array().unwrap().iter().filter_map(|r| r["prompt"].as_str()).collect();
+    assert_eq!(prompts[1..], ["[Gembala · from shell-1]\nsatu", "[Gembala · from shell-1]\ndua", "[Gembala · from shell-1]\nfail"], "{snapshot}");
+    // closed while a message waits: refused once, typed nowhere
+    std::fs::remove_file(d.dir.join("pid")).unwrap();
+    c.run(pane, "user2", "slow");
+    wait_pid_file(&d);
+    let late = remote.call("send", json!({"to":"commandcode-1","body":"tiga","queue":true}));
+    assert_eq!(late["result"]["result"], "queued", "{late}");
+    assert_eq!(c.call("msg.list", json!({}))["result"]["queued"][0]["body"], "tiga");
+    assert!(c.call("pane.close", json!({"pane":pane}))["result"].is_object());
+    let gone = remote.call("wait", json!({"reply":late["result"]["id"], "timeout_ms":15_000, "while_working":true}));
+    assert_eq!(gone["result"]["gone"], true, "{gone}");
+    let start = Instant::now();
+    while !c.call("msg.list", json!({}))["result"]["queued"].as_array().unwrap().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(5), "queued message outlived its pane");
+        std::thread::sleep(Duration::from_millis(50));
     }
+    c.call("pane.close", json!({"pane":terminal}));
+}
+
+#[test]
+fn a_message_whose_run_cannot_start_is_answered() {
+    let d = start("msgfail"); let mut c = Client::ui(&d);
+    let sub = d.dir.join("gone");
+    std::fs::create_dir(&sub).unwrap();
+    assert_eq!(c.call("cc.create", json!({"workspace":"test", "cwd":sub, "profile":"commandcode"}))["result"]["name"], "commandcode-1");
+    let (terminal, mut remote) = remote(&d, &mut c);
+    std::fs::remove_dir(&sub).unwrap();
+    let sent = remote.call("send", json!({"to":"commandcode-1","body":"halo"}));
+    let answer = remote.call("wait", json!({"reply":sent["result"]["id"], "timeout_ms":5_000}));
+    assert_eq!(answer["result"]["reply"]["from"], "gembala", "{answer}");
+    assert!(answer["result"]["reply"]["body"].as_str().unwrap().contains("could not start a run: bad_dir"), "{answer}");
     c.call("pane.close", json!({"pane":terminal}));
 }
 
@@ -291,13 +376,24 @@ fn ring_eviction_preserves_reduced_snapshot() {
     assert!(bytes <= 8 << 20);
 }
 
+/// A program the agent left running (a dev server) keeps its pipe open: the answer that already came is kept.
+#[test]
+fn a_leftover_program_holding_the_pipe_keeps_the_answer() {
+    let d = start("leftover"); let mut c = Client::ui(&d); let pane = c.create(&d);
+    c.run(pane, "leftover", "leftover");
+    let snap = c.finish(pane)["snapshot"].clone();
+    assert_eq!(snap["state"], "done", "{snap}");
+    assert_eq!(snap["result"]["finalText"], "the answer", "{snap}");
+}
+
 #[test]
 fn child_cannot_authenticate_as_ui_even_with_secret() {
     let d = start("spoof"); let mut c = Client::ui(&d); let pane = c.create(&d);
     c.run(pane, "spoof", "spoof");
-    let text = c.finish(pane)["snapshot"]["result"]["finalText"].clone();
+    let snap = c.finish(pane)["snapshot"].clone();
+    let text = &snap["result"]["finalText"];
     // "unauthorized": it reached the socket and was refused; "unreachable": the Linux jail never let it connect
-    assert!(text == "unauthorized" || text == "unreachable", "{text}");
+    assert!(text == "unauthorized" || text == "unreachable", "{snap}");
 }
 
 fn wait_pid(d: &Daemon) -> i32 {
@@ -430,6 +526,9 @@ fn sessions_listing_is_scoped_to_the_pane_folder() {
     write_session(&d.dir, "mine.jsonl", "fixture-session", &cwd, 3);
     write_session(&d.dir, "other.jsonl", "other-session", Path::new("/somewhere/else"), 3);
     write_session(&d.dir, "old.jsonl", "old-session", &cwd, 2);
+    // the list is newest first in whole seconds: without this, a second passing between the two writes swaps them
+    std::fs::File::options().write(true).open(d.dir.join(".commandcode/projects/demo/old.jsonl")).unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(60)).unwrap();
     std::fs::write(d.dir.join(".commandcode/projects/demo/mine.prompts.jsonl"), "{}").unwrap();
     let outside = std::env::temp_dir().join(format!("gbl-cc-outside-{}", std::process::id()));
     std::fs::write(&outside, include_str!("fixtures/commandcode/session-v3.jsonl")).unwrap();
@@ -483,6 +582,130 @@ fn resume_binds_session_history_and_guards() {
     assert_eq!(c.call("cc.resume", json!({"pane":second, "sessionId":"fixture-session"}))["error"]["code"], "busy");
     assert_eq!(c.call("cc.cancel", json!({"pane":second, "runId":run}))["result"]["accepted"], true);
     assert_eq!(c.finish(second)["snapshot"]["state"], "interrupted");
+}
+
+/// FR-121 screen 159 (TECH 76.4): a terminal pane whose agent (the program in front, by name) runs the session holds
+/// it. The fake agent is a copy of this test binary named `commandcode` (`fake_term_agent` below; a copy of a system
+/// program like `/bin/bash` didn't run on the macOS CI runner), in a process group of its own (job control), ignoring
+/// HUP and outliving its terminal: the worst writer to hand a session over from.
+fn term_agent(d: &Daemon, c: &mut Client) -> u64 {
+    let dir = d.dir.display();
+    std::fs::copy(std::env::current_exe().unwrap(), d.dir.join("commandcode")).unwrap();
+    // (a file, not `sh -c`: the profile's hook flags come before its arguments)
+    let wrap = d.dir.join("fake-term");
+    std::fs::write(&wrap, format!("#!/bin/sh\nset -m\nFAKE_AGENT_DIR='{dir}' '{dir}/commandcode' --exact fake_term_agent --ignored --nocapture\n")).unwrap();
+    std::fs::set_permissions(&wrap, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(d.dir.join("config.toml"), format!("[[profile]]\nid = \"commandcode\"\ncommand = {:?}\n[[profile]]\nid = \"shell\"\ntoken = true\n", wrap.to_string_lossy())).unwrap();
+    let t0 = Instant::now();
+    while c.call("config.get", json!({}))["result"]["values"]["profiles"].to_string().contains("fake-cmd") {
+        assert!(t0.elapsed() < Duration::from_secs(10), "config not reloaded");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let pane = c.call("pane.create", json!({"profile":"commandcode", "workspace":"test", "cwd":d.dir}))["result"]["pane"].as_u64().unwrap();
+    // typed before the agent reads, a line can be lost (the shell's start flushes its input)
+    until("the fake agent didn't start", || std::fs::read_to_string(d.dir.join("agent.pid")).is_ok_and(|p| p.ends_with('\n')));
+    pane
+}
+
+/// Not a test: the program `term_agent` runs. Lines typed into its terminal: `h <event>` = its hook on fixture-session,
+/// `child` = a program of its own (an MCP server), `exit`.
+#[test]
+#[ignore = "the fake agent of term_agent"]
+fn fake_term_agent() {
+    let Some(dir) = std::env::var_os("FAKE_AGENT_DIR") else { return };
+    unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN); }
+    std::fs::write(Path::new(&dir).join("agent.pid"), format!("{}\n", std::process::id())).unwrap();
+    let mut kids = Vec::new();
+    for line in std::io::stdin().lines().map_while(Result::ok) {
+        match line.trim() {
+            "exit" => std::process::exit(0),
+            "child" => kids.push(Command::new("sleep").arg("30").spawn().unwrap()),
+            l => if let Some(event) = l.strip_prefix("h ") {
+                let mut hook = Command::new(env!("CARGO_BIN_EXE_gembala")).args(["hook", "commandcode", event, "-"]).stdin(Stdio::piped()).spawn().unwrap();
+                hook.stdin.take().unwrap().write_all(br#"{"session_id":"fixture-session"}"#).unwrap();
+                hook.wait().unwrap();
+            }
+        }
+    }
+    std::thread::sleep(Duration::from_secs(60)); // its terminal is gone, it isn't; not forever, should a test fail
+}
+
+fn type_in(c: &mut Client, pane: u64, line: &str) {
+    let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, format!("{line}\n"));
+    c.call("pane.write", json!({"pane":pane, "data":data}));
+}
+
+fn until(what: &str, mut f: impl FnMut() -> bool) {
+    let t0 = Instant::now();
+    while !f() {
+        assert!(t0.elapsed() < Duration::from_secs(30), "{what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn resume_takes_the_session_over_from_a_quiet_terminal_pane() {
+    let d = start_home("takeover"); let mut c = Client::ui(&d); let pane = c.create(&d);
+    let cwd = std::fs::canonicalize(&d.dir).unwrap();
+    write_session(&d.dir, "mine.jsonl", "fixture-session", &cwd, 3);
+    write_session(&d.dir, "two.jsonl", "two-session", &cwd, 3);
+    let term = term_agent(&d, &mut c);
+    let say = |c: &mut Client, line: &str, status: &str| {
+        type_in(c, term, line);
+        until(line, || c.call("pane.info", json!({"pane":term}))["result"]["status"] == status);
+    };
+    let resume = |c: &mut Client, take: Option<u64>| {
+        let mut p = json!({"pane":pane, "sessionId":"fixture-session"});
+        if let Some(t) = take { p["takeover"] = json!(t); }
+        c.call("cc.resume", p)
+    };
+    let alive = |c: &mut Client| c.call("pane.info", json!({"pane":term}))["result"]["status"].is_string();
+    say(&mut c, "h busy", "working");
+    assert_eq!(c.call("pane.info", json!({"pane":term}))["result"]["session"], "fixture-session");
+    assert_eq!(resume(&mut c, None)["error"]["code"], "session_in_use");
+    assert_eq!(resume(&mut c, Some(term))["error"]["code"], "holder_busy");
+    assert!(alive(&mut c));
+    say(&mut c, "h permission", "blocked");
+    assert_eq!(resume(&mut c, Some(term))["error"]["code"], "holder_busy");
+    // the agent's own child (an MCP server, here a sleep) is not a program beside it (that case: pty::others_than)
+    type_in(&mut c, term, "child");
+    say(&mut c, "h end", "done");
+    // not the holder: a shell pane, or the holder asked about another session
+    let shell = c.call("pane.create", json!({"profile":"shell", "workspace":"test", "cwd":d.dir}))["result"]["pane"].as_u64().unwrap();
+    let mut p = json!({"pane":pane, "sessionId":"fixture-session", "takeover":shell});
+    assert_eq!(c.call("cc.resume", p.clone())["error"]["code"], "holder_changed");
+    p["sessionId"] = json!("two-session");
+    p["takeover"] = json!(term);
+    assert_eq!(c.call("cc.resume", p)["error"]["code"], "holder_changed");
+    assert!(alive(&mut c));
+    // quiet: closed, and bound only once the agent itself is gone (it ignores HUP: SIGKILLed at 3 s)
+    let agent: i32 = std::fs::read_to_string(d.dir.join("agent.pid")).unwrap().trim().parse().unwrap();
+    let r = resume(&mut c, Some(term));
+    assert_eq!(r["result"]["sessionId"], "fixture-session", "{r}");
+    assert_ne!(unsafe { libc::kill(agent, 0) }, 0, "the old agent still runs beside the new writer");
+    assert_eq!(c.call("pane.info", json!({"pane":pane}))["result"]["session"], "fixture-session");
+    until("the terminal pane stayed", || !alive(&mut c));
+}
+
+/// An agent that went back to its shell holds nothing: a plain resume is let through, and whatever runs in front
+/// there now (a `vim`, here a sleep) is never taken for the agent and closed.
+#[test]
+fn an_agent_back_at_its_shell_holds_no_session() {
+    let d = start_home("takeover-exit"); let mut c = Client::ui(&d); let pane = c.create(&d);
+    let cwd = std::fs::canonicalize(&d.dir).unwrap();
+    write_session(&d.dir, "mine.jsonl", "fixture-session", &cwd, 3);
+    let term = term_agent(&d, &mut c);
+    type_in(&mut c, term, "h end");
+    until("hook", || c.call("pane.info", json!({"pane":term}))["result"]["session"] == "fixture-session");
+    assert_eq!(c.call("cc.resume", json!({"pane":pane, "sessionId":"fixture-session"}))["error"]["code"], "session_in_use");
+    type_in(&mut c, term, "exit");
+    until("the agent didn't exit", || c.call("pane.info", json!({"pane":term}))["result"]["name"] != "commandcode");
+    type_in(&mut c, term, "sleep 30");
+    until("sleep in front", || c.call("pane.info", json!({"pane":term}))["result"]["name"] == "sleep");
+    assert_eq!(c.call("cc.resume", json!({"pane":pane, "sessionId":"fixture-session", "takeover":term}))["error"]["code"], "holder_changed");
+    assert!(c.call("pane.info", json!({"pane":term}))["result"]["status"].is_string(), "the pane was closed");
+    assert_eq!(c.call("pane.info", json!({"pane":term}))["result"]["name"], "sleep");
+    assert_eq!(c.call("cc.resume", json!({"pane":pane, "sessionId":"fixture-session"}))["result"]["sessionId"], "fixture-session");
 }
 
 #[test]

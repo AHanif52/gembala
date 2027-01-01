@@ -362,6 +362,36 @@ pub(super) fn attach(st: &State, p: &Value, conn: u64, tx: &SyncSender<String>, 
     Ok(json!({"epoch":st.boot, "snapshot":d.snapshot, "throughSeq":d.seq, "gap":gap, "events":replay}))
 }
 
+/// TECH 76.8: what a message decides on: `working` while a run goes, else the pane's last state (a fresh pane = idle),
+/// and whether access is wide (yolo). `None` = not a structured pane.
+pub(super) fn msg_state(pane: &super::Pane) -> Option<(&'static str, bool)> {
+    let cc = backend(pane).ok()?;
+    if cc.closed.load(Ordering::Acquire) { return None; }
+    let busy = cc.data.lock().unwrap().active;
+    let wide = cc.access.lock().unwrap().mode == "yolo";
+    let s = *pane.status.lock().unwrap();
+    Some((if busy { "working" } else if matches!(s, "done" | "idle") { s } else { "idle" }, wide))
+}
+
+/// TECH 76.8: the last run's answer: the agent's text after the last prompt, redacted like the phone's chat
+pub(super) fn last_answer(pane: &super::Pane) -> String {
+    let Ok(Value::Array(rows)) = chat(pane) else { return String::new() };
+    let start = rows.iter().rposition(|r| r["who"] == "me").map_or(0, |i| i + 1);
+    rows[start..].iter().filter(|r| r["who"] == "agent").filter_map(|r| r["text"].as_str()).collect::<Vec<_>>().join("\n\n")
+}
+
+/// the pane's status through the daemon's `set_status` (pane.status event, Telegram, phone); never with `data` locked, since
+/// Telegram's done card reads the conversation. agy starts with no status (`make_pane`), which `set_status` would skip.
+fn set_status(st: &State, id: u64, pane: &super::Pane, status: &'static str) {
+    { let mut s = pane.status.lock().unwrap(); if s.is_empty() { *s = "idle"; } }
+    super::set_status(st, id, pane, status, None);
+}
+
+/// the request id of the run that just ended (a message id when a message started it)
+fn ended_request(d: &Data) -> Option<String> {
+    d.requests.iter().find(|(_, run)| *run == d.run_id).map(|(req, _)| req.clone())
+}
+
 /// FR-123: the conversation as plain rows for the phone: each run's prompt, then the agent's text and tool names
 pub(super) fn chat(pane: &super::Pane) -> Res {
     let d = backend(pane)?.data.lock().unwrap();
@@ -488,7 +518,7 @@ pub(super) fn run(st: &Arc<State>, p: &Value) -> Res {
     d.requests.push_back((request.into(), run_id.clone()));
     d.emit(&st.boot, id, "state", json!({"state":"working", "access": access_state(yolo, plan)}));
     drop(d);
-    *pane.status.lock().unwrap() = "working";
+    set_status(st, id, &pane, "working");
     let state = st.clone(); let running = pane.clone();
     *worker = Some(thread::spawn(move || pump(&state, id, &running, child)));
     Ok(json!({"runId":run_id}))
@@ -622,7 +652,7 @@ fn run_omp(st: &Arc<State>, id: u64, pane: &Arc<super::Pane>, request: &str, pro
         json!({"state":"working", "access":mode}),
     );
     drop(d);
-    *pane.status.lock().unwrap() = "working";
+    set_status(st, id, pane, "working");
     tx.send(OmpCommand::Run {
         run_id: run_id.clone(),
         prompt: prompt.into(),
@@ -957,8 +987,10 @@ fn omp_pump(
                                         "state",
                                         json!({"state":state, "exitCode":exit_code}),
                                     );
-                                    *pane.status.lock().unwrap() =
-                                        if state == "done" { "done" } else { "idle" };
+                                    let request = ended_request(&d);
+                                    drop(d);
+                                    set_status(&st, id, &pane, if state == "done" { "done" } else { "idle" });
+                                    super::structured_done(&st, id, request, state == "done");
                                     let key = format!("g{}", line_id + 1);
                                     let _ = omp_command(
                                         &mut child,
@@ -1027,7 +1059,10 @@ fn omp_pump(
             "state",
             json!({"state":state,"exitCode":null}),
         );
-        *pane.status.lock().unwrap() = "idle";
+        let request = ended_request(&d);
+        drop(d);
+        set_status(&st, id, &pane, "idle");
+        super::structured_done(&st, id, request, false);
     }
 }
 
@@ -1370,6 +1405,49 @@ pub(super) fn stale(st: &State, p: &Value) -> Res {
     Ok(json!({"stale": stale}))
 }
 
+/// TECH 76.4: a terminal pane holds `session` when its hook named it and the program in front is that agent right now.
+/// The process, not the pane's profile: an agent that went back to its shell (or a `vim` in front) holds nothing.
+/// `(pid, own group)`: with job control the agent leads a process group of its own.
+fn term_holder(pane: &super::Pane, agent: &str, session: &str) -> Option<(i32, bool)> {
+    if pane.session.lock().unwrap().as_deref() != Some(session) { return None; }
+    let t = pane.terminal().ok()?;
+    let fg = crate::pty::busy(&t.master, t.sid)?;
+    (crate::pty::proc_name(fg.0).as_deref() == Some(agent)).then_some(fg)
+}
+
+/// TECH 76.4 "Lanjutin di sini": the terminal pane holding the session goes only while nothing is going on in it (not
+/// working or asking, not a harness stage, no message still on its way in, no program beside the agent), all checked
+/// here in one step; then `pane.close`'s own path, and the session is bound once the shell AND the agent are gone
+/// (the agent may lead its own group and outlive a HUP'd shell: two writers). Out of time = `holder_closing`.
+/// ponytail: waits up to 5 s inside the call, so this UI connection's other calls wait too; a reply after the
+/// fact (event) if that ever shows
+fn take_over(st: &Arc<State>, id: u64, pane: &super::Pane, name: &str, (agent, own): (i32, bool)) -> Result<(), &'static str> {
+    if matches!(*pane.status.lock().unwrap(), "working" | "blocked")
+        || pane.sent_check.lock().unwrap().is_some()
+        || st.harness.lock().unwrap().is_locked(id)
+    {
+        return Err("holder_busy");
+    }
+    let t = pane.terminal().map_err(|_| "holder_changed")?;
+    if crate::pty::others_than(t.sid, agent) { return Err("holder_busy"); }
+    let sid = t.sid;
+    let alive = move || unsafe { if own { libc::killpg(agent, 0) == 0 } else { libc::kill(agent, 0) == 0 } };
+    super::close_pane(st, id, pane);
+    for i in 0..50 {
+        if unsafe { libc::killpg(sid, 0) } != 0 && !alive() { return Ok(()); }
+        // `close_pane` SIGKILLs the shell's group at 3 s; an agent group that ignored the HUP goes too, if it is
+        // still the same one (the leader still leads it, under the same name)
+        if i == 30 && alive() && crate::pty::proc_name(agent).as_deref() == Some(name) {
+            unsafe {
+                if !own { libc::kill(agent, libc::SIGKILL); } else if libc::getpgid(agent) == agent { libc::killpg(agent, libc::SIGKILL); }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err("holder_closing")
+}
+
+
 fn block_value(block: &Block) -> Value {
     match block {
         Block::Text(text) => json!({"type":"text", "text":clip(text, BLOCK_MAX)}),
@@ -1382,20 +1460,37 @@ fn block_value(block: &Block) -> Value {
 }
 
 /// `cc.resume`: bind the pane to a committed transcript and show its active branch. No spawn: the next `cc.run`
-/// resumes it. A session has one writer, so a second pane cannot bind the same id.
+/// resumes it. A session has one writer, so a second pane cannot bind the same id: another structured pane, or a
+/// terminal pane running the same agent on it (FR-121 screen 159). `takeover` = that terminal pane, closed here first
+/// when it is free to go (TECH 76.4).
 pub(super) fn resume(st: &Arc<State>, p: &Value) -> Res {
     let id = p["pane"].as_u64().ok_or("bad_params")?;
     let pane = st.pane(p)?;
     let cc = backend(&pane)?;
-    if p.as_object().is_none_or(|o| o.keys().any(|k| !["pane", "sessionId"].contains(&k.as_str()))) { return Err("bad_params"); }
+    if p.as_object().is_none_or(|o| o.keys().any(|k| !["pane", "sessionId", "takeover"].contains(&k.as_str()))) { return Err("bad_params"); }
     let wanted = p["sessionId"].as_str().filter(|s| valid_session_id(s)).ok_or("bad_params")?;
+    let takeover = match p.get("takeover") { Some(t) => Some(t.as_u64().ok_or("bad_params")?), None => None };
     if cc.closed.load(Ordering::Acquire) { return Err("no_such_pane"); }
     if cc.data.lock().unwrap().active { return Err("busy"); }
     let others: Vec<(u64, Arc<super::Pane>)> = st.panes.lock().unwrap().iter().map(|(id, p)| (*id, Arc::clone(p))).collect();
+    let mut holder = None;
     for (other, pane) in &others {
         if *other == id { continue; }
-        if let Ok(backend) = backend(pane)
-            && backend.data.lock().unwrap().session == wanted { return Err("session_in_use"); }
+        if let Ok(backend) = backend(pane) {
+            if backend.data.lock().unwrap().session == wanted { return Err("session_in_use"); }
+        } else if let Some(fg) = term_holder(pane, &cc.agent, wanted) {
+            // closed but its agent hasn't gone yet (a takeover that ran out of time): still the session's writer
+            if pane.closing.load(Ordering::Relaxed) { return Err("holder_closing"); }
+            holder = Some((*other, Arc::clone(pane), fg));
+        }
+    }
+    match (holder, takeover) {
+        (None, None) => {}
+        // the card was about another pane or a session that moved on: nothing is closed, the card asks again
+        (None, Some(_)) => return Err("holder_changed"),
+        (Some(_), None) => return Err("session_in_use"),
+        (Some((h, ..)), Some(t)) if h != t => return Err("holder_changed"),
+        (Some((h, holder, fg)), Some(_)) => take_over(st, h, &holder, &cc.agent, fg)?,
     }
     if cc.agent == "agy" {
         if !st.agy_sessions.lock().unwrap().contains(&cc.cwd, wanted) { return Err("no_such_session"); }
@@ -1585,7 +1680,8 @@ fn pump(st: &State, id: u64, pane: &super::Pane, mut child: Child) {
         // Descendants holding pipes cannot keep close/cancel or a dead child alive forever.
         if exited_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(1)) {
             unsafe { libc::killpg(pid, libc::SIGKILL); }
-            failure.get_or_insert_with(|| "output drain timed out".into());
+            // the answer already came: a program the agent left running (a dev server) only holds the pipe, nothing is missing
+            if result.is_none() { failure.get_or_insert_with(|| "output drain timed out".into()); }
             break;
         }
         if !moved { thread::sleep(Duration::from_millis(5)); }
@@ -1626,7 +1722,10 @@ fn pump(st: &State, id: u64, pane: &super::Pane, mut child: Child) {
     d.active = false;
     cc.pid.store(0, Ordering::Release);
     d.emit(&st.boot, id, "state", json!({"state":state,"exitCode":code}));
-    *pane.status.lock().unwrap() = if state == "done" { "done" } else { "idle" };
+    let request = ended_request(&d);
+    drop(d);
+    set_status(st, id, pane, if state == "done" { "done" } else { "idle" });
+    super::structured_done(st, id, request, state == "done");
 }
 
 #[cfg(test)]
@@ -1634,12 +1733,15 @@ mod tests {
     use super::*;
 
     fn state() -> Arc<State> {
-        Arc::new(State {
+        Arc::new_cyclic(|me| State {
+            me: me.clone(),
             panes: Mutex::default(), starting: Default::default(), next: AtomicU64::new(1), secret: None, headless: false, pairs: Mutex::default(), ui_req: None,
             pane_sock: String::new(), ui_clients: AtomicUsize::new(0), ui_txs: Mutex::default(),
-            ui_next: AtomicU64::new(1), config: Mutex::new(Value::Null),
+            ui_next: AtomicU64::new(1), ui_apps: Mutex::default(), last_app: Mutex::new("terminal"), away_since: AtomicU64::new(0), mute_until: AtomicU64::new(0),
+            notes: Mutex::new(super::notes::Notes::load(std::env::temp_dir().join(format!("gbl-st-{}-notes.jsonl", std::process::id())))),
+            status_log: Mutex::new(super::notes::StatusLog::load(std::env::temp_dir().join(format!("gbl-st-{}-status.jsonl", std::process::id())), 0)), config: Mutex::new(Value::Null),
             profiles: Mutex::new(profile::builtin()), accounts: Mutex::default(), addons: Mutex::default(),
-            agents: Mutex::new(Value::Null), boot:"test-epoch".into(),
+            agents: Mutex::new(Value::Null), boot:"test-epoch".into(), started_at:0,
             agy_sessions:Mutex::new(SessionCatalog::default()),
             omp_titles:Mutex::default(),
             hooks:profile::Hooks { exe:String::new(), dir:PathBuf::new() }, engine:Mutex::default(),
@@ -1798,12 +1900,26 @@ mod tests {
     fn telegram_remote_and_harness_capability_guards() {
         let st = state(); let (id, pane) = pane(&st);
         assert_eq!(pane.terminal().err(), Some("wrong_kind"));
-        assert_eq!(telegram::checked_target(Some((id, pane.clone())), "no_pane").err(), Some("unsupported_kind"));
+        // TECH 76.8: the phone and the harness reach a structured pane; its own pane channel stays closed
+        assert!(telegram::checked_target(Some((id, pane.clone())), "no_pane").is_ok());
         assert_eq!(pane_method(&st, id, "send", &json!({})).unwrap_err(), "unsupported_kind");
-        assert_eq!(runner::method(&st, "harness.start", &json!({"from_pane":id})).unwrap_err(), "unsupported_kind");
+        assert_ne!(runner::method(&st, "harness.preflight", &json!({"from_pane":id})).err(), Some("unsupported_kind"));
+        assert_eq!(runner::method(&st, "harness.start", &json!({"pane":id})).unwrap_err(), "unsupported_kind");
         let m = bus::Msg { id:"test".into(), from:0, from_name:"remote".into(), to:id, to_name:"commandcode-1".into(), body:"do not execute".into(), reply_to:None, hop:0, is_reply: false, at:std::time::SystemTime::now(), tag: Default::default() };
-        assert_eq!(try_send(&st, m, true, true)["reason"], "unsupported_kind");
+        // TECH 76.8: structured panes take messages now; the usual rules still apply first (other workspace = refused)
+        assert_eq!(try_send(&st, m, true, true)["reason"], "acl_denied");
         assert!(backend(&pane).unwrap().data.lock().unwrap().requests.is_empty());
+    }
+
+    #[test]
+    fn a_message_that_meets_a_run_the_user_just_started_goes_back_to_the_queue() {
+        let st = state(); let (id, pane) = pane(&st);
+        backend(&pane).unwrap().data.lock().unwrap().active = true;
+        let m = bus::Msg { id:"race".into(), from:0, from_name:"remote".into(), to:id, to_name:"commandcode-1".into(), body:"x".into(), reply_to:None, hop:0, is_reply: false, at:std::time::SystemTime::now(), tag: Default::default() };
+        assert!(super::super::deliver(&st, &m, &pane));
+        let eng = st.engine.lock().unwrap();
+        let q = eng.queues.get(&id).unwrap();
+        assert!(q.len() == 1 && q[0].msg.id == "race" && !q[0].approved, "must be decided again: access can change while it waits");
     }
 
     #[test]

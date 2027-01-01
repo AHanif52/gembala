@@ -7,7 +7,7 @@
   "build": {
     "beforeDevCommand": "npm run sidecar && npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run sidecar && npm run build",
+    "beforeBuildCommand": "npm run sidecar && npm run chat && npm run build",
     "frontendDist": "../build"
   },
   "app": {
@@ -54,7 +54,8 @@
     "macOS": {
       "signingIdentity": "Gembala Dev",
       "files": {
-        "Helpers/Gembala Daemon.app": "binaries/Gembala Daemon.app"
+        "Helpers/Gembala Daemon.app": "binaries/Gembala Daemon.app",
+        "Helpers/Gembala Chat.app": "binaries/Gembala Chat.app"
       }
     },
     "icon": [

@@ -5,6 +5,7 @@
   import Icon, { type IconName } from "$lib/Icon.svelte";
   import NeedStrip from "$lib/NeedStrip.svelte";
   import NeedPage from "$lib/NeedPage.svelte";
+  import type { NoteRow } from "$lib/notice";
   import SideFoot, { type FootProps } from "$lib/SideFoot.svelte";
   import type { NeedRow } from "$lib/attention";
   import { live as runLive, type Snap } from "$lib/harness";
@@ -19,13 +20,16 @@
   import { noteLines, upgradeCmd, type Upd } from "$lib/update";
 
   let {
-    wss = $bindable(), editing = $bindable(), updOpen = $bindable(),
+    wss = $bindable(), editing = $bindable(), updOpen = $bindable(), bell = $bindable(), notes,
     at, meta, hosts, hostGroups, hostState, hostTry, hostUpd, hostEdit = $bindable(), runs, needList, order, rtabs, showKey, previews, showPreview, labels, loads, loadOpen, dragging,
-    latestHelper, helperTip, asking, mdPane, simple, full, now, upd, updNew, appVer, width, foot, fn, compact = false, show, needOnly = $bindable(false),
+    latestHelper, helperTip, asking, mdPane, simple, full, now, upd, updNew, appVer, width, foot, fn, chat = false, compact = false, show, needOnly = $bindable(false),
   }: {
     wss: Ws[];
     editing: { kind: "tab" | "ws" | "pane"; id: string; value: string } | null;
     updOpen: boolean;
+    /// FR-128: the bell opens the Notifikasi page on its Riwayat tab; `notes` = the daemon's history
+    bell: boolean;
+    notes: NoteRow[];
     at: { ws: number; tab: number };
     meta: Record<number, any>;
     hosts: Host[];
@@ -58,6 +62,8 @@
     width: number;
     foot: FootProps;
     fn: Record<string, (...a: any[]) => any>; // the page's own functions; they never change
+    /// Gembala Chat: agents only (fn.shownTabs), its name in the corner, an empty workspace starts a conversation
+    chat?: boolean;
     compact?: boolean; // FR-129 Ringkas (pen 197): one line per agent, no open card
     show: SideShow; // FR-129 (2): CPU/RAM, model and context, allowance rings
     needOnly?: boolean; // FR-129 (2): only what waits for the user (and the tab on screen)
@@ -69,8 +75,9 @@
     acctOf, addHostWorkspace, addWorkspace, agentLabel, ago, asDot, boxDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
     hostClick, hostLine, hostMenu, hostOld, hostShown, renameHost,
     dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostName, jumpTo, needCountIn, needIcon,
+    noteTitle, noteWho, noteText, openNote, seeNotes, noteMark,
     needSub, needTitle, needWho, newTab, newTask, openFlow, openLoad, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowEnd, rowParams, saveEdit, sendNow,
-    showRecipe, sideMenu, skipUpdate, splitOf, startDrag, startHelperDrag, stat, tabMenu, tabStatus, title, wsMenu, wsPane,
+    newChat, shownTabs, showRecipe, sideMenu, skipUpdate, splitOf, startDrag, startHelperDrag, stat, tabMenu, tabStatus, title, wsMenu, wsPane,
   } = fn;
   const ws = $derived(wss[at.ws]);
   const needSet = $derived(new Set(needList.map((r) => r.pane).filter((p): p is number => p !== null)));
@@ -85,7 +92,7 @@
   /// Ringkas head (pen 197): an icon per state instead of its word
   const HEAD_ICON: Record<string, IconName> = { need: "hand", work: "pulse", done: "check", stuck: "timer", cut: "cut" };
   const stateOf = (p: number) => paneState({ status: stat(p), limit: !!meta[p]?.limit, cut: paneCut(p) });
-  const head = $derived(statusCounts(wss.flatMap((w) => w.tabs.flatMap((t) => panes(t.tree))).filter((p) => meta[p]).map(stateOf)));
+  const head = $derived(statusCounts(wss.flatMap((w) => (shownTabs(w) as Tab[]).flatMap((t) => panes(t.tree))).filter((p) => meta[p]).map(stateOf)));
   const pc = (n: number | null) => (n === null ? "" : `${Math.round(n)}%`);
   /// "2 working, 1 done": the helpers that don't need a look, in one line
   const calm = (kids: Tab[]) => statusCounts(kids.map((k) => stateOf(k.focus))).counts.map((c) => tt(`side.n.${c.word}`, { n: c.n })).join(", ");
@@ -121,6 +128,7 @@
   {@const sub = ps.length > 1 ? ttn("side.panes", ps.length) : code(p, name)}
   {@const text = labels[p] && labels[p] !== name ? labels[p] : showPreview ? (previews[p] ?? "") : ""}
   {@const ti = w.tabs.indexOf(t)}
+  {@const nm = card || sp ? null : noteMark(p)}
   <button class="tab {t.color ?? ''}" class:on={card || (compact && on && !sp)} class:card data-wi={wi} data-ti={ti} data-k={t.id}
     class:lift={(dragging?.kind === "tab" && dragging.wi === wi && dragging.ti === ti) || (dragging?.kind === "ws" && dragging.wi === wi)}
     title={tip(p, name, w.root, helper ? tt("helper.shortcut", { next: combo("tab.helper.next"), prev: combo("tab.helper.prev") }) : (o.key ?? ""))}
@@ -133,7 +141,7 @@
         <AgentBox agent={ag} icon={ps.length > 1 ? "columns" : "terminal"} dot={ag || ps.length > 1 || o.dot !== "idle" ? boxDot(p, o.dot) : ""} big={card} off={paneCut(p)} />
         <span class="names" class:off={paneCut(p)}>
           <span class="name">{#if hasGridOf(t)}<span class="gico" title={tt("grid.tabTip")}><Icon name="grid" size={10} /></span>{/if}<b>{name}</b>{#if t.pinned}<span class="tmark" title={tt("side.pinned")}><Icon name="pin" size={10} /></span>{/if}{#if muted(t, now)}<span class="tmark" title={tt("side.muted")}><Icon name="bellOff" size={10} /></span>{/if}{#if mdPane !== null && ps.includes(mdPane)}<span class="md-dot">● md</span>{/if}</span>
-          {#if card}<span class="code">{[simple ? (ag ? agentLabel(p) : "") : sub, acctOf(p)].filter(Boolean).join(" · ")}</span>{:else if sub && !compact}<span class="code">{sub}</span>{/if}
+          {#if card}<span class="code">{[simple ? (ag ? agentLabel(p) : "") : sub, acctOf(p)].filter(Boolean).join(" · ")}</span>{:else if nm && !compact}<span class="code nm {nm.kind}">{nm.text}</span>{:else if sub && !compact}<span class="code">{sub}</span>{/if}
         </span>
         {#if o.link}<span class="away" role="img" title={tt("rel.link", { from: o.link.from, to: o.link.to })} aria-label={tt("rel.link", { from: o.link.from, to: o.link.to })}><Icon name={o.link.host && o.link.to === tt("host.thisMac") ? "laptop" : "server"} size={11} /></span>{/if}
         {#if o.subs}<span class="away" title={ttn("rel.subagents", o.subs)}><Icon name="bot" />{o.subs}</span>{/if}
@@ -143,7 +151,8 @@
             onpointerdown={(e) => e.stopPropagation()} ondblclick={(e) => e.stopPropagation()} onclick={toggle} onkeydown={(e) => (e.key === "Enter" || e.key === " ") && toggle(e)}>{o.kids}<Icon name={o.open ? "down" : "right"} size={10} /></span>
         {/if}
         <span class="end">
-          {#if !sp}{@render status(rowEnd(p))}{/if}
+          {#if nm}<span class="nmt">{new Date(nm.at * 1000).toLocaleTimeString(loc(), { hour: "2-digit", minute: "2-digit" })}</span>
+          {:else if !sp}{@render status(rowEnd(p))}{/if}
           {#if card && o.key && !simple}<span class="key">{o.key}</span>{/if}
         </span>
         <span class="x" role="button" tabindex="-1" aria-label={tt("side.closeTab", { name })}
@@ -168,7 +177,7 @@
 <aside class="side" aria-label={tt("menu.tab")} style:width="{width}px" style:--side-w="{width}px" class:dragging={!!dragging} class:full={full || !isMac} class:compact
   oncontextmenu={sideClick}>
   <!-- transparent title bar: window button area + window drag -->
-  <div class="drag" data-tauri-drag-region></div>
+  <div class="drag" data-tauri-drag-region>{#if chat}<b class="app" data-tauri-drag-region>Chat</b>{/if}</div>
   {#if head.bars.length}
     <div class="herd">
       <div class="bars" aria-hidden="true">{#each head.bars as b, i (i)}<i class={b}></i>{/each}</div>
@@ -222,6 +231,7 @@
         {#if (w.host ?? "") === g.key}
           {@const liftWs = dragging?.kind === "ws" && dragging.wi === wi}
           {@const need = needCountIn(wi)}
+          {@const failed = w.collapsed ? w.tabs.filter((t) => noteMark(t.focus)?.kind === "failed").length : 0}
           <div class="wsg" class:target={dragging?.kind === "tab" && dragging.over.wi === wi && dragging.wi !== wi}>
             <!-- FR-44: click the title = expand/collapse; rename through right click or the palette -->
             <div class="ws" data-wi={wi} data-k="{w.id}:h" class:lift={liftWs}
@@ -240,13 +250,14 @@
                     <span class="wsgit" title={tt("ws.git", { branch: g.branch, files: g.files ?? 0, ahead: g.ahead ?? 0, behind: g.behind ?? 0 })}><span class="br">{g.branch}</span>{#if g.files}<span>{ttn("side.files", g.files)}</span>{/if}{#if g.ahead}<span>↑{g.ahead}</span>{/if}{#if g.behind}<span>↓{g.behind}</span>{/if}</span>
                   {/if}
                 {:else if w.collapsed && simple}
-                  <span class="wsgit">{ttn("side.tabs", w.tabs.length)}</span>
+                  <span class="wsgit">{ttn("side.tabs", shownTabs(w).length)}</span>
                 {/if}
                 <span class="wsend">
                   {#if w.collapsed && heavy(w) >= 20}<span class="hot"><Icon name="cpu" size={11} />{pc(heavy(w))}</span>{/if}
                   {#if need}<span class="need" title={tt("need.inWs", { n: need })}><Icon name="hand" size={11} />{need}</span>{/if}
+                  {#if failed}<span class="nfail">{tt("side.failedN", { n: failed })}</span>{/if}
                   <!-- FR-44: a folded workspace still shows who is in it and what they are doing -->
-                  {#if w.collapsed && !simple && !compact}{#each w.tabs.slice(0, 4) as t (t.id)}{@const st = tabStatus(t)}<span class="mini-a" title={title(t)}><AgentBox agent={paneAgent(t.focus)} dot={paneAgent(t.focus) || st ? boxDot(t.focus, asDot(st)) : ""} off={paneCut(t.focus)} /></span>{/each}{#if w.tabs.length > 4}<span>+{w.tabs.length - 4}</span>{/if}{/if}
+                  {#if w.collapsed && !simple && !compact}{@const minis = failed ? 2 : 4}{@const vis = shownTabs(w) as Tab[]}{#each vis.slice(0, minis) as t (t.id)}{@const st = tabStatus(t)}<span class="mini-a" title={title(t)}><AgentBox agent={paneAgent(t.focus)} dot={paneAgent(t.focus) || st ? boxDot(t.focus, asDot(st)) : ""} off={paneCut(t.focus)} /></span>{/each}{#if vis.length > minis}<span>+{vis.length - minis}</span>{/if}{/if}
                   <!-- FR-52: new tab in THIS workspace; right click/Option = pick a profile -->
                   <button class="wsadd" title={tt("side.newTabTip", { name: w.name })} aria-label={tt("side.newTabAria", { name: w.name })}
                     onpointerdown={(e) => e.stopPropagation()}
@@ -257,8 +268,8 @@
               {/if}
             </div>
             {#if !w.collapsed}
-              {#if !w.tabs.length}
-                <button class="quiet" data-wi={wi} data-k="{w.id}:e" class:lift={liftWs} onclick={() => newTab(undefined, wi)}><Icon name="plus" />Tab</button>
+              {#if !shownTabs(w).length}
+                <button class="quiet" data-wi={wi} data-k="{w.id}:e" class:lift={liftWs} onclick={() => (chat ? newChat(wi) : newTab(undefined, wi))}><Icon name="plus" />{chat ? tt("chatStart.begin") : "Tab"}</button>
               {/if}
               {#each helperRows(w) as row (`${row.kind}:${row.tab.id}:${row.pane ?? ""}`)}
                 {@const t = row.tab as Tab}
@@ -382,13 +393,30 @@
     </span>
   </div>
 {/if}
-{#if needAll && needList.length}
-  <NeedPage rows={needList} left={width} nextKey={combo("pane.attention.next")} titleOf={needTitle} whoOf={needWho} iconOf={needIcon} {dotOf}
-    paramsOf={rowParams} ageOf={(at) => ago(now - at)} onneed={goNeed} onsend={sendNow} onclose={() => (needAll = false)} />
+{#if needAll || bell}
+  <NeedPage tab={bell ? "history" : "need"} rows={needList} {notes} left={width} nextKey={combo("pane.attention.next")} titleOf={needTitle} whoOf={needWho} iconOf={needIcon} {dotOf}
+    paramsOf={rowParams} ageOf={(at) => ago(now - at)} {noteTitle} {noteWho} {noteText} onneed={goNeed} onsend={sendNow} onnote={openNote}
+    onseeall={() => seeNotes()} ontab={(t) => ((bell = t === "history"), (needAll = t === "need"))} onclose={() => ((needAll = false), (bell = false))} />
 {/if}
 {#if !compact}<div class="sidegrip" style:left="{width - 3}px" onpointerdown={dragSide} role="separator" aria-orientation="vertical" aria-label={tt("side.width")}></div>{/if}
 
 <style>
+  /* FR-128 pen 189: an unseen done/failed sticks to the row */
+  .code.nm.done {
+    color: var(--tx-green);
+  }
+  .code.nm.failed,
+  .nfail {
+    color: var(--tx-red);
+  }
+  .nmt,
+  .nfail {
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .nmt {
+    color: var(--muted);
+  }
   .sidegrip {
     position: fixed;
     top: 0;
@@ -428,6 +456,14 @@
     position: absolute;
     inset: 0 0 auto 0;
     height: 36px;
+  }
+  /* Gembala Chat says which app this is, right of the window buttons */
+  .app {
+    position: absolute;
+    top: 10px;
+    left: 80px;
+    font-size: 13px;
+    font-weight: 600;
   }
   .list {
     display: flex;

@@ -1,12 +1,23 @@
 <script lang="ts">
-  // FR-119 pen 110: everything waiting for the user on one page, grouped the way the strip orders it (attention.ts):
-  // 1 the agent stopped, 2 a message waits for approval, 3 a run waits at a gate. Same rows and actions as NeedStrip.
+  // FR-128 pen 190 (TECH 77.3): the Notifikasi page, two tabs. "Nunggu lu" = FR-119 pen 110: everything waiting for the
+  // user, grouped the way the strip orders it (attention.ts): 1 the agent stopped, 2 a message waits for approval, 3 a run
+  // waits at a gate; same rows and actions as NeedStrip. "Riwayat" = the daemon's history (notes.list), replacing the
+  // old bell panel.
   import AgentBox from "./AgentBox.svelte";
   import type { NeedRow } from "./attention";
-  import { t, tOr } from "./i18n/state.svelte";
+  import { noteGroups, type NoteRow } from "./notice";
+  import { loc, t, tOr } from "./i18n/state.svelte";
   import type { Key } from "./i18n";
 
-  let { rows, left, nextKey, titleOf, whoOf, iconOf, dotOf, paramsOf, ageOf, onneed, onsend, onclose }: {
+  let { tab, rows, notes, left, nextKey, titleOf, whoOf, iconOf, dotOf, paramsOf, ageOf, noteTitle, noteWho, noteText, onneed, onsend, onnote, onseeall, ontab, onclose }: {
+    tab: "need" | "history";
+    notes: NoteRow[];
+    noteTitle: (n: NoteRow) => string;
+    noteWho: (n: NoteRow) => string;
+    noteText: (n: NoteRow) => string;
+    onnote: (n: NoteRow) => void;
+    onseeall: () => void;
+    ontab: (tab: "need" | "history") => void;
     rows: NeedRow[];
     left: number;
     nextKey: string;
@@ -24,16 +35,47 @@
   const groups = $derived([1, 2, 3].map((g) => ({ g, rows: rows.filter((r) => r.group === g) })).filter((x) => x.rows.length));
   const actText = (r: NeedRow) => (r.group === 1 ? t("need.answerBtn") : tOr(`need.act.${r.kind === "stuck" ? "enter" : r.act}`, t("need.act.open")));
   const act = (r: NeedRow) => (r.act === "send" ? onsend(r) : (onclose(), onneed(r)));
+  const unseen = $derived(notes.filter((n) => !n.seen).length);
+  const history = $derived(noteGroups(notes, Date.now()));
+  const hhmm = (s: number) => new Date(s * 1000).toLocaleTimeString(loc(), { hour: "2-digit", minute: "2-digit" });
+  const DOT: Record<string, string> = { done: "done", failed: "stuck", approve: "approve" };
 </script>
 
 <svelte:window onkeydown={(e) => e.key === "Escape" && (e.preventDefault(), onclose())} />
 
-<section class="needpage" style:left="{left}px" aria-label={t("need.pageTitle", { n: rows.length })}>
+<section class="needpage" style:left="{left}px" aria-label={t("bell.title")}>
   <header>
-    <span><h2>{t("need.pageTitle", { n: rows.length })}</h2><small>{t("need.pageSub")}</small></span>
-    <span class="keys">{nextKey} <small>{t("need.nextWord")}</small></span>
+    <span><h2>{t("bell.title")}</h2><small>{t(tab === "need" ? "need.pageSub" : "notif.sub")}</small></span>
     <button class="x" onclick={onclose} aria-label={t("common.close")}>×</button>
   </header>
+  <div class="bar">
+    <span class="tabs" role="tablist">
+      <button role="tab" aria-selected={tab === "need"} class:on={tab === "need"} onclick={() => ontab("need")}>{t("notif.tabNeed")} <b>{rows.length}</b></button>
+      <button role="tab" aria-selected={tab === "history"} class:on={tab === "history"} onclick={() => ontab("history")}>{t("notif.tabHistory")} <b>{unseen}</b></button>
+    </span>
+    {#if tab === "need"}<span class="keys">{nextKey} <small>{t("need.nextWord")}</small></span>
+    {:else if unseen}<button class="go" onclick={onseeall}>{t("bell.markAll")}</button>{/if}
+  </div>
+  {#if tab === "history"}
+    {#each history as grp (grp.g)}
+      <h3>{t(`notif.g.${grp.g}` as Key)}</h3>
+      <div class="list">
+        {#each grp.rows as n (n.id)}
+          <button class="row txtrow" class:seen={n.seen} onclick={() => onnote(n)}>
+            <AgentBox agent={n.agent} dot={n.seen ? "" : (DOT[n.kind] ?? "blocked")} />
+            <span class="txt">
+              <span><b>{noteTitle(n)}</b> <small>{noteWho(n)}</small></span>
+              <small class:bad={n.kind === "failed"}>{noteText(n)}</small>
+            </span>
+            {#if !n.seen}<i class="new" aria-label={t("notif.new")}></i>{/if}
+            <span class="age">{hhmm(n.at)}</span>
+          </button>
+        {/each}
+      </div>
+    {:else}
+      <p class="empty">{t("bell.empty")}</p>
+    {/each}
+  {:else}
   {#each groups as grp (grp.g)}
     <h3>{t(`need.g${grp.g}` as Key)}</h3>
     <div class="list">
@@ -49,7 +91,10 @@
         </div>
       {/each}
     </div>
+  {:else}
+    <p class="empty">{t("notif.noNeed")}</p>
   {/each}
+  {/if}
 </section>
 
 <style>
@@ -145,6 +190,64 @@
     font-size: 12px;
     white-space: nowrap;
     cursor: pointer;
+  }
+  .bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 18px;
+  }
+  .tabs {
+    display: inline-flex;
+    padding: 2px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+  .tabs button {
+    padding: 4px 12px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    color: var(--muted);
+    font: inherit;
+    cursor: pointer;
+  }
+  .tabs button b {
+    margin-left: 4px;
+    font-weight: 500;
+  }
+  .tabs button.on {
+    background: var(--fg);
+    color: var(--bg);
+  }
+  .txtrow {
+    width: 100%;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .txtrow:hover {
+    background: color-mix(in srgb, var(--line) 45%, transparent);
+  }
+  .txtrow.seen b {
+    color: var(--muted);
+  }
+  .bad {
+    color: var(--tx-red) !important;
+  }
+  .new {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--tx-blue);
+  }
+  .empty {
+    margin: 24px 0;
+    color: var(--muted);
   }
   .go.need {
     border-color: var(--need-btn);

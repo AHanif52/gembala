@@ -562,6 +562,8 @@ fn snapshot(st: &State, l: &Live) -> Value {
         "halt": halt, "halt_step": halt_step, "round": l.run.round, "max_rounds": l.run.recipe.max_rounds, "steps": steps, "criteria": criteria, "trace": trace, "plan_unchanged": plan_unchanged,
         "accepted": l.run.accepted, "accepted_stale": accepted_stale,
         "panes": l.opened,
+        // FR-128 (TECH 77.3): a failed shell stage's pop up names the command
+        "test": l.test,
     })
 }
 
@@ -588,7 +590,6 @@ pub fn task_rows(st: &State) -> Vec<Value> {
 
 fn save(st: &State, l: &Live) {
     let mut v = snapshot(st, l);
-    v["test"] = json!(l.test);
     v["skip_shell"] = json!(l.skip_shell);
     let _ = config::write_atomic(&l.dir.join("run.json"), format!("{v}\n").as_bytes());
 }
@@ -982,9 +983,7 @@ fn pane_cwd(st: &State, p: &Value) -> Option<PathBuf> {
     if let Some(c) = p["cwd"].as_str().filter(|c| c.starts_with('/')) {
         return Some(PathBuf::from(c));
     }
-    let f = st.pane(&json!({"pane": p["from_pane"]})).ok()?;
-    let pid = pty::busy(&f.terminal().ok()?.master, f.terminal().ok()?.sid).map_or(f.terminal().ok()?.sid, |(pid, _)| pid);
-    pty::cwd_of(pid).or_else(|| pty::cwd_of(f.terminal().ok()?.sid))
+    st.pane(&json!({"pane": p["from_pane"]})).ok()?.cwd()
 }
 
 fn item(check: &str, ok: bool, blocking: bool, detail: impl ToString) -> Value {
@@ -1034,7 +1033,9 @@ pub fn preflight(st: &State, p: &Value) -> Result<(Vec<Value>, Option<recipe::Re
 pub fn method(st: &Arc<State>, m: &str, p: &Value) -> Res {
     for field in ["pane", "from_pane"] {
         if let Some(id) = p[field].as_u64() {
-            st.pane(&json!({"pane":id}))?.messaging()?;
+            let pane = st.pane(&json!({"pane":id}))?;
+            // TECH 76.8: a run can start from a structured pane (its folder); stage panes stay terminal ones
+            if !(field == "from_pane" && super::structured::msg_state(&pane).is_some()) { pane.messaging()?; }
         }
     }
     match m {

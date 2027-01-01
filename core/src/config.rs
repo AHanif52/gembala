@@ -59,10 +59,7 @@ const UI: &[(&str, Kind)] = &[
     ("on_quit", Enum(&["keep", "stop"], "keep")),
     // FR-86: minutes a helper pane (FR-75) may sit quiet after its first reply before it's closed; 0 = never
     ("helper_idle_close", Int(0, 240, 15)),
-    // FR-121 (pen 155): which of the two apps shows in Applications (at least one stays on) and which one a notification
-    // opens. Saved only for now: Gembala Chat is not built yet, so nothing acts on them
-    ("chat_app", Bool(true)),
-    ("terminal_app", Bool(true)),
+    // FR-121 (pen 155, TECH 76.4 stage d): which of the two apps a notification opens (both always show in Applications)
     ("notify_opens", Enum(&["last", "chat", "terminal"], "last")),
 ];
 const CHIPS: &[&str] = &["attach", "diff", "rich_input", "cwd", "branch", "settings"];
@@ -89,6 +86,9 @@ const NOTIFY: &[(&str, Kind)] = &[
 ];
 /// FR-80: Telegram bot; token and bound chat live in telegram.json, not here (SEC-36)
 const TELEGRAM: &[(&str, Kind)] = &[("away_idle_mins", Int(1, 120, 5)), ("snippet", Bool(true)), ("snippet_off", Names), ("lines", Int(1, 30, 30))];
+/// TECH 76.9: the one-time approval of Gembala's Codex hooks: their hashes from Codex, the `gembala` they call (another
+/// path = another hash, so it's asked again), and when (unix seconds, shown in Settings)
+const CODEX: &[(&str, Kind)] = &[("hooks_trusted", Names), ("hooks_exe", Str("")), ("hooks_at", Int(0, i64::MAX, 0))];
 /// FR-82: check GitHub for a newer release (the only network use besides the Telegram bot)
 const UPDATE: &[(&str, Kind)] = &[("check", Bool(true))];
 /// FR-74: Pengaturan › Harness. Defaults for recipes that leave a value out (SEC-30 caps still apply) and the harness
@@ -103,7 +103,7 @@ const HARNESS: &[(&str, Kind)] = &[
     ("notify_blocked", Bool(true)),
     ("notify_done", Bool(true)),
 ];
-const SECTIONS: &[(&str, &[(&str, Kind)])] = &[("ui", UI), ("limits", LIMITS), ("notify", NOTIFY), ("toolbar", TOOLBAR), ("telegram", TELEGRAM), ("update", UPDATE), ("harness", HARNESS)];
+const SECTIONS: &[(&str, &[(&str, Kind)])] = &[("ui", UI), ("limits", LIMITS), ("notify", NOTIFY), ("toolbar", TOOLBAR), ("telegram", TELEGRAM), ("update", UPDATE), ("harness", HARNESS), ("codex", CODEX)];
 
 pub struct Config {
     /// Built-in profiles + `[[profile]]` entries that pass validation (FR-29). Secret references come along, values don't.
@@ -668,10 +668,8 @@ mod tests {
 
     #[test]
     fn chat_and_terminal_apps() {
-        // FR-121 pen 155: both apps on, a notification opens the last app; an unknown app falls back and is flagged
-        let c = load(None);
-        assert_eq!((c.values["ui"]["chat_app"].clone(), c.values["ui"]["terminal_app"].clone()), (json!(true), json!(true)));
-        assert_eq!(c.values["ui"]["notify_opens"], "last");
+        // FR-121 pen 155: a notification opens the last app; an unknown app falls back and is flagged
+        assert_eq!(load(None).values["ui"]["notify_opens"], "last");
         assert_eq!(load(Some("[ui]\nnotify_opens = \"chat\"\n")).values["ui"]["notify_opens"], "chat");
         let c = load(Some("[ui]\nnotify_opens = \"web\"\n"));
         assert_eq!(c.values["ui"]["notify_opens"], "last");

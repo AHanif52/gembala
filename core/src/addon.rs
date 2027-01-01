@@ -34,6 +34,8 @@ pub struct Addons {
     /// `[ui] codex_status`: Codex footer items the pane header reads (Tile.svelte). Off = the user's own
     /// `tui.status_line` from ~/.codex stays, since `-c` always wins over it
     pub codex_status: bool,
+    /// TECH 76.9: Codex hook flags with the user's approval (`profile::codex_hooks`); empty = not allowed
+    pub codex_hooks: Vec<String>,
 }
 
 /// Codex footer, passed per launch so Gembala never edits ~/.codex/config.toml (SEC-15). Item names checked in the
@@ -134,6 +136,7 @@ pub fn args(a: &Addons, agent: &str, ws: &str) -> Vec<String> {
             if a.codex_status {
                 out.extend(["-c".to_string(), CODEX_STATUS_LINE.into()]);
             }
+            out.extend(a.codex_hooks.iter().cloned());
         }
         _ => {}
     }

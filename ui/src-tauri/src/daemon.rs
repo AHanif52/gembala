@@ -189,10 +189,12 @@ fn connect_try(on_event: OnEvent, retry: bool) -> io::Result<Client> {
 }
 
 /// Daemon binary: helper app inside the bundle (release), or `gembala` next to the app binary (dev: `target/debug`).
+/// FR-121: Gembala Chat lives in `Gembala.app/Contents/Helpers/Gembala Chat.app`, so it uses the outer bundle's helper.
 pub fn daemon_exe() -> Option<PathBuf> {
     let me = std::env::current_exe().ok()?;
-    let helper = me.parent()?.parent()?.join("Helpers/Gembala Daemon.app/Contents/MacOS/gembala");
-    Some(if helper.exists() { helper } else { me.with_file_name("gembala") })
+    let helper = |contents: &std::path::Path| contents.join("Helpers/Gembala Daemon.app/Contents/MacOS/gembala");
+    let found = [me.ancestors().nth(2), me.ancestors().nth(5)].into_iter().flatten().map(helper).find(|h| h.exists());
+    Some(found.unwrap_or_else(|| me.with_file_name("gembala")))
 }
 
 /// FR-20: macOS launches the daemon helper through LaunchServices (`open`), because processes started by the app

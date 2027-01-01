@@ -305,7 +305,7 @@ fn answers_from_hook(agent: &str) -> bool {
 /// A picker or a dialog on screen is the user's business on the Mac, never the answer: numbered options under a cursor
 /// row (`❯ 1. Fable 5.1`) or the dialog's own footer. Read from the snippet that would have gone out, so scrollback above
 /// the turn can't trip it.
-fn picker_screen(snip: &str) -> bool {
+pub(super) fn picker_screen(snip: &str) -> bool {
     const FOOTERS: &[&str] = &["enter to set as default", "enter to confirm", "enter to select", "enter continue", "esc to cancel", "esc back"];
     let (mut numbered, mut cursor) = (false, false);
     for row in snip.lines() {
@@ -1231,6 +1231,7 @@ fn t(id: bool, k: &str) -> &'static str {
         "why" => ("Alasan", "Reason"),
         "done" => ("selesai", "done"),
         "working" => ("lagi kerja", "working"),
+        "cc_busy" => ("lagi kerja. Kirim lagi setelah selesai, ya.", "working. Send it again once it is done."),
         "idle" => ("nunggu perintah", "idle"),
         "password" => ("minta password", "asks for a password"),
         "password_hint" => ("Jawab di Mac; password nggak dikirim lewat HP.", "Answer it on the Mac; passwords never go through the phone."),
@@ -1813,6 +1814,8 @@ fn turn_start(rows: &[&str], typed: Option<&str>) -> usize {
 
 /// agent panes: the latest turn above the input box; shell panes: the screen as is (a `❯` zsh prompt isn't a turn)
 fn screen_snip(pane: &Pane, lines: usize) -> String {
+    // TECH 76.8: a structured pane has no screen; its last answer is the turn
+    if super::structured::msg_state(pane).is_some() { return snippet(&super::structured::last_answer(pane), lines) }
     let Ok(terminal) = pane.terminal() else { return "unsupported_kind".into() };
     let text = terminal.view.lock().unwrap().0.text();
     let agent = pane.agent_name();
@@ -2014,8 +2017,13 @@ fn last_agent(last: Option<u64>, panes: &[(u64, bool)]) -> Option<u64> {
 /// one; several = `pick` (the caller offers buttons)
 pub(super) fn checked_target(pane: Option<(u64, Arc<Pane>)>, error: &'static str) -> Result<(u64, Arc<Pane>), &'static str> {
     let (id, pane) = pane.ok_or(error)?;
-    pane.messaging()?;
+    phone_ok(&pane)?;
     Ok((id, pane))
+}
+
+/// a pane the phone can talk to: a terminal one, or a structured one (TECH 76.8: a message there starts a run)
+fn phone_ok(pane: &Pane) -> Result<(), &'static str> {
+    if super::structured::msg_state(pane).is_some() { Ok(()) } else { pane.messaging().map(drop) }
 }
 
 fn target(st: &State, b: &Bot, to: Option<To>) -> Result<(u64, Arc<Pane>), &'static str> {
@@ -2179,6 +2187,23 @@ fn progress_text(id_l: bool, name: &str, ran: u64, eta: Option<u64>, queued: boo
     s
 }
 
+/// the text reached the pane: audit, 👀, and one "⏳ working" message per pane (a follow-up keeps the same one)
+fn sent(st: &State, b: &Bot, id: u64, pane: &Pane, text: &str, msg: i64, status: &str) {
+    audit(st, pane, text);
+    *b.last.lock().unwrap() = Some(id);
+    pane.tg_ask.lock().unwrap().push(msg);
+    *pane.tg_text.lock().unwrap() = Some(text.to_string());
+    b.react(msg, "👀");
+    let fresh = {
+        let mut p = b.progress.lock().unwrap();
+        !p.contains_key(&id) && p.insert(id, (None, Instant::now())).is_none()
+    };
+    if fresh {
+        let body = progress_of(b, id, pane, status == "working");
+        let _ = b.out.try_send(Out::Progress(id, json!({"chat_id": b.chat(), "text": body, "parse_mode": "HTML", "reply_parameters": {"message_id": msg}})));
+    }
+}
+
 fn progress_of(b: &Bot, id: u64, pane: &Pane, queued: bool) -> String {
     let ran = b.started.lock().unwrap().get(&id).map_or(0, |t0| t0.elapsed().as_secs());
     let eta = median(b.turns.lock().unwrap().get(&pane.agent_name().unwrap_or_default()));
@@ -2189,6 +2214,13 @@ fn progress_of(b: &Bot, id: u64, pane: &Pane, queued: bool) -> String {
 /// `file`: a photo/file path is in the text. Claude turns a pasted image path into `[Image #N]` while the Enter of the same
 /// paste arrives, so the Enter was lost and the image waited for the next message (9 Nov); Enter goes ~1.5 s later
 fn deliver(st: &State, b: &Bot, id: u64, pane: &Pane, text: &str, msg: i64, file: bool) {
+    // TECH 76.8: a structured pane gets the text as a new run, typed as the user's; busy = said so, never steered
+    if let Some((state, _)) = super::structured::msg_state(pane) {
+        if state == "working" { return b.tell(&format!("{}: {}", pane.name.lock().unwrap(), t(b.id_lang, "cc_busy"))) }
+        let run = st.me.upgrade().map(|arc| super::structured::run(&arc, &json!({"pane": id, "requestId": format!("tg-{msg}"), "prompt": text})));
+        if !matches!(run, Some(Ok(_))) { return b.tell(t(b.id_lang, "no_pane")) }
+        return sent(st, b, id, pane, text, msg, "idle");
+    }
     let Ok(terminal) = pane.terminal() else { return b.tell("unsupported_kind") };
     let status = *pane.status.lock().unwrap();
     let pw = pty::busy(&terminal.master, terminal.sid).is_some() && pty::wants_password(&terminal.master);
@@ -2203,21 +2235,7 @@ fn deliver(st: &State, b: &Bot, id: u64, pane: &Pane, text: &str, msg: i64, file
                         let _ = type_into(st, id, pane, b"\r");
                     }
                 }
-                audit(st, pane, text);
-                *b.last.lock().unwrap() = Some(id);
-                pane.tg_ask.lock().unwrap().push(msg);
-                *pane.tg_text.lock().unwrap() = Some(text.to_string());
-                b.react(msg, "👀");
-                // one progress message per pane; a follow-up while it works keeps the same one
-                let fresh = {
-                    let mut p = b.progress.lock().unwrap();
-                    !p.contains_key(&id) && p.insert(id, (None, Instant::now())).is_none()
-                };
-                if fresh {
-                    let body = progress_of(b, id, pane, status == "working");
-                    let _ = b.out.try_send(Out::Progress(id, json!({"chat_id": b.chat(), "text": body, "parse_mode": "HTML", "reply_parameters": {"message_id": msg}})));
-                }
-                return;
+                return sent(st, b, id, pane, text, msg, status);
             }
             Err(_) => "no_pane",
         },
@@ -2276,7 +2294,7 @@ fn handle(st: &Arc<State>, b: &Bot, u: &Value) {
         In::Look(name) => match st.by_name(&name) {
             None => b.tell(t(id_l, "no_pane")),
             Some((_, pane)) => {
-                if pane.messaging().is_err() { return b.tell(t(id_l, "unsupported_kind")); }
+                if phone_ok(&pane).is_err() { return b.tell(t(id_l, "unsupported_kind")); }
                 let (n, ws_id) = (pane.name.lock().unwrap().clone(), pane.workspace.lock().unwrap().clone());
                 let ws = ws_name(&ws_id);
                 let st_txt = state_word(&pane, id_l);
@@ -2298,7 +2316,7 @@ fn handle(st: &Arc<State>, b: &Bot, u: &Value) {
             Err(k) => b.tell(t(id_l, k)),
         },
         In::Use(name) => match st.by_name(&name) {
-            Some((_, p)) if p.messaging().is_err() => b.tell(t(id_l, "unsupported_kind")),
+            Some((_, p)) if phone_ok(&p).is_err() => b.tell(t(id_l, "unsupported_kind")),
             Some((id, p)) if p.agent_name().is_some() => {
                 *b.last.lock().unwrap() = Some(id);
                 b.tell(&format!("{} {}", t(id_l, "now_to"), p.name.lock().unwrap()));

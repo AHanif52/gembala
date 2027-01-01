@@ -26,7 +26,7 @@ sha2 = "0.11.1"
 # peer pid of the socket (SEC-20): `LOCAL_PEERPID` on macOS, `SO_PEERCRED` on Linux — both from libc
 libc = "0.2.191"
 serde_json = "1.0.154"
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] } # FR-128 pen 195: menu bar icon
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 # FR-98: one path for "open a URL/folder" and "copy/paste" on every system (`open`, `pbcopy`/`pbpaste` on macOS only)

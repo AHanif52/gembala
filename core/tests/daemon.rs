@@ -311,6 +311,91 @@ fn peek_reads_screen_without_subscribing() {
     assert!(ui.events.iter().all(|e| e["event"] != "pane.output"), "peek subscribed");
 }
 
+/// FR-121 (TECH 76.3 stage a): one app asks the other to show a pane; every UI hears it, unknown apps and panes are refused
+#[test]
+fn ui_show_reaches_the_other_app() {
+    let d = start("uishow");
+    let mut chat = Cli::ui(&d);
+    let pane = chat.call("pane.create", json!({"rows": 24, "cols": 80}))["result"]["pane"].as_u64().unwrap();
+    assert_eq!(chat.call("ui.show", json!({"pane": pane, "app": "terminal"}))["result"]["others"], 0);
+    let mut term = Cli::ui(&d);
+    assert_eq!(chat.call("ui.show", json!({"pane": pane, "app": "terminal"}))["result"]["others"], 1);
+    assert_eq!(chat.call("daemon.info", json!({}))["result"]["uis"], 2);
+    let t0 = Instant::now();
+    while !term.events.iter().any(|e| e["event"] == "ui.show" && e["params"]["pane"] == pane && e["params"]["app"] == "terminal") {
+        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", term.events);
+        term.call("pane.list", json!({}));
+    }
+    assert_eq!(chat.call("ui.show", json!({"pane": pane, "app": "web"}))["error"]["code"], "bad_params");
+    assert!(chat.call("ui.show", json!({"pane": 999_999, "app": "terminal"}))["error"]["code"].is_string());
+    // a pane Chat opened is handed to Terminal
+    assert_eq!(chat.call("ui.adopt", json!({"pane": pane, "workspace": "w1", "meta": {"agent": "omp"}}))["result"]["others"], 1);
+    let t0 = Instant::now();
+    while !term.events.iter().any(|e| e["event"] == "ui.adopt" && e["params"]["pane"] == pane && e["params"]["meta"]["agent"] == "omp") {
+        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", term.events);
+        term.call("pane.list", json!({}));
+    }
+    assert_eq!(chat.call("ui.adopt", json!({"pane": pane, "workspace": "w1"}))["error"]["code"], "bad_params");
+    // FR-121 stage d: each app says when its window is in front; the last one is kept, a closed app leaves the list
+    assert_eq!(chat.call("ui.focus", json!({"app": "web", "on": true}))["error"]["code"], "bad_params");
+    chat.call("ui.focus", json!({"app": "chat", "on": true}));
+    term.call("ui.focus", json!({"app": "terminal", "on": false}));
+    let info = chat.call("daemon.info", json!({}))["result"].clone();
+    assert_eq!((info["apps"].clone(), info["focused"].clone(), info["last_app"].clone()), (json!(["chat", "terminal"]), json!(true), json!("chat")));
+    chat.call("ui.focus", json!({"app": "chat", "on": false}));
+    assert_eq!(chat.call("daemon.info", json!({}))["result"]["focused"], false);
+    // Terminal saving its layout tells Chat to reload it
+    assert!(term.call("layout.save", json!({"layout": {"workspaces": []}}))["result"].is_object());
+    let t0 = Instant::now();
+    while !chat.events.iter().any(|e| e["event"] == "layout.saved") {
+        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", chat.events);
+        chat.call("pane.list", json!({}));
+    }
+}
+
+/// FR-121 (TECH 76.12) "Tutup obrolan": only from an app's UI connection, only agent panes, only while Terminal is
+/// connected (it closes them), and a working agent only when the request names it in `busy_ok`; checked when it runs
+#[test]
+fn ui_close_checks_when_it_runs() {
+    let d = start("uiclose");
+    let mut chat = Cli::ui(&d);
+    profiles(&d, &mut chat, &sh_profile("obrol", &format!("stty -echo; '{}' token > '{}/c.token'; cat", env!("CARGO_BIN_EXE_gembala"), d.dir.display())), "obrol");
+    let agent = chat.call("pane.create", json!({"profile": "obrol", "workspace": "w"}))["result"]["pane"].as_u64().unwrap();
+    let shell = chat.call("pane.create", json!({"rows": 24, "cols": 80}))["result"]["pane"].as_u64().unwrap();
+    let path = d.dir.join("c.token");
+    let t0 = Instant::now();
+    let token = loop {
+        if let Ok(t) = std::fs::read_to_string(&path) && !t.trim().is_empty() { break t; }
+        assert!(t0.elapsed() < Duration::from_secs(10), "token missing");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut pane = Cli::connect(&d, "pane.sock");
+    assert_eq!(pane.call("hello", json!({"proto":1,"client":"cli","token":token.trim()}))["result"]["proto"], 1);
+    let close = |c: &mut Cli, panes: Value, ok: Value| c.call("ui.close", json!({"panes": panes, "busy_ok": ok}))["error"]["code"].clone();
+    // an agent can't close panes through its own channel
+    assert_eq!(close(&mut pane, json!([agent]), json!([])), "not_allowed");
+    // Terminal isn't open: nothing closes it
+    assert_eq!(close(&mut chat, json!([agent]), json!([])), "no_terminal");
+    let mut term = Cli::ui(&d);
+    term.call("ui.focus", json!({"app": "terminal", "on": false}));
+    assert_eq!(close(&mut chat, json!([agent, shell]), json!([])), "not_agent");
+    assert_eq!(close(&mut chat, json!([]), json!([])), "bad_params");
+    // the agent started working after the person saw the dialog: asked again
+    assert!(pane.call("hook", json!({"agent": "claude", "status": "working"})).get("result").is_some());
+    let t0 = Instant::now();
+    while chat.call("pane.info", json!({"pane": agent}))["result"]["status"] != "working" {
+        assert!(t0.elapsed() < Duration::from_secs(5), "status");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(close(&mut chat, json!([agent]), json!([])), "busy");
+    assert!(chat.call("ui.close", json!({"panes": [agent], "busy_ok": [agent]}))["result"].is_object());
+    let t0 = Instant::now();
+    while !term.events.iter().any(|e| e["event"] == "ui.close" && e["params"]["panes"] == json!([agent])) {
+        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", term.events);
+        term.call("pane.list", json!({}));
+    }
+}
+
 /// SEC-20 lapis 2 (TECH 21.8): on a kernel without a Landlock scope the UI channel is the path socket, and a peer that
 /// carries an injection library is refused even with the right secret (SO_PEERPIDFD pins the pid for the /proc read).
 #[cfg(target_os = "linux")]
@@ -1035,7 +1120,9 @@ fn status_dari_hook() {
     assert_eq!(e["params"]["status"], "blocked", "{e}");
     let info = &ui.call("pane.info", json!({"pane": pane}))["result"];
     assert_eq!(info["status"], "blocked");
-    assert_eq!(info["status_at"], e["params"]["status_at"]);
+    // whole seconds counted back from now, so two reads of the same moment can differ by one
+    let at = |v: &Value| v["status_at"].as_u64().unwrap();
+    assert!(at(info).abs_diff(at(&e["params"])) <= 1, "{info} {e}");
     // a process outside a pane can't change anyone's status
     let mut outsider = Cli::connect(&d, "pane.sock");
     assert_eq!(outsider.call("hello", json!({"proto": 1}))["error"]["code"], "not_a_pane");
@@ -1103,7 +1190,9 @@ fn turn_keeps_the_last_agent_message_as_its_summary() {
     let hook = |ev: &str, body: &str| format!("printf '%s' '{body}' | '{exe}' hook claude {ev}\n");
     let msg = r#"{"last_assistant_message":"Dock cuma memantul saat butuh izin.\n\nToken ghp_abcdefghijklmnopqrstuvwxyz0123456789 jangan bocor."}"#;
     let fake = cfg.join("turn-claude.sh");
-    std::fs::write(&fake, format!("#!/bin/sh\ncd '{}'\n{}sleep 1\necho one > a.txt\n{}sleep 1\n{}sleep 1\necho two > b.txt\n{}sleep 60\n", repo.display(), hook("prompt", "{}"), hook("stop", msg), hook("prompt", "{}"), hook("stop", "{}"))).unwrap();
+    // 3 s before each change: the snapshot at the turn's start is queued, and on a busy machine it can come after 1 s
+    // (the change is then already in it, and a turn that changed nothing isn't kept)
+    std::fs::write(&fake, format!("#!/bin/sh\ncd '{}'\n{}sleep 3\necho one > a.txt\n{}sleep 1\n{}sleep 3\necho two > b.txt\n{}sleep 60\n", repo.display(), hook("prompt", "{}"), hook("stop", msg), hook("prompt", "{}"), hook("stop", "{}"))).unwrap();
     std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     profiles(&d, &mut ui, &format!("[[profile]]\nid = \"claude\"\ncommand = {}\n", json!(fake)), "turn-claude");
     let pane = ui.call("pane.create", json!({"profile": "claude", "workspace": "w"}))["result"]["pane"].as_u64().unwrap();
@@ -1120,6 +1209,96 @@ fn turn_keeps_the_last_agent_message_as_its_summary() {
     assert_eq!(turns[0]["summary"], "", "{turns}");
     let first = turns[1]["summary"].as_str().unwrap();
     assert!(first.starts_with("Dock cuma memantul saat butuh izin. Token ") && !first.contains("ghp_abc") && !first.contains('\n'), "{first}");
+}
+
+/// FR-128 stage 1 (TECH 77.2): a status change lands in the status log; a notification is noted once per event (the
+/// second app gets `fresh = false`), kept on disk 0600 with no task label, marked seen; mute is held and reported; the
+/// away time follows `ui.focus`.
+#[test]
+fn fr128_notes_status_log_and_mute() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = start("fr128");
+    let mut ui = Cli::ui(&d);
+    let exe = env!("CARGO_BIN_EXE_gembala");
+    let cfg = d.dir.join("cfg");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let fake = cfg.join("fr128-claude.sh");
+    std::fs::write(&fake, format!("#!/bin/sh\nprintf '\\033]2;rahasia tugas\\007'\nprintf '%s' '{{}}' | '{exe}' hook claude prompt\nsleep 60\n")).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+    profiles(&d, &mut ui, &format!("[[profile]]\nid = \"claude\"\ncommand = {}\n", json!(fake)), "fr128-claude");
+    let pane = ui.call("pane.create", json!({"profile": "claude", "workspace": "w"}))["result"]["pane"].as_u64().unwrap();
+    let t0 = Instant::now();
+    loop {
+        let log = ui.call("status.log", json!({"since": 0}))["result"].clone();
+        if log.as_array().unwrap().iter().any(|r| r["pane"] == pane && r["status"] == "working" && r["agent"] == "claude") {
+            break;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(20), "status.log: {log}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    // the notification ref: the same status_seq in the pane.status event and in pane.infos
+    let ev_seq = ui.events.iter().rev().find(|e| e["event"] == "pane.status" && e["params"]["pane"] == pane).map(|e| e["params"]["status_seq"].clone());
+    let infos = ui.call("pane.infos", json!({"panes": [pane]}))["result"].clone();
+    let row = infos[pane.to_string()].clone();
+    assert!(row["status_seq"].as_u64().is_some_and(|n| n > 0) && ev_seq.as_ref().is_none_or(|s| *s == row["status_seq"]), "{row} {ev_seq:?}");
+    let add = |ui: &mut Cli, kind: &str, rf: Value| ui.call("notes.add", json!({"pane": pane, "kind": kind, "reason": "permission", "ref": rf}));
+    let first = add(&mut ui, "permission", json!(4))["result"].clone();
+    assert_eq!(first["fresh"], true, "{first}");
+    // the other app noting request 4 = the same row; request 5 a few seconds later = a new one
+    assert_eq!(add(&mut ui, "permission", json!(4))["result"], json!({"id": first["id"], "fresh": false}));
+    assert_eq!(add(&mut ui, "permission", json!(5))["result"]["fresh"], true);
+    assert_eq!(add(&mut ui, "nope", json!(6))["error"]["code"], "bad_params");
+    assert_eq!(add(&mut ui, "approve", json!("bukan kode"))["error"]["code"], "bad_params");
+    assert_eq!(ui.call("notes.add", json!({"pane": pane, "kind": "done", "reason": "ada teks bebas"}))["error"]["code"], "bad_params");
+    let rows = ui.call("notes.list", json!({}))["result"].clone();
+    assert_eq!((rows.as_array().map(Vec::len), &rows[0]["ref"], &rows[0]["seen"]), (Some(2), &json!("5"), &json!(false)), "{rows}");
+    ui.call("notes.seen", json!({"all": true}));
+    assert_eq!(ui.call("notes.list", json!({}))["result"][0]["seen"], true);
+    assert!(ui.events.iter().any(|e| e["event"] == "notes.changed"));
+    let file = cfg.join("notes.jsonl");
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("rahasia"));
+    let until = ui.call("notify.mute", json!({"until": 4_000_000_000u64}))["result"]["until"].clone();
+    assert_eq!(until, 4_000_000_000u64);
+    let info = ui.call("daemon.info", json!({}))["result"].clone();
+    assert_eq!(info["mute_until"], until);
+    assert!(info["away_since"].as_u64().unwrap() > 0, "nobody in front yet: {info}");
+    ui.call("ui.focus", json!({"app": "terminal", "on": true}));
+    assert_eq!(ui.call("daemon.info", json!({}))["result"]["away_since"], 0);
+    ui.call("ui.focus", json!({"app": "terminal", "on": false}));
+    assert!(ui.call("daemon.info", json!({}))["result"]["away_since"].as_u64().unwrap() > 0);
+}
+
+/// TECH 76.3 stage d (pen 127): once a turn is kept the UI hears `pane.turns`, and git.turns already has that turn, so Chat's
+/// last checkpoint mark shows without waiting for another row
+#[test]
+fn pane_turns_event_comes_once_the_turn_is_kept() {
+    let d = start("turns-ev");
+    let mut ui = Cli::ui(&d);
+    let exe = env!("CARGO_BIN_EXE_gembala");
+    let cfg = d.dir.join("cfg");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::set_permissions(&cfg, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let repo = d.dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |a: &[&str]| assert!(std::process::Command::new("git").args(a).current_dir(&repo).status().unwrap().success());
+    git(&["init", "-q"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"]);
+    let hook = |ev: &str| format!("printf '%s' '{{}}' | '{exe}' hook claude {ev}\n");
+    let fake = cfg.join("turns-ev-claude.sh");
+    std::fs::write(&fake, format!("#!/bin/sh\ncd '{}'\n{}sleep 3\necho one > a.txt\n{}sleep 60\n", repo.display(), hook("prompt"), hook("stop"))).unwrap();
+    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    profiles(&d, &mut ui, &format!("[[profile]]\nid = \"claude\"\ncommand = {}\n", json!(fake)), "turns-ev-claude");
+    let pane = ui.call("pane.create", json!({"profile": "claude", "workspace": "w"}))["result"]["pane"].as_u64().unwrap();
+    let t0 = Instant::now();
+    while !ui.events.iter().any(|e| e["event"] == "pane.turns" && e["params"]["pane"] == pane) {
+        assert!(t0.elapsed() < Duration::from_secs(30), "no pane.turns");
+        ui.call("pane.list", json!({}));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let turns = ui.call("git.turns", json!({"pane": pane}))["result"].clone();
+    assert_eq!((turns.as_array().map(Vec::len), &turns[0]["files"]), (Some(1), &json!(1)), "{turns}");
 }
 
 /// FR-70: two turns edit a repo; the second one is previewed and restored from the UI channel (the user's file comes back,
@@ -1714,6 +1893,78 @@ fn profiles(d: &Daemon, ui: &mut Cli, toml: &str, wait_for: &str) {
 
 fn sh_profile(id: &str, script: &str) -> String {
     format!("[[profile]]\nid = \"{id}\"\ncommand = \"sh\"\nargs = [\"-c\", {}]\n", json!(script))
+}
+
+/// FR-121 (TECH 76.7): a Claude hook's chat row is kept for its pane (on disk, redacted, known kinds only) and sent to
+/// the UIs as `pane.chat`; Gembala Chat reads it back with `chat.rows`
+#[test]
+fn chat_rows_from_hooks() {
+    let d = start("chatlog");
+    let mut ui = Cli::ui(&d);
+    let g = env!("CARGO_BIN_EXE_gembala");
+    let sh = format!("stty -echo; '{g}' token > '{}/c.token'; cat", d.dir.display());
+    profiles(&d, &mut ui, &sh_profile("obrol", &sh), "obrol");
+    let pane = ui.call("pane.create", json!({"profile":"obrol", "workspace":"w"}))["result"]["pane"].as_u64().unwrap();
+    let path = d.dir.join("c.token");
+    let t0 = Instant::now();
+    let token = loop {
+        if let Ok(t) = std::fs::read_to_string(&path) && !t.trim().is_empty() { break t; }
+        assert!(t0.elapsed() < Duration::from_secs(10), "token missing");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut c = Cli::connect(&d, "pane.sock");
+    assert_eq!(c.call("hello", json!({"proto":1,"client":"cli","token":token.trim()}))["result"]["proto"], 1);
+    let secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    for chat in [json!({"who":"me","text":"halo"}), json!({"who":"tool","id":"t1","tool":"Bash","text":format!("echo {secret}")}), json!({"who":"system","text":"x"})] {
+        assert!(c.call("hook", json!({"agent":"claude","status":"working","chat":chat})).get("result").is_some());
+    }
+    // TECH 76.9: OpenCode's plugin sends a row alone (`status: chat`): accepted, no status change
+    let status = |ui: &mut Cli| ui.call("pane.list", json!({}))["result"].as_array().unwrap().iter().find(|p| p["pane"] == pane).map(|p| p["status"].clone());
+    let before = status(&mut ui);
+    assert!(c.call("hook", json!({"agent":"opencode","status":"chat","chat":{"who":"agent","text":"selesai"}})).get("result").is_some());
+    assert_eq!(status(&mut ui), before);
+    let rows = ui.call("chat.rows", json!({"pane": pane}))["result"].clone();
+    assert_eq!(rows.as_array().map(Vec::len), Some(3), "{rows}");
+    assert_eq!(rows[0]["who"], "me");
+    assert_eq!(rows[1]["tool"], "Bash");
+    assert_eq!(rows[2]["text"], "selesai");
+    assert!(!rows.to_string().contains(secret), "{rows}");
+    let t0 = Instant::now();
+    while !ui.events.iter().any(|e| e["event"] == "pane.chat" && e["params"]["pane"] == pane && e["params"]["row"]["text"] == "halo") {
+        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", ui.events);
+        ui.call("pane.list", json!({}));
+    }
+}
+
+/// TECH 76.7: a Chat message reaches Claude's prompt, but its Enter never lands in a permission dialog or in a shell
+#[test]
+fn chat_send_only_into_a_waiting_claude() {
+    let (d, mut ui, pane) = pane_with_screen("chatsend", "claude", "claude-2.1.311-fetch-esc");
+    let got = d.dir.join("got.txt");
+    let screen = |ui: &mut Cli, p: u64| String::from_utf8_lossy(&B64.decode(snapshot(&ui.call("pane.attach", json!({"pane": p})))).unwrap()).into_owned();
+    let t0 = Instant::now();
+    while !screen(&mut ui, pane).contains("Do you want to allow") {
+        assert!(t0.elapsed() < Duration::from_secs(10), "dialog not on screen");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // whatever the pane status says at this point, the dialog on screen is enough
+    assert_eq!(ui.call("chat.send", json!({"pane": pane, "text": "lanjut"}))["error"]["code"], "chat_blocked");
+
+    // a stand-in that reads one line: the message arrives once, with its Enter
+    std::fs::write(d.dir.join("run.sh"), format!("#!/bin/sh\nread -r x; printf '%s' \"$x\" > {}; sleep 30\n", got.display())).unwrap();
+    let pane = ui.call("pane.create", json!({"profile": "claude"}))["result"]["pane"].as_u64().unwrap();
+    assert!(ui.call("chat.send", json!({"pane": pane, "text": "halo claude"}))["result"].is_object());
+    let t0 = Instant::now();
+    while !std::fs::read_to_string(&got).unwrap_or_default().contains("halo claude") {
+        assert!(t0.elapsed() < Duration::from_secs(10), "message didn't arrive");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let mark = d.dir.join("ran");
+    let shell = ui.call("pane.create", json!({}))["result"]["pane"].as_u64().unwrap();
+    assert_eq!(ui.call("chat.send", json!({"pane": shell, "text": format!("touch {}", mark.display())}))["error"]["code"], "chat_no_agent");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!mark.exists(), "the message ran as a shell command");
 }
 
 /// FR-4: a custom agent that sent a hook is judged by its hooks; a quiet screen must not turn its `working` into `done`.
@@ -3083,7 +3334,8 @@ fn harness_runs_a_recipe_with_fallback_and_a_gate() {
     assert!(ui.call("harness.artifact", json!({"run": "../x", "name": "plan.md"}))["error"].is_object());
     std::fs::write(art.join("plan.md"), "x".repeat(300 << 10)).unwrap();
     let r = ui.call("harness.artifact", json!({"run": run, "name": "plan.md"}))["result"].clone();
-    assert!(r["truncated"] == true && r["text"].as_str().unwrap().len() == 256 << 10, "truncated");
+    let got = r["text"].as_str().map(str::len);
+    assert!(r["truncated"] == true && got == Some(256 << 10), "truncated {} len {got:?}", r["truncated"]);
 
     // FR-99 P3 `harness.restart`: same recipe, request, folder and test command, begins at the chosen stage with the earlier outputs
     let s = ui.call("harness.restart", json!({"run": run, "from": 1}))["result"].clone();

@@ -19,12 +19,13 @@ pub enum Kind {
 /// (`token.json`, `credentials.yaml` were readable as code before). Deliberately broad: `password-reset.md` and
 /// `tokenizer.rs` are refused too; a wrong refusal is cheaper than an opened token.
 pub fn secret(path: &Path) -> bool {
-    const KEY_EXT: &[&str] = &["pem", "key", "p12", "pfx", "jks", "keystore"];
+    const KEY_EXT: &[&str] = &["pem", "key", "p12", "pfx", "jks", "keystore", "properties"];
     const WORDS: &[&str] = &["token", "secret", "credential", "password", "passwd", "apikey", "api_key", "private"];
     let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_lowercase) else { return false };
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).unwrap_or_default();
     let stem = path.file_stem().and_then(|s| s.to_str()).map(str::to_lowercase).unwrap_or_default();
-    name.starts_with(".env") || name.starts_with("id_") || KEY_EXT.contains(&ext.as_str()) || WORDS.iter().any(|w| stem.contains(w))
+    // `.netrc` and the password files database clients keep (`.<client>pass`)
+    name.starts_with(".env") || name.starts_with("id_") || name == ".netrc" || name.starts_with('.') && name.ends_with("pass") || KEY_EXT.contains(&ext.as_str()) || WORDS.iter().any(|w| stem.contains(w))
 }
 
 pub fn kind(path: &Path) -> Option<Kind> {

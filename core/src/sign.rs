@@ -15,18 +15,25 @@ pub fn ui_requirement() -> Option<String> {
     let out = std::process::Command::new("/usr/bin/codesign").args(["-d", "-r-"]).arg(exe).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     let leaf = regex_lite::Regex::new(r#"certificate leaf = H"([0-9a-fA-F]{40})""#).ok()?.captures(&text)?.get(1)?.as_str().to_string();
-    Some(format!(r#"identifier "dev.gembala.app" and certificate leaf = H"{leaf}""#))
+    Some(format!(r#"(identifier "dev.gembala.app" or identifier "dev.gembala.chat") and certificate leaf = H"{leaf}""#))
+}
+
+/// FR-121 (TECH 76.2): the UI binaries of this install, from the daemon helper's path
+/// `X.app/Contents/Helpers/Gembala Daemon.app/Contents/MacOS/gembala`: Gembala Terminal (`X.app/Contents/MacOS/gembala-ui`)
+/// and Gembala Chat, which lives inside the same bundle (`X.app/Contents/Helpers/Gembala Chat.app/Contents/MacOS/gembala-chat`).
+#[cfg(target_os = "macos")]
+pub fn bundle_uis(daemon: &std::path::Path) -> Vec<std::path::PathBuf> {
+    daemon.ancestors().nth(5).map_or_else(Vec::new, |c| vec![c.join("MacOS/gembala-ui"), c.join("Helpers/Gembala Chat.app/Contents/MacOS/gembala-chat")])
 }
 
 /// SEC-41: the signing key alone doesn't make a UI (a process that can use the self-signed key can sign any binary with
 /// the identifier), so the peer must also be the very UI binary installed next to this daemon: its cdhash is read from
 /// the file on disk at each connect, so a UI updated by `pasang.sh` while this daemon lives still passes.
-/// Daemon: `X.app/Contents/Helpers/Gembala Daemon.app/Contents/MacOS/gembala`; UI: `X.app/Contents/MacOS/gembala-ui`.
+/// UIs: see `bundle_uis`; a peer passes when it runs one of them.
 #[cfg(target_os = "macos")]
 pub fn ui_pinned(s: &UnixStream) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
-    let Some(ui) = exe.ancestors().nth(5).map(|c| c.join("MacOS/gembala-ui")) else { return false };
-    cdhash_requirement(&ui).is_some_and(|r| peer_ok(s, &r))
+    bundle_uis(&exe).iter().filter_map(|ui| cdhash_requirement(ui)).any(|r| peer_ok(s, &r))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -89,6 +96,17 @@ mod tests {
         // the test binary isn't signed with the certificate: no requirement, the daemon only uses the secret
         assert_eq!(ui_requirement(), None);
         assert!(!ui_pinned(&a));
+    }
+
+    /// FR-121: both apps of one install, and nothing for a daemon outside a bundle
+    #[test]
+    fn bundle_uis_are_terminal_and_chat() {
+        let d = std::path::Path::new("/Applications/Gembala.app/Contents/Helpers/Gembala Daemon.app/Contents/MacOS/gembala");
+        assert_eq!(bundle_uis(d), [
+            std::path::PathBuf::from("/Applications/Gembala.app/Contents/MacOS/gembala-ui"),
+            std::path::PathBuf::from("/Applications/Gembala.app/Contents/Helpers/Gembala Chat.app/Contents/MacOS/gembala-chat"),
+        ]);
+        assert!(bundle_uis(std::path::Path::new("/tmp/gembala")).is_empty());
     }
 
     /// The pin is the cdhash of the binary: the process running that binary passes, any other cdhash doesn't.

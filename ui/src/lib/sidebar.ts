@@ -44,6 +44,14 @@ export function stageBar(run: { state: string; current: number | null; gate: num
   return { at: now + 1, marks: run.steps.map((_, i) => (all || i < now ? "done" : i === now ? "now" : "todo")) };
 }
 
+/// Gembala Chat (user's decision 1 Jan 2027): the sidebar lists agents only. A tab stays when one of its panes is an
+/// agent (`agent` also answers for a pane that ran one while Chat had it on screen), or when it owns a helper that is.
+/// The layout itself is unchanged: only what is shown.
+export function agentTabs<T extends { id: string; parent?: string; tree: Node }>(tabs: T[], agent: (pane: number) => boolean): T[] {
+  const has = (t: T) => panes(t.tree).some(agent);
+  return tabs.filter((t) => has(t) || (!t.parent && tabs.some((k) => k.parent === t.id && has(k))));
+}
+
 /// FR-129 (TECH 78.2): how big the sidebar is (folded is its own switch, so ⌘B twice comes back to this) and what it shows
 export type SideSize = "full" | "compact";
 export type SideShow = { load: boolean; model: boolean; quota: boolean };

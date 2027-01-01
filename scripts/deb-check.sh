@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # FR-98 stage 2 (TECH 21): checks a built Linux .deb.
 #   deb-check.sh contents <file.deb>  what the package ships (daemon, UI binary, desktop file, icon, polkit action)
+#                                     and that it depends on an appindicator library (FR-128 tray)
 #   deb-check.sh install  <file.deb>  clean ubuntu:24.04 container: apt install, daemon starts headless and answers
 set -euo pipefail
 mode=${1:?usage: deb-check.sh contents|install <file.deb>}
@@ -16,6 +17,11 @@ contents)
     ' (\./)?usr/share/icons/hicolor/.*/gembala-ui\.png$' ' (\./)?usr/share/polkit-1/actions/dev\.gembala\.app\.policy$'; do
     grep -Eq "$p" <<<"$list" || { echo "deb-check: missing $p" >&2; exit 1; }
   done
+  # FR-128 pen 195: the menu bar icon needs an appindicator library at run time; the bundler is meant to add it for a
+  # tray app (Tauri docs "Debian"), this proves it did
+  deps=$(dpkg-deb --field "$deb" Depends)
+  echo "Depends: $deps"
+  grep -Eq 'lib(ayatana-)?appindicator3-1' <<<"$deps" || { echo "deb-check: Depends lacks an appindicator library (tray)" >&2; exit 1; }
   ;;
 install)
   docker run --rm -v "$deb:/pkg/gembala.deb:ro" ubuntu:24.04 bash -euxc '

@@ -21,7 +21,7 @@ struct Slots(Mutex<HashMap<u64, String>>);
 
 /// The webview may only call pane methods; other human actions are added per feature.
 const ALLOWED: &[&str] =
-    &["pane.list", "pane.create", "pane.write", "pane.resize", "pane.attach", "pane.close", "pane.info", "pane.infos","pane.kill", "daemon.stop", "config.get", "config.set", "agents.detect", "daemon.info", "layout.load", "layout.save", "daemon.reset", "git.status", "git.diff", "md.read", "md.write", "dir.list", "pane.rename", "pane.agent_output", "pane.peek", "profile.save", "profile.reset", "keys.set",
+    &["pane.list", "pane.create", "pane.write", "pane.resize", "pane.attach", "pane.close", "pane.info", "pane.infos","pane.kill", "daemon.stop", "config.get", "config.set", "agents.detect", "codex.hooks", "daemon.info", "layout.load", "layout.save", "daemon.reset", "git.status", "git.diff", "md.read", "md.write", "dir.list", "pane.rename", "pane.agent_output", "pane.peek", "ui.show", "ui.adopt", "ui.close", "ui.focus", "notes.add", "notes.list", "notes.seen", "status.log", "notify.mute", "chat.rows", "chat.send", "profile.save", "profile.reset", "keys.set",
       "account.list", "account.create", "account.remove", "account.update", "git.worktree_add", "git.worktree_remove", "git.turns", "git.turn_diff", "git.turn_preview", "git.turn_restore", "git.file_preview", "git.file_restore", "git.file_commit", "ctx.compose", "msg.list", "task.list", "task.done", "msg.approve", "msg.reject", "msg.send_now", "msg.cancel", "msg.edit", "msg.resend", "msg.discard", "open.approve", "open.reject", "close.approve", "close.reject", "report.discard", "report.env", "update.status", "update.check", "msg.pause", "msg.mute", "msg.send", "pane.policy", "pane.handoff", "pane.readable", "pane.workspace",
       "addon.plugin", "addon.mcp.get", "addon.mcp.set", "addon.status", "lan.check",
       "recipe.list", "recipe.get", "recipe.approve", "recipe.delete", "recipe.duplicate", "recipe.draft_new", "recipe.draft_get", "recipe.draft_apply", "config.draft_new", "config.draft_get", "config.draft_apply", "agent_file.brief", "recipe.validate", "recipe.library", "recipe.render", "recipe.save", "recipe.step_draft_new", "recipe.step_draft_get",
@@ -606,6 +606,11 @@ fn withdraw(titles: Vec<String>) {
     #[allow(deprecated)] // the plugin's backend is the old center too; both move together
     {
         use objc2_foundation::NSUserNotificationCenter;
+        // outside an .app bundle (a bare debug binary) macOS has no center for this process: the call returns NULL
+        // and the binding panics on it, taking the app down
+        if !std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/")) {
+            return;
+        }
         let center = NSUserNotificationCenter::defaultUserNotificationCenter();
         for n in center.deliveredNotifications().iter() {
             if n.title().is_some_and(|t| titles.iter().any(|x| *x == t.to_string())) {
@@ -814,6 +819,185 @@ fn paste_text(app: tauri::AppHandle) -> Result<String, String> {
 #[tauri::command]
 fn system_lang() -> Vec<String> {
     i18n::system_langs()
+}
+
+/// FR-121 (TECH 76.3 stage a): Gembala Chat starts Gembala Terminal, the bundle it lives in
+/// (`Gembala.app/Contents/Helpers/Gembala Chat.app/Contents/MacOS/gembala-chat`); a Chat outside it has nothing to start
+#[tauri::command]
+fn open_terminal() -> Result<(), String> {
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let outer = me.ancestors().nth(6).filter(|p| p.extension().is_some_and(|e| e == "app") && p.join("Contents/Helpers/Gembala Chat.app").is_dir()).ok_or("not_nested")?;
+    let ok = std::process::Command::new("/usr/bin/open").arg(outer).status().map_err(|e| e.to_string())?.success();
+    if ok { Ok(()) } else { Err("open_failed".into()) }
+}
+
+/// FR-121 stage d (pen 155 "Chat" for notifications): Gembala Terminal starts the Gembala Chat bundle inside it
+#[tauri::command]
+fn open_chat() -> Result<(), String> {
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let chat = me.ancestors().nth(3).map(|app| app.join("Contents/Helpers/Gembala Chat.app")).filter(|c| c.is_dir()).ok_or("no_chat")?;
+    let ok = std::process::Command::new("/usr/bin/open").arg(chat).status().map_err(|e| e.to_string())?.success();
+    if ok { Ok(()) } else { Err("open_failed".into()) }
+}
+
+/// FR-121 (TECH 76.2): the same UI runs as Gembala Terminal or, under its own identifier, as Gembala Chat
+#[tauri::command]
+fn app_kind(app: tauri::AppHandle) -> &'static str {
+    if app.config().identifier == "dev.gembala.chat" { "chat" } else { "terminal" }
+}
+
+/// FR-128 pen 195 (TECH 77.3): the menu bar icon, from Gembala Terminal only (Chat alone has none). Its title is the count
+/// waiting on you (`tray_title`). A left click opens a small panel under the icon (the `tray` route); Linux sends no click
+/// events, so the menu has the same entries. The panel hides when it loses focus and is never destroyed.
+const TRAY_W: f64 = 380.0;
+const TRAY_H: f64 = 480.0;
+/// when the panel last hid (ms): the click on the icon that took its focus away must not open it again
+static TRAY_HID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// the icon's number, also what the panel adds up to ("N lainnya nunggu di Gembala")
+static TRAY_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Linux: tray-icon opens appindicator with dlopen and panics when neither library is there (installed outside the
+/// .deb), and the release build aborts on panic. Try the same two names first; without them there is no icon.
+#[cfg(target_os = "linux")]
+fn appindicator_ok() -> bool {
+    [c"libayatana-appindicator3.so.1", c"libappindicator3.so.1"]
+        .iter()
+        .any(|n| !unsafe { libc::dlopen(n.as_ptr(), libc::RTLD_LAZY) }.is_null())
+}
+#[cfg(not(target_os = "linux"))]
+fn appindicator_ok() -> bool {
+    true
+}
+
+/// where the panel goes, physical px: centred under the icon, kept inside the icon's monitor (one left of the main
+/// screen has negative x). `icon` and `mon` are (x, y, w, h); `win` is the panel's size on that monitor.
+fn panel_pos(icon: (f64, f64, f64, f64), mon: (f64, f64, f64, f64), win: (f64, f64), gap: f64) -> (f64, f64) {
+    let x = icon.0 + icon.2 / 2.0 - win.0 / 2.0;
+    let y = icon.1 + icon.3 + gap;
+    (x.clamp(mon.0, (mon.0 + mon.2 - win.0).max(mon.0)), y.clamp(mon.1, (mon.1 + mon.3 - win.1).max(mon.1)))
+}
+
+fn tray_hide<R: tauri::Runtime>(w: &tauri::WebviewWindow<R>) {
+    TRAY_HID.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+    let _ = w.hide();
+}
+
+fn tray_setup<R: tauri::Runtime>(app: &tauri::AppHandle<R>, lang: &str) -> tauri::Result<()> {
+    use tauri::menu::{MenuBuilder, MenuItemBuilder};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    let menu = MenuBuilder::new(app)
+        .item(&MenuItemBuilder::with_id("tray.panel", i18n::tr(lang, "tray.panel")).build(app)?)
+        .item(&MenuItemBuilder::with_id("tray.open", i18n::tr(lang, "tray.open")).build(app)?)
+        .build()?;
+    TrayIconBuilder::with_id("gembala")
+        .icon(tauri::include_image!("icons/tray.png"))
+        .icon_as_template(true)
+        .tooltip("Gembala")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, ev| match ev.id().as_ref() {
+            "tray.panel" => tray_panel(app, None),
+            "tray.open" => show_main(app, None),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, ev| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } = ev {
+                tray_panel(tray.app_handle(), Some(rect));
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+/// the panel under the icon (`at` = the icon's rect; none = centred, from the menu)
+fn tray_panel<R: tauri::Runtime>(app: &tauri::AppHandle<R>, at: Option<tauri::Rect>) {
+    // a click on the icon while the panel is up: its blur hid it a moment ago, so this click closes it
+    if at.is_some() && now_ms().saturating_sub(TRAY_HID.load(std::sync::atomic::Ordering::Relaxed)) < 250 {
+        return;
+    }
+    let w = match app.get_webview_window("tray") {
+        Some(w) => w,
+        None => match tauri::WebviewWindowBuilder::new(app, "tray", tauri::WebviewUrl::App("tray".into()))
+            .title("Gembala")
+            .inner_size(TRAY_W, TRAY_H)
+            .decorations(false)
+            .resizable(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .visible(false)
+            .build()
+        {
+            Ok(w) => w,
+            Err(_) => return,
+        },
+    };
+    if w.is_visible().unwrap_or(false) {
+        return tray_hide(&w);
+    }
+    // the icon's own monitor and its scale, not the panel's (it may still sit on another screen)
+    let placed = at.and_then(|r| {
+        let p = r.position.to_physical::<f64>(1.0);
+        let m = app.monitor_from_point(p.x, p.y).ok().flatten()?;
+        let scale = m.scale_factor();
+        let s = r.size.to_physical::<f64>(scale);
+        let (mp, ms) = (m.position(), m.size());
+        let mon = (mp.x as f64, mp.y as f64, ms.width as f64, ms.height as f64);
+        let (x, y) = panel_pos((p.x, p.y, s.width, s.height), mon, (TRAY_W * scale, TRAY_H * scale), 4.0 * scale);
+        w.set_position(tauri::PhysicalPosition::new(x, y)).ok()
+    });
+    if placed.is_none() {
+        let _ = w.center();
+    }
+    let _ = w.show();
+    let _ = w.set_focus();
+}
+
+/// "Buka Gembala" from the tray; with a pane, the main window moves to it (the same event a banner click sends)
+fn show_main<R: tauri::Runtime>(app: &tauri::AppHandle<R>, pane: Option<u64>) {
+    if let Some(t) = app.get_webview_window("tray") {
+        let _ = t.hide();
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+    if let Some(p) = pane {
+        let _ = app.emit_to("main", "notify-click", p);
+    }
+}
+
+/// FR-128: the count waiting on you beside the icon (macOS, Linux); Windows shows it in the tooltip
+#[tauri::command]
+fn tray_title(app: tauri::AppHandle, n: u32) {
+    TRAY_COUNT.store(n, std::sync::atomic::Ordering::Relaxed);
+    let _ = app.emit_to("tray", "tray-count", n);
+    if let Some(t) = app.tray_by_id("gembala") {
+        let _ = t.set_title((n > 0).then(|| n.to_string()));
+        let _ = t.set_tooltip(Some(if n > 0 { format!("Gembala · {n}") } else { "Gembala".into() }));
+    }
+}
+
+#[tauri::command]
+fn tray_open(app: tauri::AppHandle, pane: Option<u64>) {
+    show_main(&app, pane);
+}
+
+#[tauri::command]
+fn tray_count() -> u32 {
+    TRAY_COUNT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Esc in the panel
+#[tauri::command]
+fn tray_close(app: tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("tray") {
+        tray_hide(&w);
+    }
 }
 
 #[tauri::command]
@@ -1042,8 +1226,16 @@ pub fn run() {
         .manage(OpenedQ(Mutex::new(Opened::default())))
         // FR-40: clicking a banner = window shows + moves to its pane (notification id = pane id, see `notify_pane`).
         // ponytail: the plugin waits for clicks on one thread per banner until the banner leaves Notification Center
-        .setup(|app| {
+        .setup(move |app| {
             use tauri_plugin_notification::NotificationExt;
+            // the icon is extra: without it (no appindicator, a tray error) Gembala still opens
+            if app_kind(app.handle().clone()) == "terminal" {
+                if !appindicator_ok() {
+                    eprintln!("gembala-ui: no appindicator library, no menu bar icon");
+                } else if let Err(e) = tray_setup(app.handle(), lang0) {
+                    eprintln!("gembala-ui: menu bar icon: {e}");
+                }
+            }
             let h = app.handle().clone();
             app.notification().on_action(move |a| {
                 let Some(pane) = a.notification().map(|n| n.id()).filter(|id| a.action_id() == "tap" && *id > 0) else { return };
@@ -1065,12 +1257,23 @@ pub fn run() {
             }
         })
         // FR-46: closing the window = the UI exits (doesn't linger in the background without a window); agents keep running in the daemon (FR-20)
-        .on_window_event(|w, ev| {
-            if let tauri::WindowEvent::Destroyed = ev {
-                w.app_handle().exit(0);
+        // FR-128: the tray panel only hides (losing focus, or ⌘W), it never ends the app
+        .on_window_event(|w, ev| match ev {
+            tauri::WindowEvent::Destroyed if w.label() == "main" => w.app_handle().exit(0),
+            tauri::WindowEvent::Focused(false) if w.label() == "tray" => {
+                if let Some(t) = w.app_handle().get_webview_window("tray") {
+                    tray_hide(&t);
+                }
             }
+            tauri::WindowEvent::CloseRequested { api, .. } if w.label() == "tray" => {
+                api.prevent_close();
+                if let Some(t) = w.app_handle().get_webview_window("tray") {
+                    tray_hide(&t);
+                }
+            }
+            _ => {}
         })
-        .invoke_handler(tauri::generate_handler![daemon_call, host_check, host_names, host_install, host_forget, host_pair, host_connect, host_disconnect, quit, open_url, md_file_action, reveal_dir, shortcuts, badge, attention, forget_secret, save_paste, forget_paste, notify_pane, withdraw, pick_files, pick_folder, resolve_paths, copy_text, paste_text, shot_window, list_dir, list_commands, shell_history, git_branches, npm_scripts, proc_list, system_lang, take_opened])
+        .invoke_handler(tauri::generate_handler![daemon_call, host_check, host_names, host_install, host_forget, host_pair, host_connect, host_disconnect, quit, open_url, md_file_action, reveal_dir, shortcuts, badge, attention, forget_secret, save_paste, forget_paste, notify_pane, withdraw, pick_files, pick_folder, resolve_paths, copy_text, paste_text, shot_window, list_dir, list_commands, shell_history, git_branches, npm_scripts, proc_list, system_lang, take_opened, app_kind, open_terminal, open_chat, tray_title, tray_open, tray_count, tray_close])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|app, ev| {
@@ -1124,6 +1327,19 @@ fn on_exit(app: &tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn tray_panel_stays_on_the_icons_monitor() {
+        use super::panel_pos;
+        let (win, gap) = ((380.0, 480.0), 4.0);
+        // centred under an icon in the middle of the main screen
+        assert_eq!(panel_pos((1000.0, 0.0, 40.0, 24.0), (0.0, 0.0, 2560.0, 1440.0), win, gap), (830.0, 28.0));
+        // an icon near the right edge: the panel's right edge stops at the screen's
+        assert_eq!(panel_pos((2540.0, 0.0, 20.0, 24.0), (0.0, 0.0, 2560.0, 1440.0), win, gap), (2180.0, 28.0));
+        // a monitor left of the main one (negative x): not pushed onto the main screen
+        assert_eq!(panel_pos((-1900.0, 0.0, 40.0, 24.0), (-1920.0, 0.0, 1920.0, 1080.0), win, gap), (-1920.0, 28.0));
+        assert_eq!(panel_pos((-500.0, 0.0, 40.0, 24.0), (-1920.0, 0.0, 1920.0, 1080.0), win, gap), (-670.0, 28.0));
+    }
 
     /// FR-60: the UI, the WebKit started at the same time, the daemon, and its descendants; no other processes
     #[cfg(target_os = "macos")]

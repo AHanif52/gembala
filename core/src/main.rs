@@ -163,7 +163,7 @@ fn hook(args: &[String]) -> ExitCode {
     let mut payload = args.get(2).cloned().unwrap_or_default();
     // Claude's hook input is on stdin; omp's plugin passes a lone `-` for the same reason (its answer would otherwise
     // sit in the process arguments)
-    if agent == "claude" || payload == "-" {
+    if agent == "claude" || (agent == "codex" && event != "notify") || payload == "-" {
         use std::io::Read;
         payload.clear();
         let _ = std::io::stdin().take(64 * 1024).read_to_string(&mut payload);
@@ -180,7 +180,7 @@ fn hook(args: &[String]) -> ExitCode {
     let json = || serde_json::from_str::<serde_json::Value>(&payload).unwrap_or_default();
     let session = match agent.as_str() {
         "codex" => json()["thread-id"].as_str().map(String::from),
-        "opencode" => Some(payload.trim().to_string()).filter(|p| !p.is_empty()),
+        "opencode" if event != "chat" => Some(payload.trim().to_string()).filter(|p| !p.is_empty()),
         // FR-61: Claude `session_id` in every event, `source` in SessionStart; account folder from the hook process env
         "claude" | "commandcode" => json()["session_id"].as_str().map(String::from),
         _ => None,
@@ -190,6 +190,8 @@ fn hook(args: &[String]) -> ExitCode {
     let limit = (agent == "claude" && json()["hook_event_name"] == "StopFailure").then(|| json()["error"].as_str().map(String::from)).flatten();
     // FR-80: the turn's last answer for the Telegram "done" message, from the hook input itself (see `hook_last`)
     let last = profile::hook_last(agent, &payload);
+    // FR-121 (TECH 76.7): the same input as a row of the pane's conversation in Gembala Chat
+    let chat = profile::hook_chat(agent, event, &payload);
     let dir = std::env::var("CLAUDE_CONFIG_DIR").ok().filter(|_| agent == "claude");
     let Some(sock) = std::env::var_os("GEMBALA_SOCKET") else { return ExitCode::SUCCESS };
     let send = || -> std::io::Result<()> {
@@ -200,7 +202,7 @@ fn hook(args: &[String]) -> ExitCode {
         let mut l = String::new();
         writeln!(s, "{}", serde_json::json!({"id": 1, "method": "hello", "params": {"proto": daemon::PROTO, "client": "hook"}}))?;
         r.read_line(&mut l)?;
-        writeln!(s, "{}", serde_json::json!({"id": 2, "method": "hook", "params": {"status": status, "reply": reply, "last": last, "agent": agent, "session": session, "source": source, "dir": dir, "limit": limit}}))?;
+        writeln!(s, "{}", serde_json::json!({"id": 2, "method": "hook", "params": {"status": status, "reply": reply, "last": last, "agent": agent, "session": session, "source": source, "dir": dir, "limit": limit, "chat": chat}}))?;
         r.read_line(&mut l)?;
         Ok(())
     };
@@ -529,15 +531,15 @@ fn hand_over(h: Handoff, secret: &str) -> std::io::Result<()> {
         Handoff::Fd(fd) => writeln!(unsafe { File::from_raw_fd(fd) }, "{secret}"), // closed on drop
         Handoff::Sock(p) => {
             let mut s = std::os::unix::net::UnixStream::connect(p)?;
-            // the socket owner must be this install's UI: macOS `Gembala.app/Contents/Helpers/Gembala Daemon.app/Contents/MacOS/gembala`
-            // → `Gembala.app/Contents/MacOS/gembala-ui`; Linux/Windows side by side with the daemon binary
+            // the socket owner must be this install's UI: macOS Gembala Terminal or Gembala Chat in the same bundle
+            // (`sign::bundle_uis`); Linux/Windows side by side with the daemon binary
             let me = std::env::current_exe()?.canonicalize()?;
             #[cfg(target_os = "macos")]
-            let ui = me.ancestors().nth(5).map(|c| c.join("MacOS/gembala-ui")).and_then(|p| p.canonicalize().ok());
+            let uis: Vec<_> = sign::bundle_uis(&me).into_iter().filter_map(|p| p.canonicalize().ok()).collect();
             #[cfg(not(target_os = "macos"))]
-            let ui = me.with_file_name("gembala-ui").canonicalize().ok();
+            let uis: Vec<_> = me.with_file_name("gembala-ui").canonicalize().into_iter().collect();
             let peer = pty::proc_path(ipc::peer_pid(&s)?).and_then(|p| p.canonicalize().ok());
-            if ui.is_none() || peer != ui {
+            if !peer.as_ref().is_some_and(|p| uis.contains(p)) {
                 return Err(std::io::Error::other(format!("socket owner isn't this bundle's gembala-ui: {peer:?}")));
             }
             writeln!(s, "{secret}")?;

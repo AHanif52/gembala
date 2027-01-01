@@ -1,0 +1,78 @@
+/* Theme tokens, shared by the main window and the FR-128 tray panel (its own route). */
+:root {
+  --bg: #000000;
+  --fg: #e5e5e5;
+  --muted: #8b8b8b;
+  --line: #262626;
+  --card: #111111;
+  --side: #111111;
+  --dim: rgba(0, 0, 0, 0.25); /* dim text of an unfocused pane stays readable; the blue line on the pane head already marks focus */
+  /* FR-117: one meaning, one shade, in every panel. Components use these without a fallback; theme.test.ts checks
+     that both themes define the same tokens and that text tokens reach 4.5:1 on --bg, --side and --card */
+  --tx-red: #f87171;
+  --tx-green: #4ade80;
+  --tx-amber: #fbbf24;
+  --tx-blue: #60a5fa;
+  --tx-purple: #c084fc;
+  --tx-codex: #34d399;
+  --tx-claude: #e8835f;
+  --tx-commandcode: #ca8a04;
+  --tx-gemini: #4285f4;
+  --tx-agy: #a78bfa;
+  --dot-amber: #fbbf24; /* dots and fills that mean "needs you": 3:1 is enough there, so light keeps them orange, not brown */
+  --dot-idle: #6e6e6e;
+  /* FR-119: the sidebar's own surfaces: agent boxes and search, the tab on screen, thin lines, the "needs you" box */
+  --field: #1d1d1d;
+  --on: #242424;
+  --rail: #2c2c2c;
+  --need-bg: #2a2313;
+  --need-btn: #fbbf24;
+  --need-fg: #1a1204;
+  --accent: #3b82f6; /* borders, switches, selection; text uses --tx-blue */
+  --pri-bg: #1e3a8a;
+  --pri-line: #1d4ed8;
+  --pri-fg: #dbeafe;
+  --diff-add-bg: #165b35;
+  --diff-del-bg: #782c36;
+  /* FR-119 Saran: a secondary button is one step up from the card it sits on (pen 71: #242424 on #111, edge #2c2c2c);
+     inside a pane (timeline chips, cards) it is a borderless --field fill */
+  --btn: color-mix(in srgb, var(--fg) 9%, var(--card));
+  --btn-line: color-mix(in srgb, var(--fg) 13%, var(--card));
+}
+/* FR-119 item 6: warm gray light theme (pen T48R, T54, T56), dimmed on purpose so it doesn't glare; sidebar darker than
+   the panes. One block only: "system" is resolved to data-theme in the script, so there is no media-query copy to drift */
+:root[data-theme="light"] {
+  --bg: #e6e4e1;
+  --fg: #38373b;
+  --muted: #535055;
+  --line: #c8c5c0;
+  --card: #f4f2f0;
+  --side: #dad8d4;
+  --dim: rgba(230, 228, 225, 0.25);
+  --tx-red: #98232d;
+  --tx-green: #205a2b;
+  --tx-amber: #694700;
+  --tx-blue: #1d5290;
+  --tx-purple: #593d9b;
+  --tx-codex: #0b5543;
+  --tx-claude: #7c3c1f;
+  --tx-commandcode: #694c00;
+  --tx-gemini: #1d4f9e;
+  --tx-agy: #54399b;
+  --dot-amber: #a85a08;
+  --dot-idle: #76737a;
+  --field: #e6e4e1;
+  --on: #f4f2f0;
+  --rail: #c0bdb7;
+  --need-bg: #f0e1bf;
+  --need-btn: #e8b23e;
+  --need-fg: #1a1204;
+  --accent: #2f6db8;
+  --pri-bg: #1d5290;
+  --pri-line: #1d5290;
+  --pri-fg: #ffffff;
+  --diff-add-bg: #cfe0cc;
+  --diff-del-bg: #ecd0cc;
+  --btn: color-mix(in srgb, var(--fg) 9%, var(--card));
+  --btn-line: color-mix(in srgb, var(--fg) 13%, var(--card));
+}

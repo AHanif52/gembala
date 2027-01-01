@@ -117,11 +117,57 @@ fn parse(agent: &str, text: &str) -> Option<Vec<Value>> {
     Some(out)
 }
 
+/// `codex app-server` over stdio: `initialize`, `initialized`, then one request; its answer, within `limit`. Same
+/// handshake as usage.rs; no login files or credentials are read here. `args` come before `app-server` (`-c` flags).
+pub(super) fn codex_rpc(path: &str, args: &[String], method: &str, params: Value, home: Option<&std::path::Path>, limit: Duration) -> Option<Value> {
+    let mut c = Command::new(path);
+    c.args(args).args(["-c", "approval_policy=never", "-c", "features.plugins=false", "-s", "read-only", "-a", "never", "app-server"]);
+    pty::scrub_env(&mut c);
+    if let Some(home) = home {
+        c.env("CODEX_HOME", home);
+    }
+    c.process_group(0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = c.spawn().ok()?;
+    let mut stdin = child.stdin.take()?;
+    let stdout = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel();
+    let method = method.to_owned();
+    thread::spawn(move || {
+        let init = json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"clientInfo":{"name":"gembala", "version":env!("CARGO_PKG_VERSION")}}});
+        if writeln!(stdin, "{init}").is_err() { return; }
+        let mut sent = false;
+        for line in BufReader::new(stdout.take(BYTES)).lines().map_while(Result::ok) {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            match v["id"].as_u64() {
+                Some(1) if !sent && v.get("result").is_some() => {
+                    let ready = json!({"jsonrpc":"2.0", "method":"initialized", "params":{}});
+                    let read = json!({"jsonrpc":"2.0", "id":2, "method":method, "params":params});
+                    if writeln!(stdin, "{ready}").and_then(|_| writeln!(stdin, "{read}")).is_err() { return; }
+                    sent = true;
+                }
+                Some(2) => { let _ = tx.send(v); return; }
+                _ => {}
+            }
+        }
+    });
+    let got = rx.recv_timeout(limit).ok();
+    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL); }
+    let _ = child.wait();
+    got
+}
+
+/// TECH 76.9: `hooks/list` for `codex.hooks`
+pub(super) fn codex_call(path: &str, args: &[String], method: &str, params: Value) -> Option<Value> {
+    codex_rpc(path, args, method, params, None, LIMIT)
+}
+
 /// Bound both output and lifetime; killing the process group also closes pipes inherited by CLI helpers.
 fn probe(path: &str, agent: &str, home: Option<&std::path::Path>, limit: Duration) -> Option<Vec<Value>> {
+    if agent == "codex" {
+        return parse(agent, &codex_rpc(path, &[], "model/list", json!({"limit":200}), home, limit)?.to_string());
+    }
     let mut c = Command::new(path);
     match agent {
-        "codex" => { c.args(["-c", "approval_policy=never", "-c", "features.plugins=false", "-s", "read-only", "-a", "never", "app-server"]); }
         "omp" => { c.args(["models", "--json"]); }
         "opencode" => { c.arg("models"); }
         "gemini" => { c.args(["models", "-o", "json"]); }
@@ -130,53 +176,27 @@ fn probe(path: &str, agent: &str, home: Option<&std::path::Path>, limit: Duratio
         _ => return None,
     }
     pty::scrub_env(&mut c);
-    if let Some(home) = home {
-        // Named non-Claude accounts currently only have a Codex reader (the account loader enables Claude only).
-        if agent != "codex" { return None; }
-        c.env("CODEX_HOME", home);
+    // Named non-Claude accounts currently only have a Codex reader (the account loader enables Claude only).
+    if home.is_some() {
+        return None;
     }
-    c.process_group(0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    c.process_group(0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = c.spawn().ok()?;
-    let mut stdin = child.stdin.take()?;
     let stdout = child.stdout.take()?;
-    let rpc = agent == "codex";
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        if rpc {
-            // Same app-server handshake as usage.rs; no login files or credentials are read here.
-            let init = json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"clientInfo":{"name":"gembala", "version":env!("CARGO_PKG_VERSION")}}});
-            if writeln!(stdin, "{init}").is_err() { return; }
-            let mut sent = false;
-            for line in BufReader::new(stdout.take(BYTES)).lines().map_while(Result::ok) {
-                let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
-                match v["id"].as_u64() {
-                    Some(1) if !sent && v.get("result").is_some() => {
-                        let ready = json!({"jsonrpc":"2.0", "method":"initialized", "params":{}});
-                        let read = json!({"jsonrpc":"2.0", "id":2, "method":"model/list", "params":{"limit":200}});
-                        if writeln!(stdin, "{ready}").and_then(|_| writeln!(stdin, "{read}")).is_err() { return; }
-                        sent = true;
-                    }
-                    Some(2) => { let _ = tx.send(line); return; }
-                    _ => {}
-                }
-            }
-        } else {
-            drop(stdin);
-            let mut out = String::new();
-            if stdout.take(BYTES + 1).read_to_string(&mut out).is_ok() && out.len() <= BYTES as usize {
-                let _ = tx.send(out);
-            }
+        let mut out = String::new();
+        if stdout.take(BYTES + 1).read_to_string(&mut out).is_ok() && out.len() <= BYTES as usize {
+            let _ = tx.send(out);
         }
     });
     let start = Instant::now();
     let got = rx.recv_timeout(limit).ok();
-    let success = if rpc { got.is_some() } else {
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status.success(),
-                Ok(None) if got.is_some() && start.elapsed() < limit => thread::sleep(Duration::from_millis(10)),
-                _ => break false,
-            }
+    let success = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if got.is_some() && start.elapsed() < limit => thread::sleep(Duration::from_millis(10)),
+            _ => break false,
         }
     };
     unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL); }
@@ -247,7 +267,12 @@ mod tests {
 
     fn script(tag: &str, body: &str) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!("gbl-models-{}-{tag}", std::process::id()));
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        // Linux: a fork in another test thread can hold this process's write fd, so exec fails with ETXTBSY (as in
+        // usage.rs); `cp` writes the file that runs, so no such fd exists here
+        let src = path.with_extension("src");
+        std::fs::write(&src, format!("#!/bin/sh\n{body}\n")).unwrap();
+        assert!(Command::new("cp").arg(&src).arg(&path).status().unwrap().success());
+        std::fs::remove_file(&src).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
     }

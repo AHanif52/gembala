@@ -2,6 +2,13 @@
   // Fase 1: workspace → tab → pohon split pane (FR-1, 37, 38, 43–46, 50, 52). Tata letak disimpan daemon (FR-45).
   import { onMount, tick, untrack } from "svelte";
   import Tile from "$lib/Tile.svelte";
+  import ChatView from "$lib/ChatView.svelte";
+  import ChatStart from "$lib/ChatStart.svelte";
+  import HookChat from "$lib/HookChat.svelte";
+  import Popups from "$lib/Popups.svelte";
+  import AwaySummary from "$lib/AwaySummary.svelte";
+  import "$lib/theme.css";
+  import { turnOf } from "$lib/points";
   import AgentBox from "$lib/AgentBox.svelte";
   import StructuredPane, { forget as forgetCc } from "$lib/StructuredPane.svelte";
   import { agentOpen } from "$lib/commandcode";
@@ -10,7 +17,7 @@
 import changelog from "../../../CHANGELOG.md?raw";
 import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew";
   import Sidebar from "$lib/Sidebar.svelte";
-  import { AGENTS, GLYPH, belowOf, muteEnd, muted, shown, sideOf, type SideShow, type SideSize, type Tab, type Ws } from "$lib/sidebar";
+  import { AGENTS, GLYPH, agentTabs, belowOf, muteEnd, muted, shown, sideOf, type SideShow, type SideSize, type Tab, type Ws } from "$lib/sidebar";
   import { loadOf, sum, type Load, type Stats, type Use } from "$lib/load";
   import LoadCard from "$lib/LoadCard.svelte";
   import SideRail from "$lib/SideRail.svelte";
@@ -39,15 +46,21 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { homeDir } from "@tauri-apps/api/path";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
-  import { call, b64 } from "$lib/daemon";
+  import { call as daemonCall, b64 } from "$lib/daemon";
   import {
     dividers, neighbor, nudge, panes, place, rects, remove, replace, setRatio, split, swap, valid,
     type Arrow, type Dir, type Divider, type Node,
   } from "$lib/layout";
+  // FR-121 (TECH 76.3): Gembala Chat never closes or kills a pane (Terminal owns the layout); a pane it opens is handed
+  // to Terminal (`adoptInTerminal`). Shortcuts, menus and sidebar buttons all end up here
+  let chatApp = $state(false);
+  const TERMINAL_ONLY = ["pane.close", "pane.kill"];
+  const call: typeof daemonCall = (method, params, host) =>
+    chatApp && TERMINAL_ONLY.includes(method) ? Promise.reject("terminal_only") : daemonCall(method, params, host);
   import { safeResume, suggestion } from "$lib/resume";
   import { newer, noteLines, upgradeCmd, type Upd } from "$lib/update";
   import { cleanTitle, mentionLabel } from "$lib/label";
-  import { KINDS, actKey, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind } from "$lib/notice";
+  import { KINDS, actKey, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind, type NoteRow, type Popup, type Fail, type Lane, AWAY_MIN_S, popGone, appendDraft, fixPane, lastLines, retryable, awayLanes, deliver, rowMark, stillOpen } from "$lib/notice";
   import { frontCard, needPanes, needRows, type GateNeed, type HeldNeed, type MsgNeed, type NeedRow, type OpenNeed, type PaneNeed, type ReplyNeed, type StuckNeed } from "$lib/attention";
   import type { UsageRow } from "$lib/usage";
   import { cleanGrid, crossLink, GRID_MAX, type GridLine, gridInsert, gridLines, gridMove, gridRatio, gridRects, ownerDot, relRows, splitRows, subtabRows, type HelperDot } from "$lib/subtabs";
@@ -114,11 +127,24 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     return COLORS.reduce<string>((best, c) => (used(c) < used(best) ? c : best), FIRST);
   };
   /// agent running in the pane (from a profile or typed by hand); "" = none
+  /// TECH 76.9: CLI agents whose hooks carry the conversation to Gembala Chat
+  const HOOK_CHAT = ["claude", "opencode", "codex"];
   const agentOf = (p: number) => (AGENTS.includes(meta[p]?.busy ?? "") ? meta[p].busy! : "");
   /// the agent running in a pane by its profile name, also one typed in a shell pane ("shell-2 · Claude Code", not
   /// "· Shell"); the pane's own profile first when it is that agent (FR-87 banner, FR-101 split rows)
   /// agent of a pane: typed in a shell or the pane's own agent profile
   const paneAgent = (p: number) => agentOf(p) || (AGENTS.includes(meta[p]?.agent ?? "") ? meta[p].agent : "");
+  const chatPane = (p: number) => !!paneAgent(p) || meta[p]?.kind === "commandcode" || !!agentSeen[p];
+  /// what the sidebar, Cmd+1..9, next/previous, Cari and the head counts see: in Chat only agents
+  // FR-129 (3) pinned first, then (Chat) agents only: the one list the sidebar, ⌘1–9, next/prev, drag and the close items use
+  const shownTabs = (w: Ws) => {
+    const v = shown(w.tabs);
+    return chatApp ? agentTabs(v, chatPane) : v;
+  };
+  $effect(() => {
+    if (!chatApp) return;
+    for (const id of Object.keys(meta).map(Number)) if (paneAgent(id) && !untrack(() => agentSeen[id])) agentSeen[id] = true;
+  });
   const agentLabel = (p: number) => {
     const m = meta[p];
     if (!m) return "";
@@ -296,6 +322,44 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let restored = $state(false);
   /// FR-103: restore found no layout = a new install, where the welcome card (FR-43) stands in for this one
   let freshInstall = $state(false);
+  // FR-121 (TECH 76.2): this page is also Gembala Chat; there it never starts panes on its own, never saves the layout
+  // (tabs and splits belong to Terminal) and shows one agent's conversation instead of the terminal grid
+  const appKind = invoke<string>("app_kind").catch(() => "terminal");
+  let chatNote = $state("");
+  /// Gembala Chat (user's decision 1 Jan 2027): the sidebar lists agents only; a pane that ran an agent while Chat had it
+  /// stays listed until it closes, so it doesn't vanish when its agent quits. The layout itself is unchanged.
+  let agentSeen = $state<Record<number, true>>({});
+  /// pen 128: the start of a conversation, from the + button (with no agent on screen it shows by itself)
+  let chatStart = $state<{ wi: number; ws: number; tab: number; draft?: string } | null>(null);
+  /// the start screen belongs to the tab that was on screen when it opened: any move (click, Cmd+1..9, Cari, a pop up,
+  /// "Buka dan jawab") ends it. `chatBusy` = a pane is being made, so a second Enter doesn't open a second agent
+  const startOn = $derived(!!chatStart && chatStart.ws === at.ws && chatStart.tab === at.tab);
+  let chatBusy = $state(false);
+  $effect(() => {
+    if (chatStart && !startOn) chatStart = null;
+  });
+  let chatAgents = $state<{ id: string; agent: string; name: string }[]>([]);
+  /// FR-121: `ask` is a ui.* call answering `others`; when the other app isn't running, start it (Chat: the bundle it lives
+  /// in; Terminal: the Chat bundle inside it) and ask again once it has connected (up to ~10 s)
+  /// true = the other app took it
+  async function withOther(ask: () => Promise<any>): Promise<boolean> {
+    chatNote = "";
+    const once = () => ask().then((r) => r?.others > 0, () => false);
+    if (await once()) return true;
+    if (await invoke(chatApp ? "open_terminal" : "open_chat").then(() => true, () => false))
+      for (let i = 0; i < 20; i++) {
+        await new Promise((r) => setTimeout(r, 500));
+        if (await once()) return true;
+      }
+    chatNote = tt("chat.termClosed");
+    return false;
+  }
+  const showInTerminal = (pane: number) => withOther(() => call("ui.show", { pane, app: "terminal" }));
+  const showInChat = (pane: number) => withOther(() => call("ui.show", { pane, app: "chat" }));
+  /// FR-121 stage d, FR-128: the daemon hears which app this is and whether its window is in front (banner routing)
+  const tellFocus = () => call("ui.focus", { app: chatApp ? "chat" : "terminal", on: document.hasFocus() }).catch(() => {});
+  /// TECH 76.3 b1: a pane opened in Chat gets its tab in Terminal's layout (Chat saves none); Chat shows it meanwhile
+  const adoptInTerminal = (pane: number, workspace: string) => withOther(() => call("ui.adopt", { pane, workspace, meta: $state.snapshot(meta[pane]) }));
   function saveSeenVersion(version: string) {
     seenVersion = version;
     try { localStorage.setItem(SEEN_VERSION, version); } catch {}
@@ -350,6 +414,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const MAIN_AGENTS = ["claude", "codex", "opencode", "omp"];
   let upgrade = $state<{ daemon: string; app: string; panes: number } | null>(null); // FR-21
   let wsAsk = $state<{ wi: number; busy: number } | null>(null); // FR-44: delete a workspace that's still running
+  /// FR-121 (TECH 76.12): "Tutup obrolan" waiting for the person's OK (an agent works, or agent helpers go with it)
+  let chatClose = $state<ReturnType<typeof chatCloseOf> | null>(null);
+  let terminalOn = $state(true); // Chat: Terminal is connected (it does the closing); read when the menu opens
   let rich = $state<{ pane: number; text: string; files?: string[]; error?: string; args?: any } | null>(null); // FR-14; files = attachment chips (pen 04)
   let changes = $state<{ pane: number; diff: any; turns?: any[]; turn?: number | null; ask?: any; act?: any } | null>(null); // FR-22, FR-70, FR-23
   let mdPanel = $state<{ pane: number; path: string } | null>(null);
@@ -419,6 +486,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let helperTip = $state((() => { try { return localStorage.getItem(TIP_KEY) !== "done"; } catch { return true; } })());
   const dismissHelperTip = () => { helperTip = false; try { localStorage.setItem(TIP_KEY, "done"); } catch {} };
   const openTab = (wi: number, t: Tab) => {
+    chatStart = null; // opening a tab leaves the start screen (also the one already on screen)
     at = { ws: wi, tab: wss[wi].tabs.indexOf(t) };
     if (latestHelper?.id === t.id) latestHelper = null;
     zoomed = false;
@@ -472,7 +540,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   // FR-101 item 1: a hand-split tab lists its agents and busy shells; a helper hangs under the pane that opened it
   const splitOf = (t: Tab) => (t.parent ? null : splitRows(panes(t.tree), (p) => !!paneAgent(p), (p) => !!meta[p]?.busy || meta[p]?.status === "blocked"));
   const helperRows = (w: Ws) =>
-    subtabRows(shown(w.tabs), (t) => t.id === tab?.id, (t, p) => (simple ? 0 : (meta[p ?? t.focus]?.subagents ?? 0)), splitOf);
+    subtabRows(shownTabs(w), (t) => t.id === tab?.id, (t, p) => (simple ? 0 : (meta[p ?? t.focus]?.subagents ?? 0)), splitOf);
   // FR-101 (4): only tabs on screen hold an xterm; every other tab is detached (the daemon keeps its panes and history),
   // so opening a tab re-attaches it from the daemon snapshot — scroll position and selection start fresh (TECH 24).
   // Phase 2: message drawer, manual send, message engine data from the daemon
@@ -995,13 +1063,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /// busy/blocked (starting, trust dialog) instead of waiting a fixed time; 30 s later the text goes to the input box
   async function firstMessage(id: number, task: string) {
     const until = Date.now() + 30_000;
-    while (Date.now() < until) {
+    // Gembala Chat has no Rich Input: the text waits for the agent (a trust question may take minutes) and is never dropped
+    while (chatApp ? meta[id] && !dead[id] : Date.now() < until) {
       // `call` rejects with the error code
       const err = await call("msg.send", { to: id, body: task }).then(() => "", (e) => String(e?.message ?? e));
       if (!err) return;
       if (err !== "target_busy" && err !== "target_blocked") break;
       await new Promise((res) => setTimeout(res, 500));
     }
+    if (chatApp) return newChat(at.ws, task);
     rich = { pane: id, text: task };
   }
   /// FR-101 (5): what the "⋯" of a narrow pane bar offers (the chips the width hid, and the rest)
@@ -1448,8 +1518,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     return home(m?.cwd) === "~" ? "~" : base(m?.cwd) || "~";
   };
   /// Global tab order for ⌘1–⌘9
-  // FR-129 (3): visible order (pinned first), the array keeps its order
-  const order = $derived(wss.flatMap((w, wi) => shown(w.tabs).flatMap((t) => t.parent ? [] : [{ wi, ti: w.tabs.indexOf(t), t }])));
+  // FR-129 (3): visible order (pinned first), the array keeps its order; Chat lists agents only
+  const order = $derived(wss.flatMap((w, wi) => shownTabs(w).flatMap((t) => t.parent ? [] : [{ wi, ti: w.tabs.indexOf(t), t }])));
 
   async function createPane(opts: Record<string, unknown> = {}): Promise<number> {
     const profile = (opts.profile as string) ?? "shell";
@@ -1644,6 +1714,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     changes.diff = null;
     loadChanges(changes.pane);
   }
+  /// TECH 76.3 stage d (pen 127): a Chat checkpoint mark opens the changes panel at its turn, found again by start+end in
+  /// a fresh list (`i` shifts once the oldest turn is dropped; a turn no longer kept opens the panel unpicked)
+  async function openPoint(pane: number, m: { start: number; end: number }) {
+    const i = turnOf(await call("git.turns", { pane }).catch(() => []), m);
+    if (changes?.pane !== pane) await loadChanges(pane);
+    if (i != null) pickTurn(i);
+  }
   async function askRestore(i: number) {
     if (!changes) return;
     const pane = changes.pane;
@@ -1710,10 +1787,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (r.error) return void ((r0.error = r.error), (r0.args = r.args)); // stays open, nothing sent
       text = r.body;
     }
-    const clean = text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
-    const bytes = new TextEncoder().encode(`\x1b[200~${clean}\x1b[201~\r`);
-    call("pane.write", { pane: r0.pane, data: b64(bytes) });
+    pasteEnter(r0.pane, text);
     if (rich === r0) rich = null;
+  }
+  /// text into the agent's prompt as one bracketed paste, then Enter (Rich Input)
+  function pasteEnter(pane: number, text: string) {
+    const clean = text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+    call("pane.write", { pane, data: b64(new TextEncoder().encode(`\x1b[200~${clean}\x1b[201~\r`)) });
   }
 
   /// autofocus loses to the terminal that held focus (same as the palette): focus explicitly
@@ -1744,12 +1824,20 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const id = await createPane({ profile, from_pane: from, cwd: from === undefined ? w.root : undefined, workspace: w.id, account, ...extra });
     rememberAgent(w.id, profile);
     w.tabs.push({ id: uid(), title: "", tree: { pane: id }, focus: id });
+    if (chatApp) void adoptInTerminal(id, w.id);
     at = { ws: wi, tab: w.tabs.length - 1 };
     zoomed = false;
     return id;
   }
 
   /// FR-123 (8): an agent started from the phone gets a tab in its workspace; the tab you're looking at stays in front
+  /// TECH 76.3 b1: a pane Gembala Chat opened; like the phone's, but with Chat's record of it (structured or not)
+  function chatAdopt(p: { pane: number; workspace: string; meta: Meta }) {
+    const w = wss.find((x) => x.id === p.workspace) ?? wss[0];
+    if (!w || !p.meta) return;
+    meta[p.pane] = { ...meta[p.pane], ...p.meta };
+    if (!wss.some((x) => x.tabs.some((t) => panes(t.tree).includes(p.pane)))) w.tabs.push({ id: uid(), title: "", tree: { pane: p.pane }, focus: p.pane });
+  }
   function phoneTab(p: { pane: number; workspace: string; agent: string; name: string; hist?: string; session?: string; account?: string }) {
     const w = wss.find((x) => x.id === p.workspace);
     if (!w || w.tabs.some((x) => panes(x.tree).includes(p.pane))) return;
@@ -1791,6 +1879,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   /// banner for the moments that need you (a stage waiting on a permission already has one from its pane's status)
   function runNotice(p: { run?: string; workspace: string; notice: string; step: number | null }) {
+    if (p.notice === "halted" && p.run) return void haltNotice(p.run);
     // FR-74 (4): switches in Pengaturan › Harness; a stage asking for permission is already the pane's own notice (FR-40),
     // so it only comes from here when that one is off
     const h = cfg?.values.harness;
@@ -1802,6 +1891,49 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     // FR-87: gate = "waiting for your OK", halted = "failed"; the harness switches above decide, not [notify]'s
     const kind: NoticeKind = p.notice === "gate" ? "approve" : p.notice === "blocked" ? "permission" : p.notice === "halted" ? "failed" : "done";
     notice(pane, kind, { force: true, bell: false, run: snap?.name });
+  }
+  /// FR-128 (TECH 77.3 "gagal"): the notice comes before the run's new snapshot, so the stopped run is read here. A run
+  /// the user stopped didn't fail: nothing. The stage's pane shows it, with Ulangi / Suruh benerin when they apply.
+  async function haltNotice(run: string) {
+    const h = cfg?.values.harness;
+    const s: Snap | null = await call("harness.state", { run }).catch(() => null);
+    if (!s || s.state !== "halted" || s.halt === "stopped" || h?.notify_done === false) return;
+    const ps = stagePanes(s);
+    const at = s.halt_step ?? ps.at(-1)?.step ?? 0;
+    const st = s.steps[at];
+    const pane = (ps.find((x) => x.step === at) ?? ps.at(-1))?.pane;
+    const log = st?.shell ? await call("harness.artifact", { run, name: "test.log" }).then((r: any) => r?.text ?? "", () => "") : "";
+    const stage = st?.name ?? s.name;
+    const why = tOr(`hn.halt.${s.halt}`, s.halt ?? "");
+    const lines = lastLines(log);
+    const title = st?.shell && s.test ? tt("pop.cmdFailed", { cmd: s.test }) : `${stage}: ${why}`;
+    const ask = st?.shell && s.test
+      ? [tt("pop.fixCmd", { cmd: s.test, stage }), ...lines, tt("pop.fixPlease")].join("\n")
+      : [tt("pop.fixStage", { stage, why }), tt("pop.fixPlease")].join(" ");
+    const fail: Fail = { run, step: at, retry: retryable(s.halt, s.halt_step), title, lines, fix: fixPane(s.steps, at), ask };
+    notice(pane, "failed", { force: true, run: s.name, ref: run, fail });
+  }
+  /// Ulangi: "Jalanin ulang" from the stopped stage (FR-99 P3); the daemon builds the new run, nothing is typed here
+  async function popRetry(p: Popup) {
+    if (!p.fail) return;
+    const r = await call("harness.restart", { run: p.fail.run, from: p.fail.step }).catch((e) => ({ error: String(e?.message ?? e) }));
+    if (r?.error) return void say(r.error === "preflight" ? tOr(`hn.fix.${r.args?.check}`, tOr(`hn.check.${r.args?.check}`, r.args?.check)) : errText(r.error, r.args));
+    dropPop(p);
+    onRun(r);
+    backToTerminal();
+  }
+  /// the worker pane of the run, while an agent still runs there (not back at its shell, not a structured pane)
+  const fixOf = (p: Popup) => ((f) => (f !== undefined && meta[f] && !dead[f] && !meta[f].kind && !meta[f].ended && paneAgent(f) ? f : undefined))(p.fail?.fix);
+  /// Suruh <agent> benerin: into that pane's Rich Input, under anything already typed; the user sends it
+  async function popFix(p: Popup) {
+    const f = fixOf(p);
+    if (f === undefined || !p.fail) return;
+    if (rich && rich.pane !== f && rich.text.trim()) return void say(tt("pop.richBusy"));
+    dropPop(p);
+    jumpTo(f);
+    rich = { ...(rich?.pane === f ? rich : { pane: f }), text: appendDraft(rich?.pane === f ? rich.text : "", p.fail.ask) };
+    await tick();
+    document.querySelector<HTMLTextAreaElement>(".rich textarea")?.focus();
   }
   /// FR-73 manual: one agent pane in the folder, the task as its first prompt. If the agent isn't ready to take it,
   /// the task lands in Rich Input so nothing is lost.
@@ -2011,13 +2143,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (same) {
       // a new connection has no pane subscriptions: attach again (status and cwd follow from the 2 s poll)
       cfg = await call("config.get").catch(() => cfg);
+      tellFocus();
       for (const p of again) tiles[p]?.reattach();
       lost = false;
       return;
     }
     try {
-      boot = (await call("daemon.info")).boot;
+      ({ boot, mute_until: muteUntil = 0 } = await call("daemon.info"));
       cfg = await call("config.get");
+      tellFocus();
     } catch (e) {
       error = tt("main.daemonRestartFailed", { why: errText(e) });
     }
@@ -2045,6 +2179,41 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const onlink = (pane: number, url: string) => (fileKind(url) ? openMd(pane, url) : (linkAsk = url));
 
   /// FR-30: pick a profile; agents not detected can still be picked (the pane shows how to install)
+  /// pen 128: installed agents (no shell) for the start of a conversation
+  async function loadChatAgents() {
+    const found: Agent[] = await call("agents.detect", {}).catch(() => []);
+    const missing = new Set(found.filter((a) => !a.installed).map((a) => a.agent));
+    chatAgents = (cfg?.values.profiles ?? []).filter((p) => p.id !== "shell" && p.agent !== "shell" && !missing.has(p.agent)).map((p) => ({ id: p.id, agent: p.agent, name: p.name }));
+  }
+  let agentsAsked = false;
+  $effect(() => {
+    if (chatApp && cfg && !agentsAsked) ((agentsAsked = true), void loadChatAgents());
+  });
+  function newChat(wi = at.ws, draft?: string) {
+    chatStart = { wi: Math.max(0, Math.min(wi, wss.length - 1)), ws: at.ws, tab: at.tab, draft };
+    void loadChatAgents();
+  }
+  /// the new pane starts in the workspace's folder, not in the folder of whatever pane was open (a shell in ~)
+  async function startChat(profile: string | undefined, wi: number, account: string | undefined, text: string) {
+    if (chatBusy) return;
+    chatBusy = true;
+    const w = wss[wi];
+    const talk = ["commandcode", "agy", "omp"].includes((cfg?.values.profiles ?? []).find((p) => p.id === profile)?.agent ?? "");
+    try {
+      const id = await newTab(profile, wi, account, { from_pane: undefined, cwd: w.root, ...(talk ? { kind: "commandcode" } : {}) });
+      chatStart = null;
+      if (text) void firstMessage(id, text);
+      return id;
+    } catch (e) {
+      // no pane: the start stays with what was written
+      error = errText(e);
+      if (chatStart) chatStart.draft = text;
+      else newChat(wi, text);
+    } finally {
+      chatBusy = false;
+    }
+  }
+
   async function openPicker() {
     const agents: Agent[] = await call("agents.detect", {}).catch(() => []);
     const missing = new Set(agents.filter((a) => !a.installed).map((a) => a.agent));
@@ -2061,7 +2230,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   function pick(i: number) {
     const p = picker?.items[i];
     picker = null;
-    if (p) newTab(p.id === "shell" ? undefined : p.id, at.ws, p.account);
+    // TECH 76.3 b1: in Chat an agent that has a structured view opens as a conversation (Terminal's switch is for Terminal)
+    const talk = chatApp && ["commandcode", "agy", "omp"].includes(p?.agent ?? "");
+    if (p) newTab(p.id === "shell" ? undefined : p.id, at.ws, p.account, talk ? { kind: "commandcode" } : {});
   }
 
   /// FR-61: Login button = a new pane with that account + a hint card; Gembala types nothing into the terminal
@@ -2090,11 +2261,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (id === "app.quit_all") return askQuitAll();
     if (id === "app.settings") return void (settingsOpen = !settingsOpen);
     if (settingsOpen || showKey || picker || editing || rich || pal || lempar || newTask) return;
-    if (confirm || quitAsk || linkAsk || wsAsk) return;
+    if (confirm || quitAsk || linkAsk || wsAsk || chatClose) return;
     // one key can arrive through the menu and keydown at once; don't run twice
     if (id === last.id && performance.now() - last.at < 150) return;
     last = { id, at: performance.now() };
     const [, group, arg] = id.split(".");
+    // FR-121 (TECH 76.12): the close key in Chat = "Tutup obrolan"
+    if (chatApp && id === "pane.proc.close") return void (tab && closeChat(at.ws, tab));
+    // FR-121: no new, split, moved or killed panes from Chat (see TERMINAL_ONLY)
+    if (chatApp && /^(task\.new|pane\.(split|swap|resize|move|proc))/.test(id)) return;
     const cur = order.findIndex((o) => o.wi === at.ws && o.ti === at.tab);
     if (id === "msg.drawer") return void openDrawer("msgs");
     if (id === "msg.tasks") return void openDrawer("tasks");
@@ -2108,7 +2283,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     }
     if (id === "md.raw.toggle" && mdPanel) return void (mdRaw = !mdRaw);
     // actions without a tab: a workspace may be empty (FR-44)
-    if (id === "tab.new") return void openPicker();
+    if (id === "tab.new") return void (chatApp ? newChat() : openPicker());
     if (id === "task.new") return void (newTask = true);
     if (id === "tab.sidebar") return void (sidebar = !sidebar);
     if (id === "tab.search") return void openPalette();
@@ -2321,11 +2496,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const others = wss.map((w, j) => [w.name, () => moveTab(wi, wss[wi].tabs.indexOf(t), j, w.tabs.length)] as MItem).filter((_, j) => j !== wi);
     const [keys] = await invoke<[[string, string, string][], string[]]>("shortcuts").catch(() => [[], []] as [[string, string, string][], string[]]);
     const closeKey = t === tab && panes(t.tree).length === 1 ? keys.find(([id]) => id === "pane.proc.close")?.[2] : "";
+    if (chatApp) terminalOn = await call("daemon.info").then((i) => (i?.apps ?? []).includes("terminal"), () => false);
+    const shut = chatCloseOf(wi, t);
     // FR-129 (3), pen 198: what you do to an agent first, the tab's own things after
     const need = needList.find((r) => r.pane !== null && panes(t.tree).includes(r.pane));
     const files = meta[t.focus]?.git?.files ?? 0;
     const quiet = muted(t, Date.now());
-    const below = belowOf(wss[wi].tabs, t);
+    const below = belowOf(shownTabs(wss[wi]), t); // Chat: as the list shows it
     const mute = (kind: "hour" | "morning" | "on"): MItem => [tt(`side.mute.${kind}`), () => (t.mute = muteEnd(kind, Date.now()))];
     popup(e, [
       [tt("side.t.answer"), () => need && goNeed(need), !!need, undefined, { icon: "hand", key: combo("pane.attention.next") }],
@@ -2344,12 +2521,58 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       [tt("act.worktree"), () => ((at = { ws: wi, tab: ti }), openWorktree(wi))],
       // FR-125: only a host pane sleeps, and not in the middle of a turn
       ...(hostOf(t.focus) && !dead[t.focus] ? [[tt("menu.sleep"), () => sleepPane(t.focus), !paneCut(t.focus) && !["working", "blocked"].includes(meta[t.focus]?.status ?? "")] as MItem] : []),
-      "-",
-      [tt("menu.closeTab"), () => closeTabs(wi, [t]), true, undefined, { icon: "close", key: closeKey ? pretty(closeKey) : "" }],
-      [tt("menu.closeOthers"), () => closeTabs(wi, wss[wi].tabs.filter((x) => x !== t)), wss[wi].tabs.length > 1],
-      [tt("menu.closeBelow"), () => closeTabs(wi, below), below.length > 0],
-      ...(meta[t.focus]?.git?.branch?.startsWith("gembala/") ? [[tt("menu.closeWorktree"), () => removeWorktree(wi, t), true, undefined, { danger: true }] as MItem] : []),
+      // FR-121: Chat closes no pane itself (TERMINAL_ONLY refuses pane.close); "Tutup obrolan" asks Terminal (TECH 76.12)
+      ...(chatApp
+        ? ([
+            "-",
+            [shut.host ? tt("chatClose.itemHost", { host: shut.host }) : terminalOn ? tt("chatClose.item") : tt("chatClose.itemOff"), () => closeChat(wi, t), terminalOn && !shut.host, undefined, { icon: "close", key: t === tab && closeKey ? pretty(closeKey) : "" }],
+          ] as (MItem | "-")[])
+        : ([
+            "-",
+            [tt("menu.closeTab"), () => closeTabs(wi, [t]), true, undefined, { icon: "close", key: closeKey ? pretty(closeKey) : "" }],
+            [tt("menu.closeOthers"), () => closeTabs(wi, shownTabs(wss[wi]).filter((x) => x !== t)), shownTabs(wss[wi]).length > 1],
+            [tt("menu.closeBelow"), () => closeTabs(wi, below), below.length > 0],
+            ...(meta[t.focus]?.git?.branch?.startsWith("gembala/") ? [[tt("menu.closeWorktree"), () => removeWorktree(wi, t), true, undefined, { danger: true }] as MItem] : []),
+          ] as (MItem | "-")[])),
     ]);
+  }
+
+  /// FR-121 (TECH 76.12) "Tutup obrolan": the conversation's agent panes and its agent helpers; shells stay (a split tab
+  /// keeps its shell, a shell helper becomes a plain tab when its owner tab goes: Terminal's onexit)
+  function chatCloseOf(wi: number, t: Tab) {
+    const kids = wss[wi].tabs.filter((x) => x.parent === t.id);
+    const live = (p: number) => !dead[p] && !!meta[p];
+    const helpers = kids.flatMap((k) => panes(k.tree)).filter((p) => live(p) && chatPane(p));
+    const all = [...panes(t.tree).filter((p) => live(p) && chatPane(p)), ...helpers];
+    // Chat keeps no record of a shell it hides: a shell counts while it hasn't exited
+    const shells = [t, ...kids].flatMap((x) => panes(x.tree)).filter((p) => !dead[p] && !chatPane(p)).length;
+    // a VPS pane's id only routes by `pane` (daemon_call), so a list would reach this Mac's daemon: closed from Terminal for now
+    const host = all.map(hostOf).find(Boolean);
+    return { wi, tab: t.id, name: title(t), all, helpers, shells, host: host ? hostLabel(host) : "", busy: all.filter((p) => ["working", "blocked"].includes(meta[p]?.status ?? "")) };
+  }
+  /// `ok` = the working panes the person agreed to stop. The daemon checks again when it runs: one that started working
+  /// since comes back `busy` and the dialog asks again. Terminal closes; this app drops no row itself, the panes' exit does,
+  /// so a Terminal that doesn't answer leaves the conversation where it was, with a note
+  async function closeChat(wi: number, t: Tab, ok?: number[]) {
+    const c = chatCloseOf(wi, t);
+    if (!c.all.length) return;
+    if (c.host) return void say(tt("chatClose.itemHost", { host: c.host }));
+    if (!ok && (c.busy.length || c.helpers.length)) return void (chatClose = c);
+    chatClose = null;
+    const err = await call("ui.close", { panes: c.all, busy_ok: ok ?? [] }).then(() => "", (e) => String(e?.message ?? e));
+    if (err.includes("busy")) return void (chatClose = chatCloseOf(wi, t));
+    if (err) return void say(tt(err.includes("no_terminal") ? "chatClose.noTerminal" : "chatClose.failed"));
+    setTimeout(() => c.all.some((p) => !dead[p] && meta[p]) && say(tt("chatClose.noAnswer")), 5000);
+  }
+  function closeChatNow() {
+    const c = chatClose;
+    const t = c && wss[c.wi]?.tabs.find((x) => x.id === c.tab);
+    chatClose = null;
+    if (!c || !t) return;
+    // a pane came or went while the dialog was open (a new helper): the person OKs the list they see, so ask again
+    const now = chatCloseOf(c.wi, t);
+    if (now.all.join() !== c.all.join()) return void (chatClose = now);
+    void closeChat(c.wi, t, c.busy);
   }
 
   /// FR-52: new tab from a profile in a given workspace (the + button in the workspace head)
@@ -2409,7 +2632,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         ? [[tt("menu.defaultAccount", { name: cur?.name ?? tt("acc.main") }), accts.map((a): MItem => [a.name, () => void (w.accounts = { ...w.accounts, claude: a.id }), true, undefined, { on: a === cur }]), true, undefined, { icon: "account" }] as MItem]
         : []),
       [w.collapsed ? tt("menu.expand") : tt("menu.collapse"), () => (w.collapsed = !w.collapsed), true, undefined, { icon: "collapse" }],
-      [tt("menu.deleteWs"), () => askRemoveWorkspace(wss.indexOf(w)), wss.length > 1, undefined, { icon: "delete", danger: true }],
+      ...(chatApp ? [] : [[tt("menu.deleteWs"), () => askRemoveWorkspace(wss.indexOf(w)), wss.length > 1, undefined, { icon: "delete", danger: true }] as MItem]),
     ]);
   }
 
@@ -2510,7 +2733,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         const after = head || y > (rs[k].top + rs[k].bottom) / 2;
         // FR-129: dropped among pinned tabs = pinned, among the rest = not (a workspace head = the top of the list)
         const tw = wss[+el.dataset.wi!];
-        const pin = !!(head ? shown(tw.tabs)[0] : tw.tabs[+el.dataset.ti!])?.pinned;
+        const pin = !!(head ? shownTabs(tw)[0] : tw.tabs[+el.dataset.ti!])?.pinned;
         over = { wi: +el.dataset.wi!, ti: head ? 0 : +el.dataset.ti! + +after, pin };
         top = after ? rs[k].bottom : rs[k].top - 2;
         box = el.parentElement!.getBoundingClientRect();
@@ -2647,6 +2870,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (wsAsk) {
       if (e.key === "Enter") removeWorkspace(wsAsk.wi);
       if (e.key === "Escape") wsAsk = null;
+      return stop(e);
+    }
+    if (chatClose) {
+      if (e.key === "Enter") closeChatNow();
+      if (e.key === "Escape") chatClose = null;
       return stop(e);
     }
     // FR-97: Esc = Full mode, never asked again (user decision 10 Nov 2026); Enter does nothing, a choice is a click
@@ -3057,7 +3285,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
   /// FR-45 restore; FR-43 first open
   async function restore() {
-    boot = (await call("daemon.info")).boot;
+    loadNotes();
+    chatApp = (await appKind) === "chat";
+    ({ boot, mute_until: muteUntil = 0 } = await call("daemon.info"));
+    void awayCheck().finally(tellFocus); // a freshly opened app also shows what happened while no Gembala was looked at
     const saved = await call("layout.load");
     const alive = new Set<number>(await call("pane.list"));
     hosts = cleanHosts(saved?.hosts);
@@ -3100,9 +3331,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       // layout.json is untrusted: the FR-56 card stays, its resume command only when it matches a daemon-made shape
       for (const m of Object.values(meta)) if (m.ended) m.ended = { resume: safeResume(m.ended.resume) };
       // FR-45: dead panes are replaced by new shells right away (negative id first so it doesn't clash with new run ids)
-      for (const d of Object.keys(dead).map(Number)) await restart(d, true);
-      // live panes not in the layout (e.g. the layout failed to save) still show
+      if (!chatApp) for (const d of Object.keys(dead).map(Number)) await restart(d, true);
+      // live panes not in the layout (e.g. the layout failed to save, or Chat opened one while Terminal was closed) still show
       for (const p of alive) wss[0].tabs.push({ id: uid(), title: "", tree: { pane: p }, focus: p });
+      await orphanMeta(alive);
       const a = saved.at ?? {};
       at = wss[a.ws]?.tabs[a.tab] ? { ws: a.ws, tab: a.tab } : { ws: 0, tab: 0 };
       if (saved.folded === true) sidebar = false;
@@ -3115,11 +3347,19 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     wss = [{ id: uid(), name: "default", root: "~", tabs: [], color: FIRST }];
     const ids = [...alive];
     if (ids.length) for (const p of ids) wss[0].tabs.push({ id: uid(), title: "", tree: { pane: p }, focus: p });
-    else await newTab(undefined, 0);
+    else if (!chatApp) await newTab(undefined, 0);
+    await orphanMeta(ids);
     at = { ws: 0, tab: 0 };
     freshInstall = true; // FR-103: this is the "new install" the welcome card below belongs to
     connectHosts(); // a layout without a workspace can still name hosts
     welcome = await call("agents.detect", {}).catch(() => []);
+  }
+  /// a structured pane with no record here still opens as a conversation, not an empty terminal
+  async function orphanMeta(ps: Iterable<number>) {
+    for (const p of ps) {
+      const i = await call("pane.info", { pane: p }).catch(() => null);
+      if (i?.kind && !meta[p]) meta[p] = { profile: i.agent, cwd: i.cwd ?? null, agent: i.agent, name: i.pane_name ?? "", kind: "commandcode" };
+    }
   }
   function connectHosts() {
     for (const h of hosts) h.off || !hostsStart ? (hostState[h.name] = "off") : void connectHost(h);
@@ -3527,6 +3767,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   });
 
   function jumpTo(p: number) {
+    chatStart = null;
     for (const [wi, w] of wss.entries())
       for (const [ti, t] of w.tabs.entries())
         if (panes(t.tree).includes(p)) {
@@ -3534,6 +3775,19 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
           t.focus = p;
           zoomed = false;
         }
+  }
+  /// FR-121: Chat follows Terminal's layout (tabs, names, workspaces made after Chat opened), keeping the agent it shows
+  async function chatSync() {
+    const saved = await call("layout.load").catch(() => null);
+    const next = sanitize(saved);
+    if (!next.length) return;
+    // a pane Chat already knows keeps its live state (status comes in events); names come from Terminal
+    for (const [p, m] of Object.entries<Meta>(saved.panes ?? {})) meta[+p] = meta[+p] ? { ...meta[+p], name: m.name } : m;
+    for (const w of next) for (const t of w.tabs) for (const p of panes(t.tree)) if (p < 0) dead[p] = true; // Terminal's ended panes
+    const cur = tab?.focus;
+    wss = next;
+    at = { ws: 0, tab: 0 };
+    if (cur !== undefined) jumpTo(cur);
   }
   const tabOf = (p: number) => wss.flatMap((w) => w.tabs).find((t) => panes(t.tree).includes(p));
   /// FR-129 (6) "Suruh <agent> benerin": the agent next to this shell — in its tab, else its owner tab or a helper of it
@@ -3589,12 +3843,18 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /// `detail` = FR-84 reason shown only in the app; `force` skips the switches and `bell: false` skips the bell (harness
   /// banners keep their own switches, FR-74).
   const nst = newState();
-  function notice(pane: number | undefined, kind: NoticeKind, o: { detail?: string; force?: boolean; bell?: boolean; run?: string } = {}) {
+  function notice(pane: number | undefined, kind: NoticeKind, o: { detail?: string; force?: boolean; bell?: boolean; run?: string; ref?: string | number; fail?: Fail } = {}) {
     const m = pane === undefined ? undefined : meta[pane];
-    if (m && pane !== undefined && o.bell !== false) note(pane, kind, o.detail);
-    // FR-129 (3): Diemin = this app only (Telegram and the phone still get it from the daemon)
+    const me = chatApp ? "chat" : "terminal";
+    // FR-129 (3): Diemin = this app only (Telegram and the phone still get it from the daemon); TECH 78.5: it rides deliver()'s muted
     const qt = pane === undefined ? undefined : tabOf(pane);
-    if (qt && muted(wss.flatMap((w) => w.tabs).find((x) => x.id === (qt.parent ?? qt.id)) ?? qt, Date.now())) return;
+    const quiet = !!qt && muted(wss.flatMap((w) => w.tabs).find((x) => x.id === (qt.parent ?? qt.id)) ?? qt, Date.now());
+    if (m && pane !== undefined && o.bell !== false) {
+      note(pane, kind, o.detail, o.ref);
+      // FR-128: only the window looked at shows a pop up (deliver); the banner below is for when none is
+      const place = deliver({ me, seen, focused: seen, visible: onScreen(pane), sidebar, apps: [], muted: muteUntil * 1000 > Date.now() || quiet });
+      if (place === "popup" && (o.force || enabled(kind, notify)) && firstTime(pane, kind, o.ref)) pop(pane, kind, typeof o.ref === "string" && !o.fail ? o.ref : undefined, o.fail);
+    }
     if (seen || (!o.force && !enabled(kind, notify))) return;
     if (m && cfg?.values.profiles.find((p) => p.id === m.profile)?.notify === false && !o.force) return;
     const t = pane === undefined ? undefined : tabOf(pane);
@@ -3614,40 +3874,166 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       merged: (n) => ({ title: tt("notice.merged", { n }), body: `${at}${at ? "\n" : ""}${tt("notice.mergedAct")}` }),
     };
     const p = plan(nst, e);
-    if (!p.show) return;
-    if (p.show.bounce) invoke("attention").catch(() => {}); // the Dock bounces only when action is needed
-    invoke("notify_pane", { title: p.show.title, body: p.show.body, sound: p.show.sound, pane: p.show.pane || undefined, replace: p.remove }).catch(() => {});
+    const show = p.show;
+    if (!show) return;
+    const post = () => {
+      if (show.bounce) invoke("attention").catch(() => {}); // the Dock bounces only when action is needed
+      invoke("notify_pane", { title: show.title, body: show.body, sound: show.sound, pane: show.pane || undefined, replace: p.remove }).catch(() => {});
+    };
+    // FR-121 pen 155 + FR-128: one app posts (the one a notification should open, or the running one), and only while
+    // no Gembala window is looked at, so it never comes twice and never on top of a pop up
+    void call("daemon.info").then(
+      (i) =>
+        deliver({ me, seen: false, focused: i?.focused, visible: false, sidebar, opens: ui.notify_opens, last: i?.last_app, apps: i?.apps ?? [], muted: (i?.mute_until ?? 0) * 1000 > Date.now() || quiet }) === "banner" && post(),
+      () => post(),
+    );
   }
   /// FR-87: a card waiting for your OK (kiriman antar agent, Buka dan kirim) or a message that was refused or expired.
   /// `msg.event` carries pane names, not ids (names are unique, FR-79); a name that matches no pane = no banner.
-  function onMsgEvent(ev: { kind?: string; reason?: string | null; msg?: { from?: string; to?: string } } | undefined) {
+  function onMsgEvent(ev: { kind?: string; reason?: string | null; msg?: { id?: string; from?: string; to?: string } } | undefined) {
     if (!ev) return;
     const named = (n?: string) => Object.entries(meta).find(([p, m]) => n && m.name === n && !dead[+p])?.[0];
     // an open request's card sits in the asking pane (`from`); a held message's card in the receiver (`to`)
-    if (ev.kind === "confirm") return void ((p) => p !== undefined && notice(+p, "approve"))(named(ev.reason === "needs_open" ? ev.msg?.from : ev.msg?.to));
-    if (ev.kind === "rejected" && ev.reason !== "rejected_by_user") ((p) => p !== undefined && notice(+p, "failed"))(named(ev.msg?.from));
+    const ref = ev.msg?.id;
+    if (ev.kind === "confirm") return void ((p) => p !== undefined && notice(+p, "approve", { ref }))(named(ev.reason === "needs_open" ? ev.msg?.from : ev.msg?.to));
+    if (ev.kind === "rejected" && ev.reason !== "rejected_by_user") ((p) => p !== undefined && notice(+p, "failed", { ref }))(named(ev.msg?.from));
   }
   const withdrawTitles = (titles: string[]) => titles.length && invoke("withdraw", { titles }).catch(() => {});
   /// a kind that waits on you is withdrawn once the pane isn't waiting anymore (answered, closed, card gone)
   function sweep() {
     for (const [p, s] of [...nst.by]) if (p && !stillWaits(p, s.kind)) withdrawTitles(settle(nst, p));
   }
-  // FR-76: bell history; unlike the macOS banner it may carry the task label (FR-69), being in-app only (SEC-33).
-  // Newest first, max 100.
-  // ponytail: kept in UI memory, so it clears when the app restarts; move to the daemon if it must outlive the UI
-  type Note = { id: number; pane: number; agent: string; name: string; task: string; tab: string; ws: string; kind: NoticeKind; detail: string; at: number; seen?: boolean };
-  let notes = $state<Note[]>([]);
+  // FR-128 (TECH 77.3): the notification history lives in the daemon (notes.rs: 100 rows, outlives the app); this app
+  // notes events and shows them. One event = one row for both apps (`ref`); no task label or screen text is kept.
+  let noteRows = $state<NoteRow[]>([]);
   let bell = $state(false);
-  let unfold = $state<Record<number, boolean>>({});
-  let noteId = 0;
+  const loadNotes = () => void call("notes.list").then((r: NoteRow[]) => (noteRows = r ?? []), () => {});
+  const seeNotes = (ids?: number[]) => (!ids || ids.length) && void call("notes.seen", ids ? { ids } : { all: true }).catch(() => {});
   /// FR-87: the pane on screen in the front window is seen as it happens, so its note never adds to the bell count
   const onScreen = (pane: number) => seen && !settingsOpen && !!tab && panes(tab.tree).includes(pane);
-  function note(pane: number, kind: NoticeKind, detail = "") {
-    const t = tabOf(pane);
-    const w = wss.find((w) => t && w.tabs.includes(t));
-    const n = { id: ++noteId, pane, agent: agentOf(pane), name: meta[pane].name || meta[pane].profile, task: labels[pane] ?? "", tab: t ? title(t) : "", ws: w?.name ?? "", kind, detail, at: Date.now(), seen: onScreen(pane) || undefined };
-    notes = [n, ...notes].slice(0, 100);
+  /// `ref` names the event for both apps: the pane's status_seq (the daemon's count of its status changes) or the message
+  /// id; none = the 60 s rule
+  /// a History row; both apps may note the same event, the daemon keeps one (`fresh` is for History only)
+  function note(pane: number, kind: NoticeKind, detail = "", ref?: string | number) {
+    const reason = detail.replace(/^reason\./, "");
+    call("notes.add", { pane, kind, reason: /^[\w-]{0,40}$/.test(reason) ? reason : "", ref })
+      .then((r: { id?: number }) => r?.id && onScreen(pane) && seeNotes([r.id]))
+      .catch(() => {});
   }
+  /// one pop up per event in this app: the same pane, kind and ref (a repeated status poll, a second msg.event) = none
+  const popped = new Set<string>();
+  /// `boot` is in the key: pane ids and status_seq start over with a new daemon while this app stays open
+  const firstTime = (pane: number, kind: NoticeKind, ref?: string | number) =>
+    ref === undefined || ((k) => !popped.has(k) && !!popped.add(k))(`${boot}:${pane}:${kind}:${ref}`);
+  // FR-128 pen 191/193: pop ups while a Gembala window is looked at but the event's pane isn't on screen (placeOf)
+  let popups = $state<Popup[]>([]);
+  let popId = 0;
+  function pop(pane: number, kind: NoticeKind, msg?: string, fail?: Fail) {
+    const p: Popup = { id: ++popId, pane, kind, at: Date.now(), msg, dur: kind === "done" ? lastWork[pane] : undefined, fail };
+    // new ones go under the stack, so the ones already there never slide under the cursor; two messages are two pop ups
+    popups = [...popups.filter((x) => x.pane !== pane || x.kind !== kind || x.msg !== msg), p];
+  }
+  /// pop ups the cursor, focus or a running Ulangi holds (Popups), and when each hold ended: done/failed go by popGone
+  // plain, not $state: Popups' effect calls holdPops, which reads and writes it (as state that effect would re-run itself)
+  let popHeld: number[] = [];
+  const popFree: Record<number, number> = {};
+  function holdPops(ids: number[]) {
+    for (const id of popHeld) if (!ids.includes(id)) popFree[id] = Date.now();
+    popHeld = ids;
+  }
+  $effect(() => {
+    if (!popups.some((x) => !KINDS[x.kind].waits)) return;
+    const id = setInterval(() => {
+      const n = Date.now();
+      const keep = popups.filter((x) => KINDS[x.kind].waits || !popGone(x.at, popFree[x.id], popHeld.includes(x.id), n));
+      if (keep.length !== popups.length) popups = keep;
+    }, 250);
+    return () => clearInterval(id);
+  });
+  /// a waiting pop up goes once its pane stops waiting (answered here, on its screen, or from the phone)
+  const shownPopups = $derived(popups.filter((x) => meta[x.pane] && !dead[x.pane] && (!KINDS[x.kind].waits || stillWaits(x.pane, x.kind))));
+  const dropPop = (p: Popup) => (popups = popups.filter((x) => x.id !== p.id));
+  /// never leave focus on a pop up: Enter in the terminal must not answer one
+  const backToTerminal = () => void (tab && tiles[tab.focus]?.focus());
+  const popText = (p: Popup): string =>
+    p.fail ? p.fail.title : // a command keeps its own case ("npm run e2e gagal")
+    ((s) => s.charAt(0).toUpperCase() + s.slice(1))(
+      p.kind === "done" && (p.dur || p.files)
+        ? [tt("pop.done"), p.dur && p.dur >= 1000 ? ", " + ago(p.dur) : "", p.files ? ". " + tt("pop.files", { n: p.files }) : ""].join("")
+        : kindText(p.kind, p.kind === "permission" || p.kind === "answer" ? (waitingReasonKey(meta[p.pane]?.reason ?? "") ?? "") : ""),
+    );
+  // pen 193 "Selesai, 3 menit. 2 file berubah": a turn's work time from its statuses; its files once the FR-70 snapshot
+  // is kept (pane.turns, after the pop up showed); neither known = the plain word
+  const workFrom: Record<number, number> = {};
+  const lastWork: Record<number, number> = {};
+  function popFiles(pane: number) {
+    if (!popups.some((x) => x.pane === pane && x.kind === "done")) return;
+    call("git.turns", { pane })
+      .then((rows: { files?: number }[]) => {
+        const n = rows?.at(-1)?.files;
+        if (n) popups = popups.map((x) => (x.pane === pane && x.kind === "done" && x.files === undefined ? { ...x, files: n } : x));
+      })
+      .catch(() => {});
+  }
+  const popMsg = (id?: string) => ((m) => (m?.body ? { from: m.from, to: m.to, body: m.body } : null))(id ? (msgData?.pending ?? []).find((m: any) => m.id === id) : undefined);
+  /// a message that failed to go stays on screen with why, it never looks sent
+  async function popSend(p: Popup, method: "msg.approve" | "msg.reject") {
+    try {
+      await call(method, { id: p.msg });
+      dropPop(p);
+      refreshMsgs();
+    } catch (e) {
+      say(errText(e));
+    }
+    backToTerminal();
+  }
+  const unseen = $derived(noteRows.filter((n) => !n.seen).length);
+  // FR-128 pen 194: read away_since before telling the daemon we're back (that resets it); once per return
+  /// FR-128 "Diemin 1 jam" (notify.mute, unix s): pop ups, banners and sounds wait; sidebar marks and the tray count don't
+  let muteUntil = $state(0);
+  // FR-128 pen 195: the count beside the menu bar icon (only Gembala Terminal has one; in Chat the call does nothing)
+  $effect(() => void invoke("tray_title", { n: needList.length }).catch(() => {}));
+  let away = $state<{ since: number; now: number; lanes: Lane[] } | null>(null);
+  async function awayCheck() {
+    const since: number = (await call("daemon.info").catch(() => null))?.away_since ?? 0;
+    const at = Math.floor(Date.now() / 1000);
+    if (away || !since || at - since < AWAY_MIN_S || !document.hasFocus()) return;
+    const [rows, notes] = await Promise.all([call("status.log", { since: 0 }).catch(() => []), call("notes.list").catch(() => [])]);
+    const lanes = awayLanes(rows, (notes as NoteRow[]).filter((n) => n.kind === "failed"), since, at);
+    if (lanes.length) away = { since, now: at, lanes };
+  }
+  const lanePane = (l: Lane) => paneOfNote(l);
+  /// the live pane of a row: rows outlive daemon restarts, so they are matched by the pane's history key
+  const paneOfNote = (n: { key: string }) => Object.keys(meta).map(Number).find((p) => meta[p]?.hist === n.key && !dead[p]);
+  /// pen 190: a row's title = its live pane's task label (FR-69, RAM only) or name, else the agent; under it, the workspace
+  const noteTitle = (n: { key: string; agent: string }) => ((p) => (p === undefined ? cfg?.values.profiles.find((x) => x.agent === n.agent)?.name || n.agent || "shell" : labels[p] || meta[p].name || agentLabel(p)))(paneOfNote(n));
+  const noteWho = (n: NoteRow) => ((p) => (p === undefined ? "" : (wss.find((w) => w.id === wsIdOf(p))?.name ?? "")))(paneOfNote(n));
+  const openRows = $derived(stillOpen(noteRows, (key, kind) => ((p) => p !== undefined && stillWaits(p, kind))(paneOfNote({ key }))));
+  /// the kind and reason; a waiting kind that no longer waits says it was answered, or that its pane is gone
+  const noteText = (n: NoteRow) => {
+    const p = paneOfNote(n);
+    const past = KINDS[n.kind].waits && !openRows.has(n.id) && (p === undefined ? tt("bell.closed") : tt("bell.answered"));
+    const text = `${kindText(n.kind, n.reason ? `reason.${n.reason}` : "")}${past ? ` · ${past}` : ""}`;
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  };
+  /// pen 189: a pane's unseen "done"/"failed" sticks to its sidebar row until the pane is looked at or gets busy (rowMark)
+  const noteMark = (p: number) => {
+    const key = meta[p]?.hist;
+    const n = key ? rowMark(noteRows, key, { status: stat(p), limit: !!meta[p]?.limit }) : null;
+    return n ? { kind: n.kind, text: noteText(n), at: n.at } : null;
+  };
+  // looking at a pane sees its rows (the sidebar mark goes, the Riwayat count drops)
+  $effect(() => {
+    const key = seen && !settingsOpen && tab ? meta[tab.focus]?.hist : undefined;
+    const ids = key ? noteRows.filter((r) => !r.seen && r.key === key).map((r) => r.id) : [];
+    if (ids.length) seeNotes(ids);
+  });
+  const openNote = (n: NoteRow) => {
+    seeNotes([n.id]);
+    bell = false;
+    const p = paneOfNote(n);
+    if (p !== undefined) jumpTo(p);
+  };
   /// bell line: the kind's word, then the FR-84 reason when it says more ("butuh izin · minta percaya folder")
   const kindText = (kind: NoticeKind, detail = "") => {
     const word = tt(wordKey(kind));
@@ -3655,7 +4041,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const more = detail && detail !== "reason.permission" && detail !== "reason.input" ? tOr(detail, detail) : "";
     return more && more !== word ? `${word} · ${more}` : word;
   };
-  const noteText = (n: Note) => kindText(n.kind, n.detail);
   /// kind of a pane that is `blocked`: FR-84 reason when the agent gave one, else a password prompt in a plain shell
   const blockedKindOf = (p: number): NoticeKind => {
     const m = meta[p];
@@ -3667,34 +4052,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (kind === "approve") return !!approvalOf(pane);
     return meta[pane]?.status === "blocked";
   }
-  // one row per pane (newest note, older ones folded); a permission still waiting goes first, the rest stay newest first
-  const groups = $derived.by(() => {
-    const by = new Map<number, Note[]>();
-    for (const n of notes) by.get(n.pane)?.push(n) ?? by.set(n.pane, [n]);
-    return [...by.values()].sort((a, b) => +waiting.has(b[0].id) - +waiting.has(a[0].id));
-  });
-  const unseen = $derived(groups.filter((g) => g.some((n) => !n.seen)).length);
-  const noteWhere = (n: Note) => [n.ws, n.tab].filter(Boolean).join(" › ");
-  // a waiting kind (permission, answer, password, approve) is still waiting only while it is its pane's newest note and the pane still waits
-  const waiting = $derived.by(() => {
-    const open = new Set<number>(), saw = new Set<number>();
-    for (const n of notes) {
-      if (saw.has(n.pane)) continue;
-      saw.add(n.pane);
-      if (KINDS[n.kind].waits && stillWaits(n.pane, n.kind)) open.add(n.id);
-    }
-    return open;
-  });
-  const noteTime = (at: number) => (now - at < 3600_000 ? ago(now - at) : new Date(at).toLocaleTimeString(loc(), { hour: "2-digit", minute: "2-digit" }));
   $effect(() => {
     if (!updOpen) return;
     const off = (e: PointerEvent) => !(e.target as Element).closest?.(".updcard, .updbtn") && (updOpen = false);
-    window.addEventListener("pointerdown", off);
-    return () => window.removeEventListener("pointerdown", off);
-  });
-  $effect(() => {
-    if (!bell) return;
-    const off = (e: PointerEvent) => !(e.target as Element).closest?.(".notes, .bellbtn") && (bell = false);
     window.addEventListener("pointerdown", off);
     return () => window.removeEventListener("pointerdown", off);
   });
@@ -3705,7 +4065,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   $effect(() => {
     invoke("badge", { count: seen ? 0 : attention }).catch(() => {});
   });
-  function onStatus(pane: number, status: string, shell = false, reason = "", at?: number, last?: string | null) {
+  function onStatus(pane: number, status: string, shell = false, reason = "", at?: number, last?: string | null, seq?: number) {
     if (!meta[pane]) return;
     // FR-87: the first read after the UI connects says what the pane already was, not something that just happened; a
     // pane that finished while the app was closed must not open a bell entry or a banner. The daemon's status time says
@@ -3728,6 +4088,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (status === "blocked") blockedAt[pane] = statusAt[pane];
     if (status === "done" || status === "idle") quietAt[pane] = statusAt[pane];
     else delete quietAt[pane];
+    if (status === "working") workFrom[pane] ??= statusAt[pane];
+    else if (status === "done" || status === "idle") {
+      if (workFrom[pane] !== undefined) lastWork[pane] = statusAt[pane] - workFrom[pane];
+      else if (status === "done") delete lastWork[pane]; // its start was not seen: no time, not the last turn's
+      delete workFrom[pane];
+    }
     delete ack[pane];
     if (status === "done" || status === "idle") {
       refreshGit(pane); // toolbar refreshed per turn (TECH 7a)
@@ -3737,9 +4103,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     }
     if (!stale && status === "blocked") {
       const key = waitingReasonKey(reason);
-      notice(pane, blockedKind(key), { detail: reason ? (key ?? reason) : "" });
+      notice(pane, blockedKind(key), { detail: reason ? (key ?? reason) : "", ref: seq });
     }
-    if (!stale && status === "done" && !shell) notice(pane, "done");
+    if (!stale && status === "done" && !shell) notice(pane, "done", { ref: seq });
     sweep(); // FR-87: a banner whose pane isn't waiting anymore leaves Notification Center
   }
 
@@ -3751,7 +4117,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   $effect(() => {
     const panes = Object.entries(meta).map(([id, { waitingShell, reason, ...pane }]) => [id, pane] as const);
     const layout = { version: 1, boot, at, side: sideW, side_size: sideSize, side_show: sideShow, folded: !sidebar, panel: panelW, hosts, hosts_start: hostsStart, workspaces: wss, panes: Object.fromEntries(panes) };
-    if (!wss.length || !boot) return;
+    if (!wss.length || !boot || chatApp) return;
     const key = JSON.stringify({ ...layout, panes: panes.map(([id, { busy, shell, status, since, git, limit, limitAt, loginStep, subagents, ended, model, effort, ctx, ...p }]) => [id, p]) });
     if (key === savedKey) return;
     savedKey = key;
@@ -3840,7 +4206,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       // exits is used too, so "done" doesn't get stuck after its agent died
       if (AGENTS.includes(m.agent) || m.agent === "custom" || i.status || AGENTS.includes(m.busy ?? "")) {
         // status from the daemon: official hooks, or screen patterns for custom profiles and agents typed by hand (FR-4)
-        onStatus(p, i.status, i.waiting_shell, i.reason, i.status_at, i.last);
+        onStatus(p, i.status, i.waiting_shell, i.reason, i.status_at, i.last, i.status_seq);
       } else {
         // FR-40 for shell panes: a command longer than 30 seconds that finishes = done; waiting for a password = blocked
         if (busy && !m.busy) m.since = Date.now();
@@ -3891,7 +4257,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const unlisten = listen<string>("shortcut", ({ payload }) => run(payload));
     // FR-40: banner clicked = go to its pane; that pane's bell entries get marked seen too
     const unlistenClick = listen<number>("notify-click", ({ payload: p }) => {
-      notes.forEach((n) => n.pane === p && (n.seen = true));
+      seeNotes(noteRows.filter((n) => !n.seen && paneOfNote(n) === p).map((n) => n.id));
+      // pen 155: "Chat"/"Terminal" chosen and that app was closed (this one posted): start it and show the pane there
+      const want = ui.notify_opens;
+      // (no bundle to start, e.g. Linux or a debug build, or it never connected: the pane opens here instead)
+      if ((want === "chat" || want === "terminal") && want !== (chatApp ? "chat" : "terminal") && meta[p] && !dead[p])
+        return void (chatApp ? showInTerminal(p) : showInChat(p)).then((ok) => ok || jumpTo(p));
       if (meta[p] && !dead[p]) jumpTo(p);
     });
     const unlistenFinder = listen("finder-open", () => openFinder());
@@ -3902,9 +4273,18 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         cfg = payload.params;
         loadCombos();
       }
-      if (payload.event === "pane.status") onStatus(payload.params.pane, payload.params.status, payload.params.shell, payload.params.reason, payload.params.status_at, payload.params.last);
+      if (payload.event === "pane.status") onStatus(payload.params.pane, payload.params.status, payload.params.shell, payload.params.reason, payload.params.status_at, payload.params.last, payload.params.status_seq);
       // a tab whose xterm is detached has no Tile listening for pane.exit
       if (payload.event === "pane.meta") onPaneMeta(payload.params.pane, payload.params);
+      // FR-121: the other app asked this one to bring a pane forward
+      if (payload.event === "ui.show" && payload.params.app === (chatApp ? "chat" : "terminal") && meta[payload.params.pane]) {
+        jumpTo(payload.params.pane);
+        getCurrentWindow().unminimize().then(() => getCurrentWindow().show()).then(() => getCurrentWindow().setFocus()).catch(() => {});
+      }
+      if (payload.event === "layout.saved" && chatApp) void chatSync();
+      if (payload.event === "ui.adopt" && !chatApp) chatAdopt(payload.params);
+      // TECH 76.12: Chat's "Tutup obrolan", checked by the daemon; onexit then takes them out of the layout and saves it
+      if (payload.event === "ui.close" && !chatApp) for (const p of payload.params?.panes ?? []) call("pane.close", { pane: p }).catch(() => {});
       if (payload.event === "pane.exit" && !tiles[payload.params.pane]) onexit(payload.params.pane);
       // the daemon drops a gone pane's open/close cards before this event: reload them, or the card stays on screen
       if (payload.event === "pane.exit") refreshMsgs();
@@ -3946,6 +4326,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         else tg = s;
       }
       // FR-93: the daemon verified a limit signal from the agent's own hook; the pane's buttons wait for a mockup
+      if (payload.event === "notes.changed") loadNotes(); // FR-128: either app noted or saw something
+      if (payload.event === "pane.turns") popFiles(payload.params?.pane); // pen 193: the finished turn's file count
+      if (payload.event === "notify.mute") muteUntil = payload.params?.until ?? 0; // FR-128 "Diemin": holds pop ups too
       if (payload.event === "pane.limit") {
         syncHold(payload.params.pane, payload.params.limit ?? null, meta[payload.params.pane]?.loginStep ?? null);
         if (payload.params.limit) notice(payload.params.pane, "limit");
@@ -3985,8 +4368,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (editorShown(pane)) invoke<string[]>("resolve_paths", { paths: payload.paths }).then((p) => insertPaths(pane, p)).catch(() => {});
       else attach(pane, payload.paths);
     });
-    const onFocus = () => ((seen = true), withdrawTitles(clear(nst))); // FR-87: looked at = the banners are done with
-    const onBlur = () => (seen = false);
+    const onFocus = () => ((seen = true), void awayCheck().finally(tellFocus), withdrawTitles(clear(nst))); // FR-87: looked at = the banners are done with
+    const onBlur = () => ((seen = false), tellFocus());
     window.addEventListener("focus", onFocus);
     window.addEventListener("blur", onBlur);
     (async () => {
@@ -4040,6 +4423,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /// what Sidebar.svelte calls (FR-119, TECH 70.3): the page keeps state and actions, the sidebar draws
   const sideFn = {
     acctOf, addHostWorkspace, addWorkspace, agentLabel, ago, asDot, boxDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
+    noteTitle, noteWho, noteText, openNote, seeNotes, noteMark,
     dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostName, jumpTo, needCountIn, needIcon,
     needSub, needTitle, needWho, newTab, openLoad, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowEnd, rowParams, saveEdit, sendNow,
     showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, tabMenu, tabStatus, title, wsMenu, wsPane,
@@ -4051,8 +4435,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (st !== "ok" && st !== "connecting") return void setHostOff(name, false);
       if (hostOld(name) && (!hostUpd[name] || hostUpd[name].err)) hostUpdAsk = name;
     },
-    newTask: () => (newTask = true),
-    sideMenu,
+    // Gembala Chat: the + starts a conversation; "Suruh agent" stays in Cari
+    newTask: () => (chatApp ? newChat() : (newTask = true)),
+    newChat, shownTabs, sideMenu,
     openFlow: (wi: number) => {
       const same = at.ws === wi;
       if (!same) at = { ws: wi, tab: 0 };
@@ -4065,7 +4450,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const sideFoot = $derived({
     rows: sideShow.quota ? usageRows : [], installed, accounts: cfg?.values.accounts ?? [], active: usageActive, simple, tg, unseen, bell, dark, compact: sidebar && sideSize === "compact",
     showHint: !confirm && !picker && !askMode && !linkAsk && !settingsOpen && meta[tab?.focus ?? 0]?.status !== "blocked", resetHints: hintReset,
-    onbell: () => (bell = !bell),
+    onbell: () => ((bell = !bell), (sidebar ||= bell)), // FR-128: the Notifikasi page opens beside the sidebar
     ontelegram: () => ((settingsSec = "telegram"), (settingsOpen = true)),
     ontheme: () => void call("config.set", { section: "ui", key: "theme", value: dark ? "light" : "dark" }).catch(() => {}),
     onsettings: () => (settingsOpen = true),
@@ -4119,7 +4504,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 {/snippet}
 
 {#if sidebar}
-  <Sidebar bind:wss bind:editing bind:updOpen bind:hostEdit {at} {meta} {hosts} {hostGroups} {hostState} {hostTry} {hostUpd} {runs} {needList} {order} {rtabs} {showKey}
+  <Sidebar bind:wss bind:editing bind:updOpen bind:hostEdit bind:bell notes={noteRows} {at} {meta} {hosts} {hostGroups} {hostState} {hostTry} {hostUpd} {runs} chat={chatApp}
+    needList={chatApp ? needList.filter((r) => r.pane === null || chatPane(r.pane)) : needList} {order} {rtabs} {showKey}
     {previews} showPreview={!!ui.sidebar_preview} {labels} {loads} {loadOpen} {dragging} {latestHelper} {helperTip} asking={!!(confirm || picker || askMode || linkAsk)}
     mdPane={mdPanel && mdDirty ? mdPanel.pane : null} {simple} full={fullscreen} {now} {upd} {updNew} {appVer} width={sideWidth} foot={sideFoot} fn={sideFn}
     compact={sideSize === "compact"} show={sideShow} bind:needOnly />
@@ -4131,40 +4517,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       onclosepane={(p) => (jumpTo(p), void askClose(p))} />
   {/if}
 {:else}
-  <SideRail {wss} {at} {meta} {hostGroups} {hostState} {runs} {needList} {rtabs} {showKey} full={fullscreen} {simple} {now} {updNew} foot={sideFoot} fn={sideFn}
+  <SideRail wss={chatApp ? wss.map((w) => ({ ...w, tabs: shownTabs(w) })) : wss} {at} {meta} {hostGroups} {hostState} {runs} {needList} {rtabs} {showKey} full={fullscreen} {simple} {now} {updNew} foot={sideFoot} fn={sideFn}
     onunfold={(card) => ((sidebar = true), card && (updOpen = true))} />
-{/if}
-{#if bell}
-  <!-- FR-76: bell stays available even when the sidebar is hidden. -->
-  <div class="notes" class:narrow={!sidebar} role="dialog" aria-label={tt("bell.title")}>
-      <div class="nhead"><b>{tt("bell.title")}</b>{#if unseen}<button class="nlink" onclick={() => notes.forEach((n) => (n.seen = true))}>{tt("bell.markAll")}</button>{/if}</div>
-      <div class="nlist">
-        {#each groups as g, i (g[0].pane)}
-          {@const n = g[0]}
-          {@const past = KINDS[n.kind].waits && !waiting.has(n.id)}
-          {#if noteWhere(n) && (i === 0 || noteWhere(groups[i - 1][0]) !== noteWhere(n))}<div class="nwhere">{noteWhere(n)}</div>{/if}
-          <button class="nrow" class:seen={g.every((o) => o.seen)} class:past onclick={() => (g.forEach((o) => (o.seen = true)), (bell = false), meta[n.pane] && !dead[n.pane] && jumpTo(n.pane))}>
-            <span class="dot {n.kind}" aria-hidden="true"></span>
-            <span class="nmain">
-              <span class="ntitle">{#if GLYPH[n.agent]}<span class="aico {n.agent}">{GLYPH[n.agent]}</span>{/if}{simple ? paneLabel(n.pane) : n.name}{n.task && n.task !== n.tab ? ` · ${n.task}` : ""}</span>
-              <span class="nwhat">{noteText(n)}{#if past}{` · ${meta[n.pane] && !dead[n.pane] ? tt("bell.answered") : tt("bell.closed")}`}{/if}</span>
-            </span>
-            <span class="k">{noteTime(n.at)}</span>
-          </button>
-          {#if g.length > 1}
-            <button class="nmore" aria-expanded={!!unfold[n.pane]} onclick={() => (unfold[n.pane] = !unfold[n.pane])}>{unfold[n.pane] ? tt("bell.hide") : tt("bell.earlier", { n: g.length - 1 })}</button>
-            {#if unfold[n.pane]}
-              {#each g.slice(1) as o (o.id)}
-                <div class="nold"><span>{noteText(o)}{KINDS[o.kind].waits ? ` · ${tt("bell.answered")}` : ""}{o.task && o.task !== n.task ? ` · ${o.task}` : ""}</span><span class="k">{noteTime(o.at)}</span></div>
-              {/each}
-            {/if}
-          {/if}
-        {:else}
-          <div class="nempty">{tt("bell.empty")}</div>
-        {/each}
-      </div>
-      <div class="nfoot">{tt("bell.foot")}</div>
-  </div>
 {/if}
 
 {#if !sidebar}<div class="drag top" style:left="48px" data-tauri-drag-region></div>{/if}
@@ -4247,6 +4601,96 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     </div>
   {/if}
   {#if error}<p class="error">{error}</p>{/if}
+  <!-- FR-99 P2 permission bar; TECH 76.7: the same bar sits under a Claude conversation in Chat -->
+  {#snippet permBar(pane: number)}
+    {#if barShown(pane)}
+      {@const d = dialogs[pane] ?? {}}
+      {@const nk = paneNeedKind(pane)}
+      <div class="pbar {nk}" role="status">
+        <div class="pq">
+          {#if nk === "password"}
+            <b>{tt("bar.password", { name: barWho(pane) })}</b>
+            <small>{tt("bar.passwordNote")}</small>
+          {:else if nk === "trust"}
+            <b>{tt("bar.trust", { name: barWho(pane) })}</b>
+            <small>{tt("bar.trustNote")}</small>
+          {:else if nk === "answer"}
+            <b>{tt("bar.answer", { name: barWho(pane) })}</b>{#if d.question}<span class="qtext">{d.question}</span>{/if}
+          {:else}
+            <b>{tt("bar.permission", { name: barWho(pane) })}</b>{#if d.ask}<span class="cmd">{d.ask}</span>{/if}
+            {#if d.why}<small class="why">{d.why}</small>{/if}
+          {/if}
+        </div>
+        {#if nk === "answer"}
+          {#if d.options?.length}
+            <div class="optlist">
+              {#each d.options as o (o.key)}
+                <button class="opt" onclick={() => answerPane(pane, o.key)}><span class="num">{o.key}</span>{barLabel(o)}</button>
+              {/each}
+            </div>
+          {/if}
+          <div class="reply">
+            <input class="rin" bind:value={answerText[pane]} placeholder={tt("bar.replyPh")} aria-label={tt("bar.replyPh")}
+              onkeydown={(e) => {
+                if (e.key === "Enter" && answerText[pane]?.trim()) (e.preventDefault(), answerPane(pane, undefined, answerText[pane]));
+              }} />
+            <button class="mini pri" disabled={!answerText[pane]?.trim()} onclick={() => answerPane(pane, undefined, answerText[pane])}>{tt("common.send")}</button>
+          </div>
+        {:else if d.options?.length}
+          <div class="acts">
+            {#each d.options as o (o.key)}
+              <button class="mini {o.key === "esc" ? "danger" : o.key === "1" || o.key === "once" ? "pri" : ""}" onclick={() => answerPane(pane, o.key)}>
+                {barLabel(o)}{#if !simple}<span class="keys">{keyHint(o.key)}</span>{/if}
+              </button>
+            {/each}
+            <small>{tt("bar.alsoType")}</small>
+          </div>
+        {:else}
+          <div class="acts">
+            {#if nk !== "password"}<button class="mini pri" onclick={() => chatApp ? showInTerminal(pane) : tiles[pane]?.focus()}>{tt("bar.openAnswer")}</button>{/if}
+            {#if nk === "permission"}<small>{tt("bar.unknown")}</small>{/if}
+          </div>
+        {/if}
+        {#if barError[pane]}<div class="berr" role="alert">{barError[pane]}</div>{/if}
+      </div>
+    {/if}
+  {/snippet}
+  <!-- TECH 76.3 b1/b2: a structured pane in Chat is the same view as in Terminal, attached to the same pane (the daemon
+       feeds every UI); keyed so switching agents mounts a fresh one -->
+  {#snippet chatConv(p: number)}
+    {#key p}
+      <StructuredPane pane={p} agent={meta[p].agent === "agy" ? "agy" : meta[p].agent === "omp" ? "omp" : "commandcode"} cwd={meta[p].cwd ?? ""} efforts={openEfforts}
+        focused={!settingsOpen && !pal && !picker}
+        bind:model={() => meta[p]?.ccModel ?? "", (x) => meta[p] && (meta[p].ccModel = x)}
+        bind:effort={() => meta[p]?.ccEffort ?? "", (x) => meta[p] && (meta[p].ccEffort = x)}
+        onterminal={() => showInTerminal(p)} onshell={() => showInTerminal(p)}
+        inChat={chatApp} titleOf={(h) => labels[h] || meta[h]?.name || ""} onholder={(h) => void showInTerminal(h)} />
+    {/key}
+  {/snippet}
+  <!-- TECH 76.7 (b1c), 76.9: a CLI agent stays in its PTY; Chat shows its hooks' conversation and types into it -->
+  {#snippet hookConv(p: number)}
+    {#key p}
+      <HookChat pane={p} kind={paneAgent(p)} name={cfg?.values.profiles.find((x) => x.agent === paneAgent(p))?.name ?? paneAgent(p)}
+        gone={!!dead[p]} onterminal={() => showInTerminal(p)} bar={permBar}
+        onturn={(m: { start: number; end: number }) => openPoint(p, m)} />
+    {/key}
+  {/snippet}
+  {#if chatApp}
+    {@const shownTab = tab && ws && !startOn && shownTabs(ws).includes(tab) ? tab : null}
+    {#if shownTab}
+      {@const p = chatPane(shownTab.focus) ? shownTab.focus : (panes(shownTab.tree).find(chatPane) ?? shownTab.focus)}
+      <ChatView pane={p} info={meta[p]} title={labels[p] || meta[p]?.name} gone={!!dead[p]} note={chatNote} onterminal={showInTerminal} onchanges={showChanges}
+        conv={meta[p]?.kind === "commandcode" && !dead[p] ? chatConv : HOOK_CHAT.includes(paneAgent(p)) ? hookConv : undefined} />
+    {:else}
+      <!-- pen 128: no agent on screen (a shell, an empty workspace, the first launch) or the + button -->
+      {#key chatStart?.draft}
+      <ChatStart {wss} wi={chatStart?.wi ?? at.ws} draft={chatStart?.draft ?? ""} busy={chatBusy} agents={chatAgents} accounts={cfg?.values.accounts ?? []}
+        onstart={(profile, wi, account, text) => void startChat(profile, wi, account, text)}
+        onshell={(wi) => void startChat(undefined, wi, undefined, "").then((id) => id !== undefined && showInTerminal(id))}
+        onterminal={() => void invoke("open_terminal").catch(() => {})} />
+      {/key}
+    {/if}
+  {:else}
   {#each wss as w, wi (w.id)}
     {#each w.tabs as t, ti (t.id)}
       {@const gi = at.ws === wi && gridOwner ? gridOwner.grid!.indexOf(t.id) : -1}
@@ -4354,57 +4798,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
             <div class="body" class:withbar={bar} class:withhead={head} class:withedit={ed} class:withpbar={barShown(pane)} oncontextmenu={(e) => paneMenu(e, pane)} role="presentation">
               <!-- FR-99 P2: the agent's own question, read from its screen; the buttons are the bot's buttons. The original
                    dialog stays visible in the terminal below. A pane whose bar is off keeps its own dialog as before. -->
-              {#if barShown(pane)}
-                {@const d = dialogs[pane] ?? {}}
-                {@const nk = paneNeedKind(pane)}
-                <div class="pbar {nk}" role="status">
-                  <div class="pq">
-                    {#if nk === "password"}
-                      <b>{tt("bar.password", { name: barWho(pane) })}</b>
-                      <small>{tt("bar.passwordNote")}</small>
-                    {:else if nk === "trust"}
-                      <b>{tt("bar.trust", { name: barWho(pane) })}</b>
-                      <small>{tt("bar.trustNote")}</small>
-                    {:else if nk === "answer"}
-                      <b>{tt("bar.answer", { name: barWho(pane) })}</b>{#if d.question}<span class="qtext">{d.question}</span>{/if}
-                    {:else}
-                      <b>{tt("bar.permission", { name: barWho(pane) })}</b>{#if d.ask}<span class="cmd">{d.ask}</span>{/if}
-                      {#if d.why}<small class="why">{d.why}</small>{/if}
-                    {/if}
-                  </div>
-                  {#if nk === "answer"}
-                    {#if d.options?.length}
-                      <div class="optlist">
-                        {#each d.options as o (o.key)}
-                          <button class="opt" onclick={() => answerPane(pane, o.key)}><span class="num">{o.key}</span>{barLabel(o)}</button>
-                        {/each}
-                      </div>
-                    {/if}
-                    <div class="reply">
-                      <input class="rin" bind:value={answerText[pane]} placeholder={tt("bar.replyPh")} aria-label={tt("bar.replyPh")}
-                        onkeydown={(e) => {
-                          if (e.key === "Enter" && answerText[pane]?.trim()) (e.preventDefault(), answerPane(pane, undefined, answerText[pane]));
-                        }} />
-                      <button class="mini pri" disabled={!answerText[pane]?.trim()} onclick={() => answerPane(pane, undefined, answerText[pane])}>{tt("common.send")}</button>
-                    </div>
-                  {:else if d.options?.length}
-                    <div class="acts">
-                      {#each d.options as o (o.key)}
-                        <button class="mini {o.key === "esc" ? "danger" : o.key === "1" || o.key === "once" ? "pri" : ""}" onclick={() => answerPane(pane, o.key)}>
-                          {barLabel(o)}{#if !simple}<span class="keys">{keyHint(o.key)}</span>{/if}
-                        </button>
-                      {/each}
-                      <small>{tt("bar.alsoType")}</small>
-                    </div>
-                  {:else}
-                    <div class="acts">
-                      {#if nk !== "password"}<button class="mini pri" onclick={() => tiles[pane]?.focus()}>{tt("bar.openAnswer")}</button>{/if}
-                      {#if nk === "permission"}<small>{tt("bar.unknown")}</small>{/if}
-                    </div>
-                  {/if}
-                  {#if barError[pane]}<div class="berr" role="alert">{barError[pane]}</div>{/if}
-                </div>
-              {/if}
+              {@render permBar(pane)}
               <div class="tslot" class:withpbar={barShown(pane)}>
               {#if active && meta[pane]?.kind === "commandcode"}
               <StructuredPane {pane} agent={meta[pane].agent === "agy" ? "agy" : meta[pane].agent === "omp" ? "omp" : "commandcode"} cwd={meta[pane].cwd ?? ""} efforts={openEfforts}
@@ -4417,7 +4811,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                   await call("pane.close", { pane }).catch(() => {});
                   onexit(pane);
                 }}
-                resume={meta[pane].ccResume ?? ""} onresumed={() => meta[pane] && delete meta[pane].ccResume} />
+                resume={meta[pane].ccResume ?? ""} onresumed={() => meta[pane] && delete meta[pane].ccResume}
+                titleOf={(h) => labels[h] || meta[h]?.name || ""} onholder={(h) => jumpTo(h)} />
               {:else if active}
               <Tile bind:this={tiles[pane]} {pane} codexPane={agentOf(pane) === "codex"} ssh={sshOn(pane)?.size ?? null} focused={at.ws === wi && at.tab === ti && pane === t.focus && lempar?.pane !== pane && rich?.pane !== pane && !ed} {ui} zoom={zoom + (meta[pane]?.zoom ?? 0)} {onexit} onlink={(url: string) => onlink(pane, url)}
                 onpasted={(path: string) => meta[pane] && (meta[pane].pastes = [...(meta[pane].pastes ?? []), path])}
@@ -4846,6 +5241,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       {/each}
     {/each}
   {/each}
+  {/if}
   {#each lines as d (d.path)}
     <div
       class="divider {d.dir}"
@@ -4989,6 +5385,19 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       <span class="acts">
         <button class="mini" onclick={() => (wsAsk = null)}>{tt("common.cancel")} <span class="keys">Esc</span></button>
         <button class="mini danger" onclick={() => wsAsk && removeWorkspace(wsAsk.wi)}>{tt("common.delete")} <span class="keys">Enter</span></button>
+      </span>
+    </div>
+  {/if}
+  {#if chatClose}
+    {@const c = chatClose}
+    <div class="confirm ask" role="alertdialog" aria-label={tt("chatClose.aria")}>
+      <b class="ctitle">{tt("chatClose.title", { name: c.name })}</b>
+      {#if c.busy.length}<span>{tt("chatClose.busy", { who: [...new Set(c.busy.map(agentLabel))].join(", ") })}</span>{/if}
+      {#if c.helpers.length}<span>{ttn("chatClose.helpers", c.helpers.length, { list: c.helpers.map((p) => `${meta[p]?.name ?? p} · ${agentLabel(p)}`).join(", ") })}</span>{/if}
+      {#if c.shells}<span>{ttn("chatClose.shells", c.shells)}</span>{/if}
+      <span class="acts">
+        <button class="mini" onclick={() => (chatClose = null)}>{tt("common.cancel")} <span class="keys">Esc</span></button>
+        <button class="mini danger" onclick={closeChatNow}>{tt(c.busy.length ? "chatClose.stop" : "chatClose.go")} <span class="keys">Enter</span></button>
       </span>
     </div>
   {/if}
@@ -5280,9 +5689,25 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   {#if zoomed}<span class="zoom">{tt("main.zoomed", { key: combo("pane.zoom.toggle") })}</span>{/if}
   <ContextMenu bind:menu />
   <div class="toast" class:show={!!toast} role="status" aria-live="polite">{toast}</div>
+  <!-- FR-128: inside .grid, where the permission bar snippet lives -->
+  <Popups items={shownPopups} left={(chatApp || !sidebar ? 48 : sideW) + 8} titleOf={(p) => labels[p] || meta[p]?.name || agentLabel(p)} agentOf={paneAgent}
+    textOf={popText} dialogOf={(p) => dialogs[p]} msgOf={popMsg} ageOf={(at) => (now - at < 60_000 ? tt("pop.justNow") : ago(now - at))}
+    onanswer={(p, key) => void answerPane(p.pane, key).finally(backToTerminal)}
+    onopen={(p) => (dropPop(p), chatApp && p.kind === "password" ? void showInTerminal(p.pane) : jumpTo(p.pane))}
+    onapprove={(p) => void popSend(p, "msg.approve")} onreject={(p) => void popSend(p, "msg.reject")}
+    onretry={popRetry} onfix={(p) => void popFix(p)} onhold={holdPops} fixAgent={(p) => ((f) => (f === undefined ? "" : agentLabel(f)))(fixOf(p))}
+    onchanges={(p) => (dropPop(p), showChanges(p.pane), backToTerminal())} onclose={(p) => (dropPop(p), backToTerminal())} />
 </div>
 {#if __GEMBALA_DEBUG__}<span class="devtag" title={__GEMBALA_DEBUG__}>{__GEMBALA_DEBUG__}</span>{/if}
 <!-- outside .grid: a fixed .grid is its own stacking layer, so inside it Settings (z-index 10) lost to the sidebar grip (4) and the rail (6) -->
+{#if away}
+  <AwaySummary lanes={away.lanes} since={away.since} now={away.now}
+    titleOf={noteTitle}
+    agentOf={(l) => ((p) => (p !== undefined ? paneAgent(p) : "") || l.agent)(lanePane(l))}
+    clock={(s) => new Date(s * 1000).toLocaleTimeString(loc(), { hour: "2-digit", minute: "2-digit" })} dur={(s) => ago(s * 1000)}
+    live={(l) => lanePane(l) !== undefined} onpane={(l) => ((p) => ((away = null), p !== undefined && jumpTo(p)))(lanePane(l))}
+    onclose={() => ((away = null), backToTerminal())} />
+{/if}
 {#if settingsOpen && cfg}
   <Settings {cfg} {meta} {tg} {upd} {aiOpen} drafts={aiDrafts} onai={startAi} onbuilder={(id: string, tpl = "") => ((settingsOpen = false), openRecipeTab(id, tpl))} ondraft={(d: string) => (aiDrafts = aiDrafts.filter((x) => x.draft !== d))}
     onpane={(p: number) => ((settingsOpen = false), meta[p] && !dead[p] && jumpTo(p))} start={settingsSec} workspaces={wss.map((w) => ({ id: w.id, name: w.name, accounts: w.accounts }))} onclose={() => ((settingsOpen = false), (settingsSec = "umum"), (aiOpen = null))} onquitall={askQuitAll} onlogin={loginAccount} onreport={() => ((settingsOpen = false), (reportDraft = { title: "", body: "" }))}
@@ -5399,83 +5824,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /* press feedback: any button dims briefly when clicked (TECH 19 Responsive) */
   :global(button:active:not(:disabled)) {
     opacity: 0.7;
-  }
-  :global(:root) {
-    --bg: #000000;
-    --fg: #e5e5e5;
-    --muted: #8b8b8b;
-    --line: #262626;
-    --card: #111111;
-    --side: #111111;
-    --dim: rgba(0, 0, 0, 0.25); /* dim text of an unfocused pane stays readable; the blue line on the pane head already marks focus */
-    /* FR-117: one meaning, one shade, in every panel. Components use these without a fallback; theme.test.ts checks
-       that both themes define the same tokens and that text tokens reach 4.5:1 on --bg, --side and --card */
-    --tx-red: #f87171;
-    --tx-green: #4ade80;
-    --tx-amber: #fbbf24;
-    --tx-blue: #60a5fa;
-    --tx-purple: #c084fc;
-    --tx-codex: #34d399;
-    --tx-claude: #e8835f;
-    --tx-commandcode: #ca8a04;
-    --tx-gemini: #4285f4;
-    --tx-agy: #a78bfa;
-    --dot-amber: #fbbf24; /* dots and fills that mean "needs you": 3:1 is enough there, so light keeps them orange, not brown */
-    --dot-idle: #6e6e6e;
-    /* FR-119: the sidebar's own surfaces: agent boxes and search, the tab on screen, thin lines, the "needs you" box */
-    --field: #1d1d1d;
-    --on: #242424;
-    --rail: #2c2c2c;
-    --need-bg: #2a2313;
-    --need-btn: #fbbf24;
-    --need-fg: #1a1204;
-    --accent: #3b82f6; /* borders, switches, selection; text uses --tx-blue */
-    --pri-bg: #1e3a8a;
-    --pri-line: #1d4ed8;
-    --pri-fg: #dbeafe;
-    --diff-add-bg: #165b35;
-    --diff-del-bg: #782c36;
-    /* FR-119 Saran: a secondary button is one step up from the card it sits on (pen 71: #242424 on #111, edge #2c2c2c);
-       inside a pane (timeline chips, cards) it is a borderless --field fill */
-    --btn: color-mix(in srgb, var(--fg) 9%, var(--card));
-    --btn-line: color-mix(in srgb, var(--fg) 13%, var(--card));
-  }
-  /* FR-119 item 6: warm gray light theme (pen T48R, T54, T56), dimmed on purpose so it doesn't glare; sidebar darker than
-     the panes. One block only: "system" is resolved to data-theme in the script, so there is no media-query copy to drift */
-  :global(:root[data-theme="light"]) {
-    --bg: #e6e4e1;
-    --fg: #38373b;
-    --muted: #535055;
-    --line: #c8c5c0;
-    --card: #f4f2f0;
-    --side: #dad8d4;
-    --dim: rgba(230, 228, 225, 0.25);
-    --tx-red: #98232d;
-    --tx-green: #205a2b;
-    --tx-amber: #694700;
-    --tx-blue: #1d5290;
-    --tx-purple: #593d9b;
-    --tx-codex: #0b5543;
-    --tx-claude: #7c3c1f;
-    --tx-commandcode: #694c00;
-    --tx-gemini: #1d4f9e;
-    --tx-agy: #54399b;
-    --dot-amber: #a85a08;
-    --dot-idle: #76737a;
-    --field: #e6e4e1;
-    --on: #f4f2f0;
-    --rail: #c0bdb7;
-    --need-bg: #f0e1bf;
-    --need-btn: #e8b23e;
-    --need-fg: #1a1204;
-    --accent: #2f6db8;
-    --pri-bg: #1d5290;
-    --pri-line: #1d5290;
-    --pri-fg: #ffffff;
-    --diff-add-bg: #cfe0cc;
-    --diff-del-bg: #ecd0cc;
-    --btn: color-mix(in srgb, var(--fg) 9%, var(--card));
-    --btn-line: color-mix(in srgb, var(--fg) 13%, var(--card));
   }
   :global(html, body) {
     margin: 0;
@@ -5822,132 +6170,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  /* FR-76: the bell panel stands beside the rail while the sidebar is folded */
-  .notes.narrow {
-    left: 56px;
-    bottom: 12px;
-    max-width: calc(100vw - 64px);
-  }
-  .notes {
-    position: fixed;
-    left: 8px;
-    bottom: 46px;
-    z-index: 7;
-    display: flex;
-    flex-direction: column;
-    width: 380px;
-    max-width: calc(100vw - 16px);
-    max-height: min(560px, calc(100vh - 80px));
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--card);
-    color: var(--fg);
-    font: 13px system-ui, -apple-system, sans-serif;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-  }
-  .nhead {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    padding: 10px 12px;
-    border-bottom: 1px solid var(--line);
-  }
-  .nlink {
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--tx-blue);
-    font: inherit;
-    font-size: 12px;
-  }
-  .nlink:hover {
-    text-decoration: underline;
-  }
-  .nlist {
-    overflow-y: auto;
-  }
-  .nrow {
-    display: flex;
-    align-items: flex-start;
-    gap: 6px;
-    width: 100%;
-    padding: 10px 12px;
-    border: 0;
-    background: none;
-    color: inherit;
-    font: inherit;
-    text-align: left;
-  }
-  .nrow:hover {
-    background: color-mix(in srgb, var(--line) 55%, transparent);
-  }
-  .nrow .dot {
-    flex: none;
-    margin: 5px 0 0;
-  }
-  /* FR-76: unseen = bold title, the dot only tells the kind */
-  .nrow.seen .ntitle {
-    font-weight: 400;
-  }
-  .notes .nwhere {
-    padding: 10px 12px 0;
-    font-weight: 600;
-  }
-  /* folded history, indented under the title (row padding + dot + gap) */
-  .nmore,
-  .nold {
-    display: flex;
-    justify-content: space-between;
-    box-sizing: border-box;
-    width: 100%;
-    padding: 0 12px 8px 25px;
-    border: 0;
-    background: none;
-    color: var(--muted);
-    font: inherit;
-    font-size: 12px;
-    text-align: left;
-  }
-  .nmore {
-    margin-top: -6px;
-  }
-  .nmore:hover {
-    color: var(--fg);
-  }
-  /* FR-76: a permission that is no longer waiting fades into history */
-  .nrow.past {
-    opacity: 0.55;
-  }
-  .nmain {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    flex: 1;
-    min-width: 0;
-  }
-  .ntitle {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-weight: 600;
-  }
-  .nwhat {
-    color: var(--muted);
-  }
-  .nwhere,
-  .nrow .k,
-  .nfoot,
-  .nempty {
-    color: var(--muted);
-    font-size: 11px;
-  }
-  .nempty {
-    padding: 14px 12px;
-  }
-  .nfoot {
-    padding: 8px 12px;
-    border-top: 1px solid var(--line);
   }
   /* FR-114 mockup 45: card over a host pane whose ssh is down */
   .hostcut {

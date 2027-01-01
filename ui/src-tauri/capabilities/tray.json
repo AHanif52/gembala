@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "tray",
+  "description": "FR-128 pen 195: panel kecil dari ikon menu bar. Cuma dengar event daemon; perintah app (daemon_call, tray_open) tidak butuh izin di sini. Jendelanya disembunyikan dari Rust, bukan dari halaman.",
+  "windows": ["tray"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

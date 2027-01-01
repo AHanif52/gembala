@@ -169,6 +169,41 @@ pub fn busy(master: &File, shell: i32) -> Option<(i32, bool)> {
     children(shell).first().map(|&c| (past_forks(shell, c), false))
 }
 
+/// FR-121 (TECH 76.4, screen 159): the shell has a child that is not the way to `agent` (a background job, a second
+/// program); the agent's own children (MCP servers and the like) are not the shell's and don't count
+pub fn others_than(shell: i32, agent: i32) -> bool {
+    // the agent and the processes between it and the shell (a subshell, a wrapper script); bounded, pids can be reused
+    let mut line = vec![agent];
+    while line.len() < 16 && let Some(p) = ppid(*line.last().unwrap()).filter(|&p| p > 1 && p != shell) {
+        line.push(p);
+    }
+    children(shell).into_iter().any(|c| !line.contains(&c))
+}
+
+#[cfg(test)]
+#[test]
+fn a_background_job_beside_the_agent_counts_its_own_child_does_not() {
+    use std::process::Command;
+    let with = |script: &str| {
+        let mut sh = Command::new("sh").args(["-c", script]).spawn().unwrap();
+        let pid = sh.id() as i32;
+        let mut kids = Vec::new();
+        for _ in 0..50 {
+            kids = children(pid);
+            if kids.len() >= 2 || (script.starts_with("sleep 31") && !kids.is_empty()) { break; }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let agent = *kids.iter().max().unwrap();
+        let r = others_than(pid, agent);
+        let _ = Command::new("pkill").args(["-P", &pid.to_string()]).status();
+        let _ = sh.kill();
+        let _ = sh.wait();
+        r
+    };
+    assert!(with("sleep 30 & sleep 31; :"), "a job beside the agent");
+    assert!(!with("sleep 31 & wait"), "only the agent");
+}
+
 /// bash up to 5.1 (macOS, Ubuntu 22.04) runs `( export …; agent )` as shell → forked shell → agent, where zsh, dash, and
 /// bash 5.2 exec the agent in the fork. A fork that never exec'd still has its parent's argv: step over it, so a signal,
 /// the name, and the cwd are the agent's.

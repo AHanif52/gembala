@@ -288,6 +288,8 @@ struct Sub {
 static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
 
 struct State {
+    /// this state's own Arc, for paths that hold only `&State` and must start a structured run (TECH 76.8)
+    me: std::sync::Weak<State>,
     panes: Mutex<HashMap<u64, Arc<Pane>>>,
     /// Held (read) from a terminal pane's spawn until it is in `panes`. Taken before `panes`, never while holding it.
     starting: RwLock<()>,
@@ -307,6 +309,17 @@ struct State {
     /// because its queue was full; `ui_broadcast` then sends `resync` as soon as there is room.
     ui_txs: Mutex<Vec<(u64, SyncSender<String>, bool)>>,
     ui_next: AtomicU64,
+    /// FR-121 stage d, FR-128 (TECH 76.4, 77.2): per UI client, which app it is and whether its window is in front (`ui.focus`)
+    ui_apps: Mutex<HashMap<u64, (&'static str, bool)>>,
+    /// the app whose window was in front last (a notification opens it, pen 155 "App terakhir")
+    last_app: Mutex<&'static str>,
+    /// FR-128 (TECH 77.2): since when no Gembala window is in front (unix s; 0 = one is), for "Selama lu pergi"
+    away_since: AtomicU64,
+    /// FR-128: pop ups, banners and sounds held in both apps until this (unix s), RAM only
+    mute_until: AtomicU64,
+    /// FR-128: the notification history (100 rows) and the 24-hour status log, on disk beside `history`
+    notes: Mutex<notes::Notes>,
+    status_log: Mutex<notes::StatusLog>,
     /// Config in effect + its errors (FR-42). Broken file = the last valid values stay in use.
     config: Mutex<Value>,
     profiles: Mutex<Vec<profile::Profile>>,
@@ -323,6 +336,8 @@ struct State {
     /// Titles learned only from OMP sessions observed in a Gembala pane.
     omp_titles: Mutex<HashMap<(PathBuf, String), String>>,
     hooks: profile::Hooks,
+    /// when this daemon started (unix seconds): a moved Gembala restarts it, so Chat marks stale Codex hooks from here
+    started_at: u64,
     engine: Mutex<bus::Engine>,
     /// FR-8: status event subscriptions from the pane channel (subscriber, its queue), filtered by SEC-21 on send
     pane_subs: Mutex<Vec<(u64, u64, SyncSender<String>)>>,
@@ -360,6 +375,18 @@ impl Drop for UiClient {
     fn drop(&mut self) {
         self.0.ui_clients.fetch_sub(1, Ordering::Relaxed);
         self.0.ui_txs.lock().unwrap().retain(|(id, _, _)| *id != self.1);
+        self.0.ui_apps.lock().unwrap().remove(&self.1);
+        focus_changed(&self.0);
+    }
+}
+
+/// FR-128: keeps `away_since` = when the last Gembala window left the front (0 while one is in front)
+fn focus_changed(st: &State) {
+    let any = st.ui_apps.lock().unwrap().values().any(|(_, on)| *on);
+    if any {
+        st.away_since.store(0, Ordering::Relaxed);
+    } else {
+        let _ = st.away_since.compare_exchange(0, history::now(), Ordering::Relaxed, Ordering::Relaxed);
     }
 }
 
@@ -374,6 +401,8 @@ mod structured;
 mod hostpanes;
 mod hoststats;
 mod console;
+mod chatlog;
+mod notes;
 
 type Res = Result<Value, &'static str>;
 /// FR-62: (running block + its start time, manual agent block waiting for its resume command)
@@ -418,7 +447,11 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
     if ui_name.is_none() {
         eprintln!("kanal UI: tanpa Landlock scope (kernel < 6.12); lewat socket ber-path + rahasia");
     }
-    let st = Arc::new(State {
+    let boot = new_secret()?[..16].to_string();
+    let exe = std::env::current_exe()?.to_string_lossy().into_owned();
+    let st = Arc::new_cyclic(|me| State {
+        me: me.clone(),
+        started_at: history::now(),
         panes: Mutex::default(),
         starting: RwLock::default(),
         next: AtomicU64::new(1),
@@ -430,16 +463,22 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
         ui_clients: AtomicUsize::new(0),
         ui_txs: Mutex::default(),
         ui_next: AtomicU64::new(1),
+        ui_apps: Mutex::default(),
+        last_app: Mutex::new("terminal"),
+        away_since: AtomicU64::new(history::now()),
+        mute_until: AtomicU64::new(0),
+        notes: Mutex::new(notes::Notes::load(config::path().with_file_name("notes.jsonl"))),
+        status_log: Mutex::new(notes::StatusLog::load(config::path().with_file_name("statuslog.jsonl"), history::now())),
         config: Mutex::new(Value::Null),
         profiles: Mutex::new(profile::builtin()),
         accounts: Mutex::default(),
         addons: Mutex::default(),
         agents: Mutex::new(Value::Null),
-        boot: new_secret()?[..16].to_string(),
+        boot,
         agy_sessions: Mutex::new(structured::SessionCatalog::load(config::path().with_file_name("agy-sessions.json"))),
         omp_titles: Mutex::default(),
         hooks: profile::Hooks {
-            exe: std::env::current_exe()?.to_string_lossy().into_owned(),
+            exe,
             dir: config::path().with_file_name("hooks"),
         },
         engine: Mutex::default(),
@@ -675,6 +714,13 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
                 reply(&tx, id, Err("unsupported_kind"));
                 continue;
             }
+            // FR-121 (TECH 76.7): a Claude hook's conversation row goes into the pane's chat log (Gembala Chat)
+            if method == "hook"
+                && let Some(me) = me
+                && p["chat"].is_object()
+            {
+                chatlog::push(&st, me, &p["chat"]);
+            }
             let r = match (method, me) {
                 ("subscribe", Some(me)) => {
                     subscribe_pane(&st, me, conn, tx.clone());
@@ -683,9 +729,11 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
                 ("send" | "reply" | "wait" | "read" | "status" | "token" | "addons" | "close" | "report" | "usage" | "cancel" | "edit" | "handoff", Some(me)) => pane_method_connected(&st, me, method, p, Some(r.get_ref())),
                 // "start" = Claude SessionStart: session id, its owner, and idle status (except a compact mid-turn)
                 ("hook", Some(me)) => match p["status"].as_str().and_then(|x| {
-                    ["idle", "working", "blocked", "done", "start", "substart", "substop"].into_iter().find(|s| *s == x)
+                    ["idle", "working", "blocked", "done", "start", "substart", "substop", "chat"].into_iter().find(|s| *s == x)
                         .or_else(|| if p["agent"].as_str() == Some("agy") { match x { "authenticating" => Some("authenticating"), "initializing" => Some("initializing"), _ => None } } else { None })
                 }) {
+                    // TECH 76.9: the row went into the chat log above; nothing else changes
+                    Some("chat") => Ok(json!({})),
                     // FR-101 item 1: a subagent started or ended; only the count changes, not the pane status
                     Some(status @ ("substart" | "substop")) => {
                         if let Some(pane) = st.panes.lock().unwrap().get(&me) {
@@ -864,6 +912,34 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
         }
         if method == "cc.detach" {
             reply(&tx, id, structured::detach(&st, p, conn));
+            continue;
+        }
+        if method == "ui.focus" {
+            // FR-121 stage d, FR-128 (TECH 76.4, 77.2): which app this connection is and whether its window is in front
+            let app = match p["app"].as_str() {
+                Some("chat") => Some("chat"),
+                Some("terminal") => Some("terminal"),
+                _ => None,
+            };
+            let r = match (app, _ui.as_ref()) {
+                (Some(app), Some(me)) => {
+                    let on = p["on"].as_bool().unwrap_or(false);
+                    st.ui_apps.lock().unwrap().insert(me.1, (app, on));
+                    if on {
+                        *st.last_app.lock().unwrap() = app;
+                    }
+                    focus_changed(&st);
+                    Ok(json!({}))
+                }
+                _ => Err("bad_params"),
+            };
+            reply(&tx, id, r);
+            continue;
+        }
+        if method == "ui.close" {
+            // FR-121 (TECH 76.12): Gembala Chat closes a conversation. Only an app's own UI connection: not a pane (agent),
+            // the console or the phone, which have their own method lists
+            reply(&tx, id, if _ui.is_some() { ui_close(&st, p) } else { Err("not_allowed") });
             continue;
         }
         let r = ui_method(&st, peer, method, p);
@@ -1094,7 +1170,17 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
         "config.get" => Ok(st.config.lock().unwrap().clone()),
         // `msg` is used by Settings > Security so the brake numbers aren't written twice in the UI
         "daemon.info" => {
-            let info = json!({"boot": st.boot, "daemon": env!("CARGO_PKG_VERSION"), "proto": PROTO,
+            // `uis`: connected UIs (FR-121: Gembala Chat leaves OS notifications to Terminal while it is connected)
+            // `apps`: the apps connected (after their `ui.focus`), `focused`: one of their windows is in front, `last_app`
+            let (mut apps, focused) = {
+                let a = st.ui_apps.lock().unwrap();
+                (a.values().map(|(app, _)| *app).collect::<Vec<_>>(), a.values().any(|(_, on)| *on))
+            };
+            apps.sort_unstable();
+            apps.dedup();
+            let info = json!({"boot": st.boot, "daemon": env!("CARGO_PKG_VERSION"), "proto": PROTO, "uis": st.ui_clients.load(Ordering::Relaxed),
+                              "apps": apps, "focused": focused, "last_app": *st.last_app.lock().unwrap(),
+                              "away_since": st.away_since.load(Ordering::Relaxed), "mute_until": st.mute_until.load(Ordering::Relaxed),
                               "msg": {"rate_per_min": crate::msg::RATE_PER_MIN, "hop_max": crate::msg::HOP_MAX}});
             // SEC-20 lapis 3: Diagnostik says whether rule changes ask for the login password here
             #[cfg(target_os = "linux")]
@@ -1185,6 +1271,47 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
             }
             git::worktree_remove(&dir, p["force"].as_bool() == Some(true))
         }
+        // FR-128 (TECH 77.2): one row per event; `fresh = false` = already noted (by the other app), so no second pop up.
+        // `ref` = which event (the request seq, or the message id for approve); without one, the same pane + kind
+        // within 60 s is the same event
+        "notes.add" => {
+            let code = |v: &Value| match v {
+                Value::Null => Some(String::new()),
+                Value::Number(n) => n.as_u64().map(|n| n.to_string()),
+                Value::String(s) if s.len() <= 40 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') => Some(s.clone()),
+                _ => None,
+            };
+            let kind = p["kind"].as_str().filter(|k| notes::KINDS.contains(k)).ok_or("bad_params")?;
+            let reason = code(&p["reason"]).ok_or("bad_params")?;
+            let rf = code(&p["ref"]).ok_or("bad_params")?;
+            let id = p["pane"].as_u64().ok_or("bad_params")?;
+            let pane = st.pane(p)?;
+            let agent = pane.agent_name().unwrap_or_default();
+            let (n, fresh) = st.notes.lock().unwrap().add(&pane.key, id, &agent, kind, &reason, &rf, history::now());
+            if fresh {
+                ui_broadcast(st, &line(json!({"event": "notes.changed", "params": {}})));
+            }
+            Ok(json!({"id": n, "fresh": fresh}))
+        }
+        "notes.list" => Ok(json!(st.notes.lock().unwrap().list())),
+        "notes.seen" => {
+            let ids: Option<Vec<u64>> = match (&p["ids"], p["all"].as_bool()) {
+                (_, Some(true)) => None,
+                (Value::Array(a), _) => Some(a.iter().map(|v| v.as_u64().ok_or("bad_params")).collect::<Result<_, _>>()?),
+                _ => return Err("bad_params"),
+            };
+            st.notes.lock().unwrap().seen(ids.as_deref());
+            ui_broadcast(st, &line(json!({"event": "notes.changed", "params": {}})));
+            Ok(json!({}))
+        }
+        "status.log" => Ok(json!(st.status_log.lock().unwrap().since(p["since"].as_u64().unwrap_or(0)))),
+        // FR-128: held until `until` (unix s, 0 = now off); it ends by itself, the apps compare it with the clock
+        "notify.mute" => {
+            let until = p["until"].as_u64().ok_or("bad_params")?;
+            st.mute_until.store(until, Ordering::Relaxed);
+            ui_broadcast(st, &line(json!({"event": "notify.mute", "params": {"until": until}})));
+            Ok(json!({"until": until}))
+        }
         // FR-70: a pane's turn list, the diff of one turn, restore to before a turn (UI channel only, SEC-20)
         "git.turns" => {
             let pane = st.pane(p)?;
@@ -1228,7 +1355,32 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
                 return Err("bad_params");
             }
             config::write_atomic(&config::layout_path(), body.as_bytes()).map_err(|_| "io")?;
+            // FR-121: Gembala Chat doesn't keep a layout of its own; it reloads Terminal's on this
+            ui_pane_event(st, "layout.saved", json!({}));
             Ok(json!({}))
+        }
+        // TECH 76.9: Gembala's Codex hooks for Gembala Chat. `on: true` = the user allowed them once: Codex gives their
+        // hashes (`hooks/list`), kept in Gembala's config; `on: false` = taken back. The answer says where it stands.
+        "codex.hooks" => {
+            let cfg = config::path();
+            let set = |k: &str, v: Value| config::set(&cfg, "codex", k, &v).map_err(|_| "io");
+            match p["on"].as_bool() {
+                Some(true) => {
+                    let hashes = codex_hook_hashes(st).ok_or("codex_hooks_unavailable")?;
+                    set("hooks_trusted", json!(hashes))?;
+                    set("hooks_exe", json!(st.hooks.exe))?;
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                    set("hooks_at", json!(now as i64))?;
+                    reload_config(st);
+                }
+                Some(false) => {
+                    set("hooks_trusted", json!([]))?;
+                    reload_config(st);
+                }
+                None => {}
+            }
+            let v = st.config.lock().unwrap()["values"]["codex"].clone();
+            Ok(json!({"state": codex_hooks_state(&v, &st.hooks.exe).0, "at": v["hooks_at"], "since": st.started_at}))
         }
         "agents.detect" => {
             // FR-28: hasil tersimpan; "Periksa ulang" = refresh
@@ -1312,6 +1464,13 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
             let id = p["id"].as_str().ok_or("bad_params")?;
             let q = {
                 let mut eng = st.engine.lock().unwrap();
+                // the delivery loop holds this reply for a moment while it decides; it isn't in the queue then, and taking
+                // the stored copy instead would send it twice
+                while eng.limbo.as_ref().is_some_and(|m| m.id == id) {
+                    drop(eng);
+                    thread::sleep(Duration::from_millis(10));
+                    eng = st.engine.lock().unwrap();
+                }
                 eng.queues.values_mut().find_map(|q| q.iter().position(|x| x.msg.id == id && x.msg.is_reply).and_then(|i| q.remove(i)))
                     // stored, not queued (target had a background shell): the user's button is what sends it
                     .or_else(|| eng.undelivered_replies.get(id).map(|m| bus::Queued { msg: m.clone(), since: std::time::Instant::now(), approved: true }))
@@ -1898,6 +2057,37 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
             let n = p["lines"].as_u64().unwrap_or(8).clamp(1, 20) as usize;
             Ok(json!({"text": scrub(st, &pane.terminal()?.view.lock().unwrap().0.tail(n))}))
         }
+        "chat.rows" => {
+            // FR-121 (TECH 76.7): a Claude pane's conversation from its hooks, oldest first
+            let pane = st.pane(p)?;
+            Ok(json!(chatlog::rows(&pane)))
+        }
+        "chat.send" => {
+            let pane = st.pane(p)?;
+            chatlog::send(st, p["pane"].as_u64().unwrap_or_default(), &pane, p["text"].as_str().ok_or("bad_params")?)?;
+            Ok(json!({}))
+        }
+        "ui.adopt" => {
+            // FR-121 (TECH 76.3 b1): Gembala Chat opened this pane; Terminal gives it a tab (its layout is the saved one).
+            // `meta` is the opening UI's record of the pane, passed through like the phone's `mobile.opened`
+            st.pane(p)?;
+            if !p["workspace"].is_string() || !p["meta"].is_object() {
+                return Err("bad_params");
+            }
+            ui_pane_event(st, "ui.adopt", json!({"pane": p["pane"], "workspace": p["workspace"], "meta": p["meta"]}));
+            Ok(json!({"others": st.ui_clients.load(Ordering::Relaxed).saturating_sub(1)}))
+        }
+        "ui.show" => {
+            // FR-121 (TECH 76.3 stage a): Gembala Chat asks the other app to bring a pane forward; `others` = how many other
+            // UIs are connected, 0 = the app has to be started first
+            st.pane(p)?;
+            let app = match p["app"].as_str() {
+                Some(a @ ("terminal" | "chat")) => a,
+                _ => return Err("bad_params"),
+            };
+            ui_pane_event(st, "ui.show", json!({"pane": p["pane"], "app": app}));
+            Ok(json!({"others": st.ui_clients.load(Ordering::Relaxed).saturating_sub(1)}))
+        }
         "pane.rename" => {
             // FR-3: lowercase, digits, '-', max 32, unique
             let pane = st.pane(p)?;
@@ -2001,6 +2191,8 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
                 "cut": pane.cut.load(Ordering::Relaxed), // FR-125: the agent went away mid-turn
                 "hist": pane.key, "profile": pane.born["profile"], // FR-125: a window that didn't open this pane needs both
                 "status_at": history::now().saturating_sub(pane.status_at.lock().unwrap().elapsed().as_secs()),
+                // FR-128: which status change this is, the same number in both apps (a notification's `ref`)
+                "status_seq": pane.status_seq.load(Ordering::Relaxed),
                 "last": *pane.last_preview.lock().unwrap(),
                 "subagents": pane.subagents.load(Ordering::Relaxed),
                 "waiting_shell": waiting_shell, "reason": reason,
@@ -2842,7 +3034,10 @@ fn model_effort(p: &Value) -> Result<(&str, &str), &'static str> {
 
 /// Decision facts are re-read every time (SEC-28). `counted` = rate already counted on receipt.
 fn facts_for<'a>(st: &State, m: &bus::Msg, to: &'a Pane, from_ws: &str, want_queue: bool, approved: bool, counted: bool) -> Result<msg::Facts<'a>, &'static str> {
-    let terminal = to.messaging()?;
+    // TECH 76.8: a structured pane takes messages too; its state comes from its run, not a screen
+    let terminal = to.terminal().ok();
+    let structured = structured::msg_state(to);
+    if terminal.is_none() && structured.is_none() { return Err("unsupported_kind"); }
     if m.is_reply && to.agent_name().is_none() { return Err("target_shell"); }
     // SEC-5 exceptions to "confirm" (BRD 11 Nov 2026): the harness to a pane it drives (the recipe was approved, SEC-27),
     // and an owner to the helper it opened through an approved card (FR-75). Rate, hop, deny and pause still apply.
@@ -2862,10 +3057,16 @@ fn facts_for<'a>(st: &State, m: &bus::Msg, to: &'a Pane, from_ws: &str, want_que
     let mut eng = st.engine.lock().unwrap();
     let typing = to.typed_at.lock().unwrap().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(3));
     Ok(msg::Facts {
-        target_status: match *to.status.lock().unwrap() { _ if limit_active(to) => "working", "" => "unknown", "blocked" if m.is_reply => "working", status => status },
-        stable_for: to.status_at.lock().unwrap().elapsed(),
+        target_status: match *to.status.lock().unwrap() { _ if let Some((s, _)) = structured => s, _ if limit_active(to) => "working", "" => "unknown", "blocked" if m.is_reply => "working", status => status },
+        // a structured run's state is exact (no screen settling), so it counts as settled at once
+        stable_for: if structured.is_some() { msg::STABLE } else { to.status_at.lock().unwrap().elapsed() },
         // SEC-5: skip-permission flags from the profile are set when the pane is created; one typed in the pane is read from the process arguments
-        policy: msg::effective_policy(*to.policy.lock().unwrap(), &pty::busy(&terminal.master, terminal.sid).map(|(pid, _)| pty::args_of(pid)).unwrap_or_default()),
+        // TECH 76.8: a structured pane on wide access (yolo) counts as skipping permissions: the user confirms
+        policy: match (terminal, structured) {
+            (Some(t), _) => msg::effective_policy(*to.policy.lock().unwrap(), &pty::busy(&t.master, t.sid).map(|(pid, _)| pty::args_of(pid)).unwrap_or_default()),
+            (None, Some((_, true))) if *to.policy.lock().unwrap() == msg::Policy::Auto => msg::Policy::Confirm,
+            _ => *to.policy.lock().unwrap(),
+        },
         same_workspace: m.is_reply || *to.workspace.lock().unwrap() == from_ws,
         paused: eng.paused,
         muted: eng.muted.contains(&m.to),
@@ -3034,7 +3235,7 @@ fn try_send(st: &State, m: bus::Msg, want_queue: bool, approved: bool) -> Value 
     let Some(to) = to else {
         return reject(st, &m, "target_gone");
     };
-    if to.messaging().is_err() { return reject(st, &m, "unsupported_kind"); }
+    if to.messaging().is_err() && structured::msg_state(&to).is_none() { return reject(st, &m, "unsupported_kind"); }
     let facts = match facts_for(st, &m, &to, &from_ws, want_queue, approved, approved) {
         Ok(facts) => facts,
         Err(reason) => return reject(st, &m, reason),
@@ -3103,7 +3304,11 @@ fn send_now(st: &State, q: bus::Queued) -> Value {
         f.stable_for = msg::STABLE;
     }
     match msg::decide(&f) {
-        msg::Decision::Send if deliver(st, &q.msg, &to) => json!({"result": "delivered", "id": q.msg.id}),
+        // TECH 76.8: a structured pane that turned busy meanwhile put it back in the queue itself
+        msg::Decision::Send if deliver(st, &q.msg, &to) => {
+            let again = st.engine.lock().unwrap().queues.get(&id).is_some_and(|x| x.iter().any(|x| x.msg.id == q.msg.id));
+            json!({"result": if again { "queued" } else { "delivered" }, "id": q.msg.id})
+        }
         msg::Decision::Send => json!({"result": "stored", "reason": "io", "id": q.msg.id}),
         msg::Decision::Queue => back(q, "target_busy"),
         msg::Decision::Confirm => {
@@ -3117,7 +3322,7 @@ fn send_now(st: &State, q: bus::Queued) -> Value {
 
 /// SEC-7/8: origin label + bracketed paste + one Enter, written to the target PTY.
 fn deliver(st: &State, m: &bus::Msg, to: &Pane) -> bool {
-    let Ok(terminal) = to.terminal() else { record(st, "rejected", m, Some("unsupported_kind")); return false };
+    let Ok(terminal) = to.terminal() else { return structured_deliver(st, m) };
     // FR-90: a message the delivery loop is typing now is on disk as "maybe arrived" before the first byte goes out
     if st.engine.lock().unwrap().limbo.is_some() {
         outbox_save(st);
@@ -3159,6 +3364,47 @@ fn deliver(st: &State, m: &bus::Msg, to: &Pane) -> bool {
     }
 }
 
+/// TECH 76.8: a message to a structured pane starts one run with the labeled text. The label carries no id: the agent
+/// has no `gembala reply` there, its final answer goes back by itself (`structured_done`). `requestId` = the message id,
+/// so a retry is the same run, and the run's end knows which message it answers.
+fn structured_deliver(st: &State, m: &bus::Msg) -> bool {
+    let from = if m.tag.edited { format!("{} · edited by user", m.from_name) } else { m.from_name.clone() };
+    let label = if m.tag.kind == bus::Kind::Note { "note from" } else { "from" };
+    let prompt = format!("[Gembala · {label} {from}]\n{}", m.body);
+    match st.me.upgrade().ok_or("io").and_then(|arc| structured::run(&arc, &json!({"pane": m.to, "requestId": m.id, "prompt": prompt}))) {
+        Ok(_) => { record(st, "sent", m, None); true }
+        // the user started a run between the decision and here: back to the head of the queue, like `target_busy`. Not
+        // marked approved: the user may turn full access on while it waits, and then it must ask (asking twice is harmless)
+        Err("busy") => {
+            st.engine.lock().unwrap().queues.entry(m.to).or_default().push_front(bus::Queued { msg: m.clone(), since: std::time::Instant::now(), approved: false });
+            record(st, "queued", m, None);
+            true
+        }
+        // the run can't start (spawn_failed, bad_dir, io): the request ends here, so the sender's `wait --reply` does too
+        Err(e) => {
+            if !m.is_reply { close_answer(st, m, format!("{} could not start a run: {e}", m.to_name)); }
+            record(st, "rejected", m, Some(e));
+            false
+        }
+    }
+}
+
+/// TECH 76.8: the end of a structured run answers the message that started it, and only that one (OpenBot
+/// `relayAgentResult`, no guessing the newest request like `auto_reply`): its final text as the pane's reply, or, when the
+/// run ended without one, an answer from Gembala like `close_answer` (the sender's `wait --reply` ends either way).
+/// A run the user started (`requestId` not an open request) answers nobody.
+fn structured_done(st: &State, id: u64, request: Option<String>, done: bool) {
+    let (Some(req), Some(st)) = (request, st.me.upgrade()) else { return };
+    let Some(m) = st.engine.lock().unwrap().open_requests(id, Duration::from_secs(86_400)).into_iter().find(|m| m.id == req).cloned() else { return };
+    let Some(pane) = st.panes.lock().unwrap().get(&id).cloned() else { return };
+    let answer: String = structured::last_answer(&pane).chars().take(4000).collect();
+    if done && !answer.trim().is_empty() && pane_method(&st, id, "reply", &json!({"msg_id": req, "body": answer})).is_ok() {
+        return;
+    }
+    close_answer(&st, &m, format!("{} ended without an answer (the run failed or was cancelled)", m.to_name));
+    group_end(&st, &req, "no_answer");
+}
+
 fn unix_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or_default()
 }
@@ -3189,6 +3435,33 @@ fn limit_json_q(st: &State, id: u64, l: &Limit) -> Value {
 
 fn limit_event(st: &State, id: u64, limit: Value) {
     ui_pane_event(st, "pane.limit", json!({"pane": id, "limit": limit}));
+}
+
+/// FR-121 (TECH 76.12) "Tutup obrolan": checked here when it runs, not when Chat asked the person. Every pane must be an
+/// agent (or one whose agent has exited and whose shell sits idle at the prompt), Terminal must be connected (it owns the
+/// layout and does the closing), and a pane working or waiting on the person must be in `busy_ok` (the confirm the person
+/// saw); one that started working since = `busy`, Chat asks again. Shells are never closed from here (`not_agent`).
+fn ui_close(st: &State, p: &Value) -> Result<Value, &'static str> {
+    let ids = p["panes"].as_array().ok_or("bad_params")?.iter().map(|v| v.as_u64().ok_or("bad_params")).collect::<Result<Vec<_>, _>>()?;
+    if ids.is_empty() || ids.len() > 64 {
+        return Err("bad_params");
+    }
+    let ok: Vec<u64> = p["busy_ok"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
+    if !st.ui_apps.lock().unwrap().values().any(|(app, _)| *app == "terminal") {
+        return Err("no_terminal");
+    }
+    for &id in &ids {
+        let pane = st.pane(&json!({"pane": id}))?;
+        let idle_shell = || pane.exited.load(Ordering::Relaxed) && pane.terminal().is_ok_and(|t| pty::busy(&t.master, t.sid).is_none());
+        if pane.agent_name().is_none() && !idle_shell() {
+            return Err("not_agent");
+        }
+        if matches!(*pane.status.lock().unwrap(), "working" | "blocked") && !ok.contains(&id) {
+            return Err("busy");
+        }
+    }
+    ui_pane_event(st, "ui.close", json!({"panes": ids}));
+    Ok(json!({}))
 }
 
 fn ui_pane_event(st: &State, event: &str, params: Value) {
@@ -3349,7 +3622,7 @@ fn deliver_loop(st: Arc<State>) {
             // FR-125: on a host any message can be the one that woke its pane, so all of them wait
             let opening = (q.approved || st.headless) && (to.helper_of.lock().unwrap().is_some() || to.started.elapsed() < Duration::from_secs(120));
             let up = to.started.elapsed();
-            let ready = to.hooked.load(Ordering::Relaxed) || up >= HELPER_MAX || (up >= HELPER_GRACE && to.last_out.lock().unwrap().elapsed() >= HELPER_QUIET);
+            let ready = to.hooked.load(Ordering::Relaxed) || to.terminal().is_err() || up >= HELPER_MAX || (up >= HELPER_GRACE && to.last_out.lock().unwrap().elapsed() >= HELPER_QUIET);
             if opening && !ready {
                 requeue(q);
                 continue;
@@ -3474,7 +3747,9 @@ impl Drop for ReplyWait<'_> {
 }
 
 fn pane_method_connected(st: &Arc<State>, me: u64, method: &str, p: &Value, connection: Option<&UnixStream>) -> Res {
-    st.panes.lock().unwrap().get(&me).ok_or("not_a_pane")?.messaging()?;
+    // TECH 76.8: a structured pane never reaches the pane channel (no token); the daemon replies for it at the end of a run
+    let pane = st.panes.lock().unwrap().get(&me).cloned().ok_or("not_a_pane")?;
+    if !(method == "reply" && structured::msg_state(&pane).is_some()) { pane.messaging()?; }
     let my_name = st.panes.lock().unwrap().get(&me).map(|x| x.name.lock().unwrap().clone()).ok_or("not_a_pane")?;
     let my_ws = st.workspace_of(me);
     // SEC-21: read/wait only within the same workspace; shell panes only when the user allows it
@@ -3558,7 +3833,7 @@ fn pane_method_connected(st: &Arc<State>, me: u64, method: &str, p: &Value, conn
                 }
             };
             let Some((to_id, to)) = found else { return ask_open(st, me, &my_name, &my_ws, name, p) };
-            to.messaging()?;
+            if structured::msg_state(&to).is_none() { to.messaging()?; }
             if to_id == me {
                 return Err("bad_params");
             }
@@ -4091,7 +4366,11 @@ fn set_status(st: &State, id: u64, pane: &Pane, status: &'static str, only_from:
     pane.status_seq.fetch_add(1, Ordering::Relaxed);
     drop(cur);
     *pane.status_at.lock().unwrap() = std::time::Instant::now();
-    turn_edge(pane, prev, status);
+    turn_edge(st, id, pane, prev, status);
+    // FR-128: "Selama lu pergi" is per agent, so a plain shell keeps no status log
+    if let Some(agent) = pane.agent_name().filter(|a| !a.is_empty()) {
+        st.status_log.lock().unwrap().push(&pane.key, id, &agent, status, history::now());
+    }
     status_changed(st, id, pane, status);
 }
 
@@ -4101,7 +4380,7 @@ fn turn_summary(text: &str) -> String {
 }
 
 /// FR-70: turn start (working) and end (idle/done) = snapshot of the agent's working folder, in the queue
-fn turn_edge(pane: &Pane, prev: &str, status: &str) {
+fn turn_edge(st: &State, id: u64, pane: &Pane, prev: &str, status: &str) {
     let Ok(terminal) = pane.terminal() else { return };
     let busy = |s: &str| matches!(s, "working" | "blocked");
     let turns = pane.turns.clone();
@@ -4126,6 +4405,7 @@ fn turn_edge(pane: &Pane, prev: &str, status: &str) {
         let title = pane.title.lock().unwrap().clone();
         // FR-99 P5: what the agent said at the end of the turn (hook text; none for an agent without one), kept with the turn
         let summary = pane.last_msg.lock().unwrap().as_deref().map(turn_summary).unwrap_or_default();
+        let me = st.me.clone();
         snap::queue(move || {
             let Some(open) = turns.lock().unwrap().open.take() else { return };
             if let Some(t) = snap::finish(open, history::now(), title, summary) {
@@ -4138,6 +4418,10 @@ fn turn_edge(pane: &Pane, prev: &str, status: &str) {
                 if let Some(old) = dropped {
                     snap::unpin_turn(&old);
                     snap::compact(&root, &turns);
+                }
+                // TECH 76.3 stage d (pen 127): Chat's checkpoint marks ask `git.turns` again only on this, once the turn is kept
+                if let Some(st) = me.upgrade() {
+                    ui_pane_event(&st, "pane.turns", json!({"pane": id}));
                 }
             }
         });
@@ -4167,7 +4451,7 @@ fn status_changed(st: &State, id: u64, pane: &Pane, status: &str) {
     let (shell, reason) = (cache.shell, cache.reason.clone());
     drop(cache);
     let at = history::now().saturating_sub(pane.status_at.lock().unwrap().elapsed().as_secs());
-    let ev = line(json!({"event": "pane.status", "params": {"pane": id, "status": status, "status_at": at, "last": *pane.last_preview.lock().unwrap(), "shell": shell, "reason": reason}}));
+    let ev = line(json!({"event": "pane.status", "params": {"pane": id, "status": status, "status_at": at, "status_seq": pane.status_seq.load(Ordering::Relaxed), "last": *pane.last_preview.lock().unwrap(), "shell": shell, "reason": reason}}));
     ui_broadcast(st, &ev);
     let ws = pane.workspace.lock().unwrap().clone();
     let visible = pane.agent_name().is_some() || pane.readable.load(Ordering::Relaxed);
@@ -4221,6 +4505,27 @@ fn detected(st: &State, refresh: bool) -> Value {
 }
 
 /// Reload config; broken file = last valid values stay, errors updated. Every UI is told.
+/// TECH 76.9: `off` (never allowed or taken back), `on` with the hashes, or `stale`: allowed for another `gembala`
+fn codex_hooks_state(v: &Value, exe: &str) -> (&'static str, Option<Vec<String>>) {
+    let h: Vec<String> = v["hooks_trusted"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
+    let hex = |s: &String| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if h.is_empty() {
+        ("off", None)
+    } else if v["hooks_exe"] == exe && h.len() == 3 && h.iter().all(hex) {
+        ("on", Some(h))
+    } else {
+        ("stale", None)
+    }
+}
+
+/// `codex app-server` `hooks/list` with Gembala's hooks given the way a pane gets them; nothing runs, no turn is spent
+fn codex_hook_hashes(st: &State) -> Option<Vec<String>> {
+    let path = st.agents.lock().unwrap().as_array().and_then(|a| a.iter().find(|a| a["agent"] == "codex" && a["installed"] == true)).and_then(|a| a["path"].as_str()).unwrap_or("codex").to_owned();
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+    let list = models::codex_call(&path, &profile::codex_hooks(&st.hooks.exe, None), "hooks/list", json!({"cwds": [home]}))?;
+    profile::codex_hook_hashes(&list["result"])
+}
+
 fn reload_config(st: &State) {
     let path = config::path();
     let text = std::fs::read_to_string(&path).ok();
@@ -4237,7 +4542,11 @@ fn reload_config(st: &State) {
         }
         *st.profiles.lock().unwrap() = c.profiles;
         *st.accounts.lock().unwrap() = c.accounts;
-        *st.addons.lock().unwrap() = c.addons;
+        let mut addons = c.addons;
+        if let (_, Some(h)) = codex_hooks_state(&values["codex"], &st.hooks.exe) {
+            addons.codex_hooks = profile::codex_hooks(&st.hooks.exe, Some(&h));
+        }
+        *st.addons.lock().unwrap() = addons;
     }
     let errors: Vec<Value> = c.errors.iter().map(crate::diag::Diag::json).collect();
     *cur = json!({"values": values, "errors": errors, "path": path.to_string_lossy()});
@@ -4820,6 +5129,43 @@ pub fn rundir_override() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TECH 76.9 against the installed Codex (spends one short turn): the hashes `hooks/list` gives make Codex run
+    /// every Gembala hook. `GEMBALA_CODEX_LIVE=<scratch dir>`; a fake `gembala` there writes what each hook got.
+    #[test]
+    #[ignore]
+    fn codex_runs_the_hooks_it_was_told_to_trust() {
+        let dir = std::path::PathBuf::from(std::env::var("GEMBALA_CODEX_LIVE").unwrap());
+        let exe = dir.join("fake gembala");
+        std::fs::write(&exe, "#!/bin/sh\ncat > \"$(dirname \"$0\")/got-$3-$$.json\"\n").unwrap();
+        std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let exe = exe.to_string_lossy().into_owned();
+        let list = models::codex_call("codex", &profile::codex_hooks(&exe, None), "hooks/list", json!({"cwds": [dir]})).unwrap();
+        let h = profile::codex_hook_hashes(&list["result"]).unwrap();
+        let out = std::process::Command::new("codex")
+            .arg("exec").args(profile::codex_hooks(&exe, Some(&h))).args(["-m", "gpt-6-luna", "-s", "read-only", "--skip-git-repo-check", "-C"]).arg(&dir)
+            .arg("Run ls in this folder, then reply with the word halo.")
+            .stdin(std::process::Stdio::null()).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let got: Vec<String> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| n.starts_with("got-")).collect();
+        for ev in ["prompt", "tool"] {
+            assert!(got.iter().any(|n| n.starts_with(&format!("got-{ev}-"))), "{ev} missing: {got:?}");
+        }
+    }
+
+    #[test]
+    fn codex_hooks_state_needs_every_hash_for_this_gembala() {
+        let h: Vec<String> = (0..3).map(|_| "a".repeat(64)).collect();
+        assert_eq!(codex_hooks_state(&json!({}), "/g"), ("off", None));
+        assert_eq!(codex_hooks_state(&json!({"hooks_trusted": [], "hooks_exe": "/g"}), "/g"), ("off", None));
+        assert_eq!(codex_hooks_state(&json!({"hooks_trusted": h, "hooks_exe": "/g"}), "/g"), ("on", Some(h.clone())));
+        // another `gembala` = other hashes: asked again
+        assert_eq!(codex_hooks_state(&json!({"hooks_trusted": h, "hooks_exe": "/old"}), "/g").0, "stale");
+        // never anything but hex into Codex's flags
+        let bad = [&h[..2], &["a\"}".to_string()]].concat();
+        assert_eq!(codex_hooks_state(&json!({"hooks_trusted": bad, "hooks_exe": "/g"}), "/g").0, "stale");
+    }
+
 
     #[test]
     fn fr106_alias_sesi() {
