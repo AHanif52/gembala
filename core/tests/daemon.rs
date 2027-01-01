@@ -4612,7 +4612,8 @@ fn tech79_phone_gets_its_own_notices() {
     let d = start_env("kabar", 3600, &[("GEMBALA_TAILSCALE", &ts), ("GEMBALA_TG_AWAY", &away)]);
     let dlg = format!("{}/tests/dialogs/codex-0.167.0-net-y.txt", env!("CARGO_MANIFEST_DIR"));
     let run = d.dir.join("run.sh");
-    std::fs::write(&run, format!("#!/bin/sh\ncat '{dlg}'; sleep 60\n")).unwrap();
+    let token = d.dir.join("token");
+    std::fs::write(&run, format!("#!/bin/sh\n'{}' token > '{}'\ncat '{dlg}'; sleep 60\n", env!("CARGO_BIN_EXE_gembala"), token.display())).unwrap();
     std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut ui = Cli::ui(&d);
     profiles(&d, &mut ui, &format!("[[profile]]\nid = \"codex\"\ncommand = {}\n", json!(run.to_string_lossy())), "run.sh");
@@ -4626,7 +4627,7 @@ fn tech79_phone_gets_its_own_notices() {
     p.event("paired", |v| v["ok"] == true);
 
     let mut bg = Phone::dial(&inv, &private);
-    bg.send(json!({"method": "hello", "params": {"proto": 1, "lang": "id", "only": "notices", "notify": ["blocked", "ask", "bukan jenis"]}}));
+    bg.send(json!({"method": "hello", "params": {"proto": 1, "lang": "id", "only": "notices", "notify": ["blocked", "ask", "limit", "bukan jenis"]}}));
     // a phone that asked for nothing gets nothing
     let mut quiet = Phone::dial(&inv, &private);
     quiet.send(json!({"method": "hello", "params": {"proto": 1, "lang": "id", "only": "notices"}}));
@@ -4646,10 +4647,18 @@ fn tech79_phone_gets_its_own_notices() {
     assert!(!n["text"].as_str().unwrap().contains('\n') || n["text"].as_str().unwrap().len() <= 800, "{n}");
     // saying it is shown has no answer of its own
     bg.send(json!({"method": "notice_ok", "params": {"n": n["n"]}}));
-    // gone from the screen (here: the pane is closed): the phone takes its notice back, and nothing came in between
+    // FR-123 (14): the agent's own hook says it hit its limit (FR-93). The permission notice goes, a limit notice comes;
+    // "done" was not asked for, so that one does not.
+    let mut hook = Cli::connect(&d, "pane.sock");
+    assert_eq!(hook.call("hello", json!({"proto": 1, "client": "cli", "token": std::fs::read_to_string(&token).unwrap().trim()}))["result"]["proto"], 1);
+    assert!(hook.call("hook", json!({"agent": "claude", "status": "done", "limit": "rate_limit"})).get("result").is_some());
+    let mut got = vec![bg.recv(), bg.recv()];
+    got.sort_by_key(|v| v["event"].as_str().map(str::len));
+    assert_eq!((&got[0]["event"], &got[0]["params"]["kind"], &got[0]["params"]["pane"]), (&json!("notice"), &json!("limit"), &json!(agent)), "{got:?}");
+    assert!(got[0]["params"]["reset_at"].is_null(), "no usage numbers here, so no reset time: {got:?}");
+    assert_eq!((&got[1]["event"], &got[1]["params"]["pane"]), (&json!("notice_gone"), &json!(agent)), "{got:?}");
+    // a pane with no notice up is closed: nothing more is said
     ui.call("pane.close", json!({"pane": agent}));
-    let next = bg.recv();
-    assert_eq!((&next["event"], &next["params"]["pane"]), (&json!("notice_gone"), &json!(agent)), "{next}");
     assert_eq!(bg.call("ping", json!({}))["result"], json!({}));
     quiet.s.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
     assert!(quiet.recv().is_null(), "a phone that asked for no kind was told something");

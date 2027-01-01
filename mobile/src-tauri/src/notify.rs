@@ -12,7 +12,7 @@ use tauri::AppHandle;
 static GEN: AtomicU64 = AtomicU64::new(0);
 /// the daemon hangs up a notice connection after 10 quiet minutes
 const PING: Duration = Duration::from_secs(240);
-const KINDS: [&str; 3] = ["blocked", "ask", "done"];
+const KINDS: [&str; 4] = ["blocked", "ask", "done", "limit"];
 
 fn file(app: &AppHandle) -> Option<std::path::PathBuf> {
     Some(crate::dir(app).ok()?.join("notify.json"))
@@ -128,14 +128,24 @@ fn words(p: &Value, machine: &str, id: bool) -> (String, String, String) {
         ("ask", true) => "nanya",
         ("ask", false) => "has a question",
         ("done", true) => "selesai",
+        ("limit", true) => "kena limit",
         (_, true) => "ada kabar",
         ("done", false) => "is done",
+        ("limit", false) => "hit its limit",
         (_, false) => "has news",
     };
+    // the machine sends when the limit lifts; the hour is written in this phone's own clock
+    let back = p["reset_at"].as_i64().and_then(clock).map(|c| if id { format!("Bisa lagi jam {c}") } else { format!("Back at {c}") });
     let clean = |s: &str, n: usize| s.chars().filter(|c| !c.is_control()).take(n).collect::<String>();
     let name = clean(p["name"].as_str().unwrap_or("agent"), 60);
     let public = format!("{name} {kind}");
-    (format!("{public} · {}", clean(machine, 40)), clean(p["text"].as_str().unwrap_or_default(), 200), public)
+    (format!("{public} · {}", clean(machine, 40)), back.unwrap_or_else(|| clean(p["text"].as_str().unwrap_or_default(), 200)), public)
+}
+
+/// `HH:MM` in the phone's time zone
+fn clock(at: i64) -> Option<String> {
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    (!unsafe { libc::localtime_r(&(at as libc::time_t), &mut tm) }.is_null()).then(|| format!("{:02}:{:02}", tm.tm_hour, tm.tm_min))
 }
 
 #[cfg(target_os = "android")]
@@ -304,5 +314,9 @@ mod tests {
         assert_eq!((title.as_str(), text.as_str(), public.as_str()), ("codex-1 butuh izin · vps-singapura", "rm -rf buildsecret", "codex-1 butuh izin"));
         assert_eq!(words(&json!({"kind": "done", "name": "claude-2", "text": "3 file"}), "mac", false).2, "claude-2 is done");
         assert_eq!(words(&json!({"kind": "lain"}), "mac", true).2, "agent ada kabar");
+        let (title, text, _) = words(&json!({"kind": "limit", "name": "claude-1", "text": "", "reset_at": 1_798_830_000}), "vps", false);
+        assert_eq!(title, "claude-1 hit its limit · vps");
+        assert!(text.starts_with("Back at ") && text.len() == 13 && text.as_bytes()[10] == b':', "{text}");
+        assert_eq!(words(&json!({"kind": "limit", "name": "claude-1", "text": "", "reset_at": null}), "vps", true).1, "");
     }
 }
