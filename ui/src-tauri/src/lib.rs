@@ -28,13 +28,15 @@ const ALLOWED: &[&str] =
       "harness.preflight", "harness.start", "harness.restart", "harness.artifact", "harness.state", "harness.runs", "harness.stop", "harness.gate", "harness.takeover", "harness.release", "harness.close_panes",
       "telegram.status", "user.here", "telegram.pair", "telegram.unpair",
       "tailscale.check", "tailscale.open", "mobile.status", "mobile.on", "mobile.write", "mobile.invite", "mobile.cancel", "mobile.approve", "mobile.remove",
+      // TECH 79.7: a phone paired with one machine goes to the others without another scan
+      "mobile.card", "mobile.enroll", "mobile.machines",
       "usage.list", "pane.limit_retry", "pane.limit_move", "pane.limit_brief","msg.enter_now", "pane.limit_at_reset", "models.list", "pane.dialogs", "pane.answer",
       // PLAN-CC-PANE: structured Command Code pane (UI channel only; the daemon guards kind and access itself)
       "cc.create", "cc.run", "cc.attach", "cc.detach", "cc.cancel", "cc.answer", "cc.sessions", "cc.resume", "cc.access", "cc.stale",
       // FR-114 / SEC-44: remote host pairing management
       "pair.list", "pair.approve", "pair.reject", "pair.remove",
       // FR-125: a host's sleeping panes, its systemd unit and what it has left
-      "host.panes", "host.wake", "host.forget", "host.sleep", "host.idle", "host.autostart", "host.stats",
+      "host.panes", "host.wake", "host.forget", "host.sleep", "host.idle", "host.autostart", "host.stats", "awake.status",
       // FR-127 / SEC-46: opening panes from a terminal on the host
       "console.status", "console.enable", "console.disable", "console.kick"];
 

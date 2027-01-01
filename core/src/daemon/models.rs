@@ -188,7 +188,6 @@ fn probe(path: &str, agent: &str, home: Option<&std::path::Path>, limit: Duratio
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     // Captured from the installed CLIs on 2026-11-11, reduced to public model metadata.
     const CODEX: &str = include_str!("../../tests/fixtures/models/codex.json");
@@ -247,8 +246,7 @@ mod tests {
 
     fn script(tag: &str, body: &str) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!("gbl-models-{}-{tag}", std::process::id()));
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::profile::test_script(&path, &format!("#!/bin/sh\n{body}\n"));
         path
     }
 

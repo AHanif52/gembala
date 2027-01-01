@@ -1035,7 +1035,9 @@ fn status_dari_hook() {
     assert_eq!(e["params"]["status"], "blocked", "{e}");
     let info = &ui.call("pane.info", json!({"pane": pane}))["result"];
     assert_eq!(info["status"], "blocked");
-    assert_eq!(info["status_at"], e["params"]["status_at"]);
+    // whole seconds counted back from now, so two reads of the same moment can differ by one
+    let at = |v: &Value| v["status_at"].as_u64().unwrap();
+    assert!(at(info).abs_diff(at(&e["params"])) <= 1, "{info} {e}");
     // a process outside a pane can't change anyone's status
     let mut outsider = Cli::connect(&d, "pane.sock");
     assert_eq!(outsider.call("hello", json!({"proto": 1}))["error"]["code"], "not_a_pane");
@@ -4602,6 +4604,65 @@ fn mobile_until(ui: &mut Cli, what: &str, ok: impl Fn(&Value) -> bool) -> Value 
     }
 }
 
+/// TECH 79.6, SEC-45 (9): `gembala tutup-hp` on the machine puts every phone out at once and keeps the door shut over
+/// a restart; only the paired app opens it again. With no daemon the file is set to off for its next start.
+#[test]
+fn tech79_phone_door_is_shut_from_the_machine() {
+    let ts = fake_tailscale("tutup");
+    let mut d = start_env("tutup", 3600, &[("GEMBALA_TAILSCALE", &ts)]);
+    let dir = d.dir.clone();
+    let mut ui = Cli::ui(&d);
+    ui.call("mobile.on", json!({"on": true}));
+    mobile_until(&mut ui, "door", |v| v["open"] == true && v["busy"] == false);
+    let (private, _) = gembala_link::keypair().unwrap();
+    let (inv, mut p) = pair_phone(&mut ui, &private);
+    p.send(json!({"method": "confirm"}));
+    mobile_until(&mut ui, "phone confirm", |v| v["pending"]["phone"] == true);
+    ui.call("mobile.approve", json!({"words": p.l.words}));
+    p.event("paired", |v| v["ok"] == true);
+    let mut p = Phone::hello(&inv, &private);
+    p.event("state", |_| true);
+
+    let cli = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_gembala")).args(args)
+            .env("GEMBALA_RUNDIR", &dir).env("GEMBALA_CONFIG", dir.join("cfg/config.toml")).env("GEMBALA_TAILSCALE", &ts)
+            .env("SSH_CONNECTION", "100.99.1.2$(id) 5022 100.99.1.3 22")
+            .output().unwrap()
+    };
+    assert!(!cli(&["buka-hp"]).status.success(), "the machine never opens the door");
+    assert_eq!(ui.call("mobile.status", json!({}))["result"]["open"], true);
+    let out = cli(&["tutup-hp"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("1 phone(s)"), "{}", String::from_utf8_lossy(&out.stderr));
+    // the phone is out now, and can't come back
+    loop {
+        if p.recv().is_null() {
+            break;
+        }
+    }
+    let st = ui.call("mobile.status", json!({}))["result"].clone();
+    assert_eq!((&st["open"], &st["on"], st["phones"].as_array().unwrap().len()), (&json!(false), &json!(false), 1), "{st}");
+    // where it came from is the command's own word, cleaned
+    assert_eq!(st["closed"]["from"], "100.99.1.2id", "{st}");
+    assert!(st["closed"]["at"].as_u64().is_some_and(|t| t > 0));
+    assert!(std::net::TcpStream::connect(("127.0.0.1", inv.port)).is_err(), "the door still listens");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("cfg/mobile.json")).unwrap()).unwrap();
+    assert_eq!((&saved["on"], &saved["closed"]["from"]), (&json!(false), &json!("100.99.1.2id")));
+    // the paired app opens it again, and the note goes
+    ui.call("mobile.on", json!({"on": true}));
+    let st = mobile_until(&mut ui, "door again", |v| v["open"] == true && v["busy"] == false);
+    assert!(st["closed"].is_null(), "{st}");
+    Phone::hello(&inv, &private).event("state", |_| true);
+
+    // no daemon: the file says off for the next start
+    let _ = ui.call("daemon.stop", json!({}));
+    assert!(exited_within(&mut d, Duration::from_secs(5)));
+    let out = cli(&["tutup-hp"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("cfg/mobile.json")).unwrap()).unwrap();
+    assert_eq!((&saved["on"], &saved["closed"]["from"], saved["phones"].as_array().unwrap().len()), (&json!(false), &json!("100.99.1.2id"), 1), "{saved}");
+}
+
 /// TECH 74.9, pen 167/174: a phone paired with a host sees the panes asleep there, and a message wakes one. A shell
 /// stays asleep, and a view-only phone wakes nothing.
 #[test]
@@ -4897,6 +4958,46 @@ fn fr123_phone_pairs_answers_and_is_revoked() {
     assert_eq!(ui.call("mobile.approve", json!({"words": p.l.words}))["result"]["phones"][0]["name"], "Pixel uji");
     p.event("paired", |v| v["ok"] == true);
 
+    // TECH 79.7: one scan for every machine. The app reads the phone's public key here, asks a machine for its card,
+    // registers the key there, and the cards reach the phone through the machine it is paired with.
+    let pk = gembala_link::encode(&public);
+    assert_eq!(ui.call("mobile.status", json!({}))["result"]["phones"][0]["key"], json!(pk));
+    let asked = ui.call("mobile.card", json!({}));
+    assert!(asked["error"].is_null(), "{asked}");
+    let card = loop {
+        let v = ui.recv();
+        assert!(!v.is_null(), "no card came");
+        if v["event"] == "mobile.card" {
+            break v["params"].clone();
+        }
+    };
+    assert_eq!(card, json!({"host": inv.host, "port": inv.port, "key": gembala_link::encode(&inv.key), "name": inv.name}), "a card is the invitation without its code");
+    let (_, other) = gembala_link::keypair().unwrap();
+    let other = gembala_link::encode(&other);
+    assert_eq!(ui.call("mobile.enroll", json!({"name": "HP kedua", "key": "??"}))["error"]["code"], "bad_params");
+    let two = ui.call("mobile.enroll", json!({"name": "HP kedua\n", "key": other}))["result"]["phones"].clone();
+    assert_eq!((two.as_array().unwrap().len(), &two[1]["name"], &two[1]["key"]), (2, &json!("HP kedua"), &json!(other)));
+    assert_eq!(ui.call("mobile.enroll", json!({"name": "lagi", "key": other}))["result"]["phones"].as_array().unwrap().len(), 2, "the same key is not listed twice");
+    assert_eq!(ui.call("mobile.enroll", json!({"name": "Pixel uji", "key": pk}))["result"]["phones"].as_array().unwrap().len(), 2);
+    let gone = two[1]["id"].as_str().unwrap().to_string();
+    let mut online = Phone::hello(&inv, &private);
+    online.event("state", |_| true);
+    let me = two[0]["id"].as_str().unwrap();
+    // a long machine name (a CI runner's) reaches the phone whole, up to the invitation's 64
+    let long = json!({"host": "100.64.0.8", "port": 47602, "key": pk, "name": "m".repeat(70)});
+    let mut cut = long.clone();
+    cut["name"] = json!("m".repeat(64));
+    let cards = json!([card, long, {"host": "x", "port": 0, "key": pk, "name": "port salah"}, {"host": "100.64.0.9", "port": 47601, "key": "??", "name": "kunci salah"}]);
+    assert_eq!(ui.call("mobile.machines", json!({"phone": gone, "cards": cards}))["result"]["sent"], 0, "a phone that is not connected gets nothing");
+    assert_eq!(ui.call("mobile.machines", json!({"phone": me, "cards": cards}))["result"]["sent"], 1);
+    assert_eq!(online.event("machines", |_| true)["cards"], json!([card, cut]), "cards that can't be dialled are dropped here");
+    // a phone can't ask for any of it
+    for m in ["mobile.card", "mobile.enroll", "mobile.machines"] {
+        assert_eq!(online.call(m, json!({"key": other, "name": "x", "phone": me, "cards": []}))["error"], "not_allowed", "{m}");
+    }
+    drop(online);
+    ui.call("mobile.remove", json!({"id": gone}));
+
     // TECH 79.4: a paired phone that speaks another version is told which one this machine speaks
     let mut newer = Phone::dial(&inv, &private);
     newer.send(json!({"method": "hello", "params": {"proto": 99, "lang": "id"}}));
@@ -5103,4 +5204,81 @@ fn tech79_5_daemon_started_during_a_reset_waits_for_it() {
 
     let _ = x.call("daemon.stop", json!({}));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// FR-46 (TECH 79.2): with `[awake] on`, a working agent makes the daemon hold one `caffeinate -i -w <daemon>`; on
+/// battery (`ac_only`) nothing is held; turning it off lets go at once; and the keeper never outlives the daemon.
+#[cfg(target_os = "macos")]
+#[test]
+fn fr46_mac_stays_awake_while_an_agent_works() {
+    let keepers = |daemon: u32| -> Vec<i32> {
+        let out = Command::new("/usr/bin/pgrep").args(["-P", &daemon.to_string(), "-x", "caffeinate"]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse().ok()).collect()
+    };
+    let changed = |ui: &mut Cli, ok: &dyn Fn(&Value) -> bool| -> Value {
+        loop {
+            let e = next_event(ui, "awake.changed", Duration::from_secs(10));
+            assert!(!e.is_null(), "no awake.changed");
+            if ok(&e["params"]) {
+                return e["params"].clone();
+            }
+        }
+    };
+    let ac = std::env::temp_dir().join(format!("gbl-{}-awake46.ac", std::process::id()));
+    std::fs::write(&ac, "0").unwrap();
+    let d = start_env("awake46", 3600, &[("GEMBALA_AWAKE_AC", &ac)]);
+    let daemon = d.child.id();
+    let mut ui = Cli::ui(&d);
+    let g = env!("CARGO_BIN_EXE_gembala");
+    profiles(&d, &mut ui, &sh_profile("src", &format!("stty raw -echo; '{g}' token > '{}/w.token'; cat -v", d.dir.display())), "src");
+    assert_eq!(ui.call("awake.status", json!({}))["result"], json!({"held": false, "agents": 0, "ac": true}));
+    let made = ui.call("pane.create", json!({"profile":"src", "workspace":"w"}));
+    assert!(made["result"]["pane"].as_u64().is_some(), "{made}");
+    let path = d.dir.join("w.token");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let token = loop {
+        if let Ok(t) = std::fs::read_to_string(&path) && !t.trim().is_empty() { break t; }
+        assert!(Instant::now() < deadline, "token missing");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut pane = Cli::connect(&d, "pane.sock");
+    assert_eq!(pane.call("hello", json!({"proto":1,"client":"cli","token":token.trim()}))["result"]["proto"], 1);
+    assert!(pane.call("hook", json!({"agent":"omp","status":"working"})).get("result").is_some());
+    // off by default: an agent works, nothing is held and nothing is said
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(keepers(daemon).is_empty(), "held while [awake] is off");
+    // on, but on battery: the agent is counted, the Mac is not held
+    assert!(ui.call("config.set", json!({"section":"awake","key":"on","value":true})).get("result").is_some());
+    let e = changed(&mut ui, &|p| p["ac"] == false);
+    assert_eq!(e, json!({"held": false, "agents": 1, "ac": false}));
+    assert!(keepers(daemon).is_empty(), "held on battery");
+    // battery allowed: held, by exactly one keeper that belongs to this daemon
+    assert!(ui.call("config.set", json!({"section":"awake","key":"ac_only","value":false})).get("result").is_some());
+    changed(&mut ui, &|p| p["held"] == true);
+    std::thread::sleep(Duration::from_millis(2200));
+    let held = keepers(daemon);
+    assert_eq!(held.len(), 1, "one keeper, not one per tick");
+    assert_eq!(ui.call("awake.status", json!({}))["result"]["held"], true);
+    // waiting for an answer still counts as working
+    assert!(pane.call("hook", json!({"agent":"omp","status":"blocked"})).get("result").is_some());
+    std::thread::sleep(Duration::from_millis(2200));
+    assert_eq!(keepers(daemon), held);
+    // turned off: let go at once
+    assert!(ui.call("config.set", json!({"section":"awake","key":"on","value":false})).get("result").is_some());
+    changed(&mut ui, &|p| p["held"] == false);
+    assert!(keepers(daemon).is_empty());
+    // on again, then the daemon dies without a goodbye: the keeper goes with it
+    assert!(ui.call("config.set", json!({"section":"awake","key":"on","value":true})).get("result").is_some());
+    changed(&mut ui, &|p| p["held"] == true);
+    let last = keepers(daemon);
+    assert_eq!(last.len(), 1);
+    drop(ui);
+    drop(pane);
+    drop(d);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while unsafe { libc::kill(last[0], 0) } == 0 {
+        assert!(Instant::now() < deadline, "caffeinate {} outlived its daemon", last[0]);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = std::fs::remove_file(&ac);
 }

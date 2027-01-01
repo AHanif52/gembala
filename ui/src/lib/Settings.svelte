@@ -384,13 +384,27 @@
   // label: set.proc.role.<role>, keterangan: set.proc.role.<role>Sub
   let procs = $state<Proc[]>([]);
   let panePid = $state<Record<number, string>>({});
+  let paneTitle = $state<Record<string, string>>({});
+  let macUsed = $state(0); // bytes
   let stopAsk = $state(false);
   async function loadProcs() {
     procs = (await invoke<Proc[] | null>("proc_list").catch(() => null)) ?? [];
     const ids: number[] = await call("pane.list").catch(() => []);
     const infos = await Promise.all(ids.map((pane) => call("pane.info", { pane }).catch(() => null)));
     panePid = Object.fromEntries(infos.filter((i) => i?.pid).map((i) => [i.pid, i.pane_name]));
+    // pen 237: a pane is called by its tab title where it has one; what this Mac has in use, for the line beside the total
+    paneTitle = Object.fromEntries(infos.filter((i) => i?.pane_name && i.title).map((i) => [i.pane_name, i.title]));
+    macUsed = await call("host.stats").then((s) => (s?.ram?.total ? s.ram.total - s.ram.available : 0), () => 0);
   }
+  // FR-46 (pen 302): what the daemon holds right now; asked only while the page shows it
+  let awake = $state<{ held: boolean; agents: number; ac: boolean } | null>(null);
+  $effect(() => {
+    if (sec !== "umum" || !cfg.values.awake?.on) return void (awake = null);
+    const read = () => call("awake.status").then((r) => (awake = r), () => {});
+    read();
+    const t = setInterval(read, 2000);
+    return () => clearInterval(t);
+  });
   $effect(() => {
     if (sec !== "proses") return;
     loadProcs();
@@ -421,9 +435,22 @@
   let openGroups = $state<string[]>([]);
   // TECH 76.13: the stretch under the cursor or focus, the colour slot each pane holds while the page is open
   let hot = $state<number | null>(null);
+  // the balloon hangs under the stretch it is about, kept inside the card
+  let segs = $state<HTMLElement[]>([]);
+  let hotX = $state(0);
+  function heat(i: number | null) {
+    hot = i;
+    const el = i === null ? null : segs[i];
+    if (el?.parentElement) hotX = Math.max(0, Math.min(el.offsetLeft, el.parentElement.clientWidth - 236));
+  }
+  /// "612 MB" below a gigabyte, "1,5 GB" from there on
+  const gbs = (bytes: number) => `${(bytes / 1024 ** 3).toLocaleString(loc(), { maximumFractionDigits: 1 })} GB`;
+  const size = (kb: number) => (kb >= 1024 * 1024 ? gbs(kb * 1024) : mb(kb));
+  const titleOf = (name: string) => paneTitle[name] || name || t("set.proc.otherPane");
+  const pct = (p: RamPart) => String(total.rss ? Math.round((p.rss / total.rss) * 100) : 0);
   const heldHue = new Map<string, number>();
-  const partName = (p: RamPart) => (p.kind === "self" ? t("set.proc.total") : p.kind === "rest" ? tn("set.proc.rest", p.names.length) : p.name || t("set.proc.otherPane"));
-  const partTip = (p: RamPart) => t("set.proc.part", { name: partName(p), ram: mb(p.rss), pct: String(total.rss ? Math.round((p.rss / total.rss) * 100) : 0), cpu: p.cpu.toFixed(1) });
+  const partName = (p: RamPart) => (p.kind === "self" ? t("set.proc.total") : p.kind === "rest" ? tn("set.proc.rest", p.names.length) : titleOf(p.name));
+  const partTip = (p: RamPart) => t("set.proc.part", { name: partName(p), ram: mb(p.rss), pct: pct(p), cpu: p.cpu.toFixed(1) });
   /// a click on a stretch opens its pane rows (the small ones for "rest") and brings the first into view
   async function showPart(p: RamPart) {
     if (p.kind !== "self") openGroups = [...new Set([...openGroups, ...p.names])];
@@ -983,6 +1010,30 @@
             </select>
           </div>
         </section>
+        {#if cfg.values.awake}
+          {@const aw = cfg.values.awake}
+          <h4>{t("set.awake.head")}</h4>
+          {#if aw.on && awake}
+            <p class="warnbox awake" class:held={awake.held} role="status">{awake.held ? tn("set.awake.held", awake.agents) + (aw.ac_only ? t("set.awake.heldAc") : ".") : aw.ac_only && !awake.ac && awake.agents ? t("set.awake.battery") : t("set.awake.idle")}</p>
+          {/if}
+          <section>
+            <div class="row">
+              <span>{t("set.awake.on")}<small>{t("set.awake.onSub")}</small></span>
+              <input type="checkbox" role="switch" aria-label={t("set.awake.on")} checked={aw.on} onchange={(e) => set("on" as keyof Ui, e.currentTarget.checked as never, "awake")} />
+            </div>
+            <div class="row">
+              <span>{t("set.awake.ac")}<small>{t("set.awake.acSub")}</small></span>
+              <input type="checkbox" role="switch" aria-label={t("set.awake.ac")} checked={aw.ac_only} disabled={!aw.on} onchange={(e) => set("ac_only" as keyof Ui, e.currentTarget.checked as never, "awake")} />
+            </div>
+            <div class="row">
+              <span>{t("set.awake.release")}<small>{t("set.awake.releaseSub")}</small></span>
+              <select aria-label={t("set.awake.release")} value={aw.release_mins} disabled={!aw.on} onchange={(e) => set("release_mins" as keyof Ui, +e.currentTarget.value as never, "awake")}>
+                {#each [...new Set([1, 5, 10, 30, 60, aw.release_mins])].sort((a, b) => a - b) as n}<option value={n}>{t("set.general.mins", { n })}</option>{/each}
+              </select>
+            </div>
+          </section>
+          <p class="warnbox">{t("set.awake.lid")}</p>
+        {/if}
         <h4>{t("set.general.quit")}</h4>
         <section>
           <div class="row">
@@ -1617,13 +1668,22 @@
         {@const hues = ramHues(heldHue, parts.filter((p) => p.kind === "pane").map((p) => p.name))}
         {@const colour = (p: RamPart, i: number) => (p.kind === "pane" ? hue[hues[i]] : p.kind === "rest" ? "color-mix(in srgb, var(--muted) 45%, transparent)" : "var(--dot-idle)")}
         {#if procs.length}<section class="sumup">
-          <div><b>{mb(total.rss)}</b><small>RAM</small><b>{total.cpu.toFixed(1)}%</b><small>CPU</small></div>
+          <div><b>{size(total.rss)}</b><small>RAM</small><b>{total.cpu.toFixed(1)}%</b><small>CPU</small>{#if macUsed}<span class="ofmac">{t("set.proc.ofMac", { used: gbs(macUsed) })}</span>{/if}</div>
           <!-- the stretches repeat the named buttons below for the mouse; the keyboard and a screen reader use the names -->
-          <div class="stack">{#each parts as p, i}<button class="seg" class:dimmed={hot !== null && hot !== i} tabindex="-1" aria-hidden="true" style:flex-grow={p.rss} style:background={colour(p, i)}
-            onmouseenter={() => (hot = i)} onmouseleave={() => (hot = null)} onclick={() => showPart(p)}></button>{/each}</div>
+          <div class="stack">{#each parts as p, i}<button class="seg" bind:this={segs[i]} class:dimmed={hot !== null && hot !== i} tabindex="-1" aria-hidden="true" style:flex-grow={p.rss} style:background={colour(p, i)}
+            onmouseenter={() => heat(i)} onmouseleave={() => heat(null)} onclick={() => showPart(p)}></button>{/each}
+            {#if hot !== null && parts[hot]}
+              {@const p = parts[hot]}
+              <div class="ptip" style:left="{hotX}px" role="presentation">
+                <b>{partName(p)}{#if p.kind === "pane" && paneTitle[p.name]}<small>{p.name}</small>{/if}</b>
+                <span>RAM<i>{t("set.proc.tipRam", { ram: mb(p.rss), pct: pct(p) })}</i></span>
+                <span>CPU<i>{p.cpu.toFixed(1)}%</i></span>
+                <small>{t("set.proc.tipClick")}</small>
+              </div>
+            {/if}
+          </div>
           <div class="keyline">{#each parts as p, i}<button class:dimmed={hot !== null && hot !== i} aria-label={partTip(p)}
-            onmouseenter={() => (hot = i)} onmouseleave={() => (hot = null)} onfocus={() => (hot = i)} onblur={() => (hot = null)} onclick={() => showPart(p)}><i style:background={colour(p, i)}></i>{partName(p)} <small>{mb(p.rss)}</small></button>{/each}</div>
-          <p class="hotline">{hot !== null && parts[hot] ? partTip(parts[hot]) : t("set.proc.barHint")}</p>
+            onmouseenter={() => heat(i)} onmouseleave={() => heat(null)} onfocus={() => heat(i)} onblur={() => heat(null)} onclick={() => showPart(p)}><i style:background={colour(p, i)}></i><span>{partName(p)}</span><small>{mb(p.rss)}</small></button>{/each}</div>
         </section>{/if}
         <section data-own>
           {#each procs.filter((p) => p.role !== "pane") as p (p.pid)}
@@ -1639,13 +1699,13 @@
             <span class="m">{mb(procs.filter((p) => p.role !== "pane").reduce((s, p) => s + p.rss_kb, 0))}</span>
           </div>
         </section>
-        <h4>{t("set.proc.panes")} <small>{t("set.proc.sum")} {mb(paneGroups.reduce((s, g) => s + g.rss, 0))}</small></h4>
+        <h4 class="colhead">{t("set.proc.panes")} <small>{t("set.proc.sum")} {mb(paneGroups.reduce((s, g) => s + g.rss, 0))}</small><span class="m cols"><i>CPU</i><i>RAM</i></span></h4>
         <section>
           {#each paneGroups as g (g.name)}
             {@const open = openGroups.includes(g.name)}
             <button class="row grp" data-g={g.name} aria-expanded={open} onclick={() => (openGroups = open ? openGroups.filter((x) => x !== g.name) : [...openGroups, g.name])}>
-              <span>{open ? "▾" : "▸"} {g.name || t("set.proc.otherPane")}<small>{g.run || t("set.proc.idleShell")}</small></span>
-              <span class="m">{mb(g.rss)} · CPU {g.cpu.toFixed(1)}%</span>
+              <span>{open ? "▾" : "▸"} {titleOf(g.name)}<small>{paneTitle[g.name] ? `${g.name} · ` : ""}{g.run || t("set.proc.idleShell")}</small></span>
+              <span class="m cols"><i>{g.cpu.toFixed(1)}%</i><i>{mb(g.rss)}</i></span>
             </button>
             {#if open}
               {#each g.ps as p (p.pid)}
@@ -2676,6 +2736,7 @@
   /* pen 69 */
   .sumup {
     padding: 14px 16px;
+    overflow: visible; /* the balloon under the bar may hang past the card */
   }
   .sumup > div:first-child {
     display: flex;
@@ -2710,10 +2771,66 @@
   .dimmed {
     opacity: 0.35;
   }
-  .hotline {
-    margin: 8px 0 0;
+  .ofmac {
+    margin-left: auto;
     color: var(--muted);
     font-size: 12px;
+  }
+  .stack {
+    position: relative;
+  }
+  .ptip {
+    position: absolute;
+    top: 17px;
+    z-index: 2;
+    display: grid;
+    gap: 4px;
+    width: 236px;
+    padding: 9px 11px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--card);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.28);
+    font-size: 12px;
+    pointer-events: none;
+  }
+  .ptip b {
+    font-size: 13px;
+  }
+  .ptip b small {
+    margin-left: 7px;
+    color: var(--muted);
+    font-weight: 400;
+  }
+  .ptip span {
+    display: flex;
+    justify-content: space-between;
+    color: var(--muted);
+  }
+  .ptip span i {
+    color: var(--fg);
+    font-style: normal;
+  }
+  .ptip > small {
+    color: var(--muted);
+  }
+  .m.cols {
+    display: flex;
+  }
+  .m.cols i {
+    width: 76px;
+    text-align: right;
+    font-style: normal;
+  }
+  h4.colhead .cols {
+    margin-left: auto;
+    padding-right: 14px;
+    font-weight: 400;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  button.grp[aria-expanded="true"] {
+    background: color-mix(in srgb, var(--tx-green) 8%, transparent);
   }
   .keyline {
     display: flex;
@@ -2723,9 +2840,12 @@
     font-size: 12px;
   }
   .keyline button {
-    display: flex;
+    display: grid;
+    grid-template-columns: auto auto;
+    justify-content: start;
     align-items: center;
-    gap: 7px;
+    gap: 1px 7px;
+    text-align: left;
     padding: 0;
     border: 0;
     background: none;
@@ -2739,6 +2859,7 @@
     border-radius: 3px;
   }
   .keyline small {
+    grid-column: 2;
     font-size: inherit;
     color: var(--fg);
   }
@@ -3244,6 +3365,14 @@
   }
   .empty span {
     color: var(--muted);
+  }
+  .warnbox.awake {
+    margin: 0 0 8px;
+  }
+  .warnbox.awake.held {
+    border-color: color-mix(in srgb, var(--tx-green) 45%, var(--line));
+    background: color-mix(in srgb, var(--tx-green) 9%, transparent);
+    color: var(--fg);
   }
   .warnbox {
     margin: 18px 0 0;

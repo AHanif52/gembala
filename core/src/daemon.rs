@@ -366,6 +366,7 @@ impl Drop for UiClient {
 mod runner;
 mod telegram;
 mod mobile;
+pub(crate) use mobile::clean_from;
 mod claude;
 mod update;
 mod usage;
@@ -373,6 +374,7 @@ mod models;
 mod structured;
 mod hostpanes;
 mod hoststats;
+mod awake;
 mod console;
 
 type Res = Result<Value, &'static str>;
@@ -627,6 +629,14 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
                 nonce = r.as_ref().ok().and_then(|v| v["nonce"].as_str().map(String::from));
                 reply(&tx, id, r);
                 continue;
+            }
+            // TECH 79.6: `gembala tutup-hp` on this machine shuts the phone door. This hello is the whole request.
+            if method == "hello" && chan == Chan::Ui && p["client"] == "phone-off" {
+                let r = if p["proto"].as_u64() != Some(PROTO) { Err("version_mismatch") } else if tainted { Err("unauthorized") } else {
+                    mobile::close_from(&st, p["from"].as_str().unwrap_or_default())
+                };
+                reply(&tx, id, r);
+                return Ok(());
             }
             // FR-127: a person at a terminal on the host, not an app: its own proof and its own methods
             if method == "hello" && chan == Chan::Ui && p["client"] == "console" {
@@ -1074,6 +1084,8 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
         // FR-125: panes a restarted host still knows about (hostpanes.rs)
         "host.panes" | "host.wake" | "host.forget" | "host.sleep" | "host.idle" => hostpanes::method(st, m, p),
         "host.stats" => hoststats::stats(st),
+        // FR-46: is the Mac held awake right now (Settings › General, pen 302)
+        "awake.status" => Ok(awake::status()),
         "console.status" | "console.enable" | "console.disable" | "console.kick" => console::ui(st, m, p),
         // FR-125: "Tetap nyala sesudah VPS restart" = the systemd user unit (unit.rs); without `on` it only reports
         "host.autostart" => {
@@ -1810,7 +1822,7 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
         "telegram.status" => Ok(telegram::status(st)),
         "user.here" => Ok(telegram::here(st)),
         // FR-123, FR-124: Settings > Gembala Mobile and Tailscale
-        "tailscale.check" | "tailscale.open" | "mobile.status" | "mobile.on" | "mobile.write" | "mobile.invite" | "mobile.cancel" | "mobile.approve" | "mobile.remove" => mobile::method(st, m, p),
+        "tailscale.check" | "tailscale.open" | "mobile.status" | "mobile.on" | "mobile.write" | "mobile.invite" | "mobile.cancel" | "mobile.approve" | "mobile.remove" | "mobile.card" | "mobile.enroll" | "mobile.machines" => mobile::method(st, m, p),
         // FR-102: allowance left per agent login; new numbers arrive as `usage.changed`
         "usage.list" => {
             usage::claude_refresh(st);
@@ -3943,6 +3955,8 @@ fn screen_watch(st: Arc<State>) {
         thread::sleep(Duration::from_secs(1));
         let panes: Vec<(u64, Arc<Pane>)> = st.panes.lock().unwrap().iter().map(|(id, p)| (*id, p.clone())).collect();
         let idle_mins = st.config.lock().unwrap()["values"]["ui"]["helper_idle_close"].as_u64().unwrap_or(15);
+        // FR-46: the Mac stays awake while an agent here works or waits for an answer
+        awake::tick(&st, panes.iter().filter(|(_, p)| matches!(*p.status.lock().unwrap(), "working" | "blocked")).count());
         for (id, pane) in panes {
             let Ok(terminal) = pane.terminal() else { continue };
             telegram::tick(&st, id, &pane);
