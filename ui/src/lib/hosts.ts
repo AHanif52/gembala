@@ -27,7 +27,7 @@ export const hostQuiet = (infos: ({ status?: string; busy?: string | null } | nu
 export type HostItem = {
   name: string;
   bin: string;
-  state: "ok" | "lost" | "login" | "outdated" | "connecting" | "off"; // login = lost because ssh needs a person
+  state: "ok" | "lost" | "login" | "outdated" | "newer" | "connecting" | "off"; // login = lost because ssh needs a person
   label?: string;
 };
 
@@ -320,3 +320,32 @@ export function tsRows(peers: TsPeer[], known: string[]) {
   const added = (p: TsPeer) => [p.ip, p.dns, p.dns?.split(".")[0], p.name].some((a) => a && have.has(a.toLowerCase()));
   return peers.filter((p) => p.ip && !added(p)).map((p) => ({ ...p, linux: p.os === "linux", pick: p.os === "linux" && p.online }));
 }
+
+/// TECH 79.4: which side is behind. The protocol still matches = the host works, a newer one only gets a mark
+/// (`newer_ok`). `version_mismatch` with a newer host = this app needs the update (`newer`), not the machine.
+export type HostSide = "same" | "newer_ok" | "newer" | "outdated";
+export function hostSide(remoteVer: string, appVer: string, mismatch: boolean): HostSide {
+  const ahead = newer(remoteVer, appVer);
+  if (mismatch) return ahead ? "newer" : "outdated";
+  return ahead ? "newer_ok" : "same";
+}
+
+/// TECH 79.1: one machine in the quit dialog. `lost` = no checkbox: what runs there can't be stopped from here.
+export type QuitRow = { key: string; label: string; lost: boolean; panes: number[]; busy: number };
+export const QUIT_LOCAL = "local";
+
+/// What is checked when the dialog opens. No remembered choice = this Mac only. A host the record doesn't name (a new
+/// one) is never checked, and neither is a lost one. layout.json is untrusted: anything but a list of strings = no record.
+export function quitChecked(rows: QuitRow[], saved: unknown): Record<string, boolean> {
+  const list = Array.isArray(saved) && saved.every((x) => typeof x === "string") ? (saved as string[]) : [QUIT_LOCAL];
+  return Object.fromEntries(rows.map((r) => [r.key, !r.lost && list.includes(r.key)]));
+}
+
+/// the panes the button stops: checked machines only
+export const quitPanes = (rows: QuitRow[], checked: Record<string, boolean>) => rows.filter((r) => !r.lost && checked[r.key]).flatMap((r) => r.panes);
+
+/// what goes into `quit_hosts`; lost machines keep what was remembered for them
+export const quitSave = (rows: QuitRow[], checked: Record<string, boolean>, saved: unknown) => [
+  ...rows.filter((r) => !r.lost && checked[r.key]).map((r) => r.key),
+  ...(Array.isArray(saved) ? saved.filter((x): x is string => typeof x === "string" && rows.some((r) => r.lost && r.key === x)) : []),
+];
