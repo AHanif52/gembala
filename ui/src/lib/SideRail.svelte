@@ -79,7 +79,9 @@
   {/each}
 {/snippet}
 
-<aside class="rail" class:full={full || !isMac} aria-label={tt("menu.tab")}>
+<!-- FR-129 (2), (4): the empty part has the sidebar menu (unfold from there too); never the webview's -->
+<aside class="rail" class:full={full || !isMac} aria-label={tt("menu.tab")}
+  oncontextmenu={(e) => (e.preventDefault(), !(e.target as Element).closest("button, [role='button']") && fn.sideMenu(e))}>
   <div class="grab" data-tauri-drag-region></div>
   <button class="btn" title={`${tt("hn.newTask")} ${combo("task.new")}`} aria-label={tt("hn.newTask")} onclick={newTask}><Icon name="plus" size={15} /></button>
   <button class="btn" title={`${tt("side.find")} ${combo("tab.search")}`} aria-label={tt("side.find")} onclick={openPalette}><Icon name="search" size={14} /></button>

@@ -6,7 +6,7 @@
   import { t, tOr } from "./i18n/state.svelte";
   import type { Key } from "./i18n";
 
-  let { rows, simple, nextKey, titleOf, whoOf, iconOf, dotOf, paramsOf, subOf, ageOf, onneed, onsend }: {
+  let { rows, simple, nextKey, titleOf, whoOf, iconOf, dotOf, paramsOf, subOf, ageOf, onneed, onsend, compact = false }: {
     rows: NeedRow[];
     simple: boolean;
     nextKey: string;
@@ -19,6 +19,7 @@
     ageOf: (at: number) => string;
     onneed: (row: NeedRow) => void;
     onsend: (row: NeedRow) => void;
+    compact?: boolean; // FR-129 Ringkas (pen 197): the longest wait as one line, the count is in the head
   } = $props();
 
   const ICON: Partial<Record<NeedRow["kind"], IconName>> = { answer: "message", password: "terminal", message: "send", open: "send", reply: "send", stuck: "send", held: "send", gate: "plan", ship: "plan" };
@@ -30,7 +31,13 @@
   const tip = (r: NeedRow) => [`${titleOf(r)} · ${t(word(r.kind) as Key)}`, line(r), subOf(r)].filter(Boolean).join("\n");
 </script>
 
-{#if first}
+{#if first && compact}
+  <div class="need one" role="region" aria-label={t("side.needsYou")}>
+    <button class="line" title={tip(first)} onclick={() => (first.act === "send" ? onsend(first) : onneed(first))}>
+      <span class="ico"><Icon name="hand" size={13} /></span><span class="txt">{titleOf(first)}</span><b class="pill">{first.act === "send" ? actText(first) : t("need.answerBtn")}</b>
+    </button>
+  </div>
+{:else if first}
   <div class="need" role="region" aria-label={t("side.needsYou")}>
     <button class="first" title={tip(first)} onclick={() => onneed(first)}>
       <AgentBox agent={iconOf(first)} icon={ICON[first.kind] ?? "terminal"} dot={ask(first) ? "approve" : "blocked"} big />
@@ -52,6 +59,21 @@
 {/if}
 
 <style>
+  /* FR-129 Ringkas */
+  .need.one {
+    padding: 4px;
+  }
+  .need.one .line {
+    gap: 6px;
+  }
+  .pill {
+    flex: none;
+    padding: 2px 8px;
+    border-radius: 5px;
+    background: var(--dot-amber);
+    color: #1a1a1a;
+    font-size: 11px;
+  }
   .need {
     --row: var(--need-bg);
     display: flex;

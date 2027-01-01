@@ -1,5 +1,5 @@
 // FR-119: types and pure parts shared by the page and Sidebar.svelte (TECH 70.3).
-import type { Node } from "./layout.ts";
+import { panes, type Node } from "./layout.ts";
 
 export type Tab = { id: string; title: string; tree: Node; focus: number; color?: string; parent?: string; opener?: number; helpersOpen?: boolean; shellsOpen?: boolean; grid?: string[]; gridRows?: boolean; gridRatio?: { x: number; y: number } };
 export type Ws = { id: string; name: string; root: string; tabs: Tab[]; collapsed?: boolean; accounts?: Record<string, string>; color?: string | null; brief?: string; host?: string }; // FR-61: default account per agent; FR-44: block color; FR-13: brief; FR-114: on an SSH host
@@ -42,4 +42,19 @@ export function stageBar(run: { state: string; current: number | null; gate: num
   const all = run.state === "done";
   const now = all ? run.steps.length - 1 : Math.max(0, run.gate ?? run.current ?? 0);
   return { at: now + 1, marks: run.steps.map((_, i) => (all || i < now ? "done" : i === now ? "now" : "todo")) };
+}
+
+/// FR-129 (TECH 78.2): how big the sidebar is (folded is its own switch, so ⌘B twice comes back to this) and what it shows
+export type SideSize = "full" | "compact";
+export type SideShow = { load: boolean; model: boolean; quota: boolean };
+/// a saved layout may carry anything (an old or hand-edited file): unknown = the defaults
+export function sideOf(saved: { side_size?: unknown; side_show?: unknown }): { size: SideSize; show: SideShow } {
+  const s = (saved.side_show ?? {}) as Record<string, unknown>;
+  return { size: saved.side_size === "compact" ? "compact" : "full", show: { load: s.load !== false, model: s.model !== false, quota: s.quota !== false } };
+}
+
+/// FR-129 (2) "Yang butuh lu aja": a tab stays when one of its panes, or a helper under it, waits for the user; the tab on
+/// screen always stays (review g-vps)
+export function keepTab(t: Tab, kids: Tab[], need: Set<number>, open: string | undefined): boolean {
+  return t.id === open || [t, ...kids].some((x) => panes(x.tree).some((p) => need.has(p)));
 }

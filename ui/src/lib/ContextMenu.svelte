@@ -3,7 +3,9 @@
   /// A submenu whose items all carry a color renders as a swatch panel (Gembala.pen 08).
   export type MItem = "-" | [string, (() => void) | MItem[], boolean?, string?, MExtra?];
   /// key = shortcut shown on the right (only one that really works); on = current choice; title/hint = swatch panel text
-  export type MExtra = { icon?: string; key?: string; danger?: boolean; on?: boolean; title?: string; hint?: string };
+  /// FR-129 (pen 196): head = a section title (pass enabled false); check = a toggle with its mark on the left;
+  /// tile = side-by-side choices with a small picture (consecutive tile items share one row)
+  export type MExtra = { icon?: string; key?: string; danger?: boolean; on?: boolean; title?: string; hint?: string; head?: boolean; check?: boolean; tile?: string };
   export type MenuAt = { x: number; y: number; items: MItem[] };
   export const HEX: Record<string, string> = { red: "#ef4444", orange: "#f97316", yellow: "#eab308", green: "#22c55e", blue: "#3b82f6", purple: "#a855f7", pink: "#ec4899", cyan: "#06b6d4", brown: "#a16207" };
 </script>
@@ -20,6 +22,9 @@
   let back: HTMLElement | null = null;
 
   const real = (it: MItem): it is Exclude<MItem, "-"> => it !== "-";
+  const tileOf = (it: MItem | undefined) => (it && real(it) ? it[4]?.tile : undefined);
+  /// item indexes, runs of tile items grouped into one row
+  const rows = (items: MItem[]) => items.reduce<number[][]>((out, it, j) => (tileOf(it) && tileOf(items[j - 1]) ? out[out.length - 1].push(j) : out.push([j]), out), []);
   const usable = (it: MItem) => real(it) && it[2] !== false;
 
   $effect(() => {
@@ -142,6 +147,8 @@
     {:else if name === "send"}<path d="M14.5 1.5l-4.5 13-2.5-5.5-5.5-2.5zM14.5 1.5L7.5 8.5" />
     {:else if name === "account"}<circle cx="8" cy="5" r="2.8" /><path d="M2.5 14c.6-3 2.8-4.5 5.5-4.5s4.9 1.5 5.5 4.5" />
     {:else if name === "collapse"}<path d="M4.5 7L8 3.5 11.5 7M4.5 12.5L8 9l3.5 3.5" />
+    {:else if name === "plus"}<path d="M8 3v10M3 8h10" />
+    {:else if name === "hand"}<path d="M5.5 8.5V3.5a1 1 0 0 1 2 0V8M7.5 7.5V2.5a1 1 0 0 1 2 0V8M9.5 7.5V3.5a1 1 0 0 1 2 0v5.5c0 2.5-1.6 4.5-4 4.5-1.7 0-2.7-.8-3.6-2.2L2.5 8.6a1 1 0 0 1 1.6-1.2l1.4 1.6" />
     {:else if name === "delete"}<path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4" />{/if}
   </svg>
 {/snippet}
@@ -163,14 +170,27 @@
       </div>
       {#if L.hint}<div class="swh">{L.hint}</div>{/if}
     {:else}
-      {#each L.items as it, j}
+      {#each rows(L.items) as row (row[0])}
+        {@const j = row[0]}
+        {@const it = L.items[j]}
         {#if !real(it)}
           <div class="sep" role="separator"></div>
+        {:else if it[4]?.head}
+          <div class="mh">{it[0]}{#if it[4].key}<span class="k">{it[4].key}</span>{/if}</div>
+        {:else if it[4]?.tile}
+          <div class="tiles">
+            {#each row as k (k)}
+              {@const x = L.items[k] as Exclude<MItem, "-">}
+              <button class="tile" class:on={k === L.sel} class:cur={!!x[4]?.on} data-i={k} role="menuitemradio" aria-checked={!!x[4]?.on} tabindex="-1"
+                onpointerenter={() => hover(i, k)} onclick={() => pick(i, k)}><span class="thumb {x[4]?.tile}" aria-hidden="true"><i></i><i></i><i></i></span>{x[0]}</button>
+            {/each}
+          </div>
         {:else}
           {@const sub = Array.isArray(it[1])}
           <button class="mi" class:on={j === L.sel} class:off={it[2] === false} class:danger={it[4]?.danger} data-i={j}
-            role="menuitem" aria-disabled={it[2] === false} aria-haspopup={sub ? "menu" : undefined} aria-expanded={sub ? levels.length > i + 1 && L.sel === j : undefined}
+            role={it[4]?.check !== undefined ? "menuitemcheckbox" : "menuitem"} aria-checked={it[4]?.check} aria-disabled={it[2] === false} aria-haspopup={sub ? "menu" : undefined} aria-expanded={sub ? levels.length > i + 1 && L.sel === j : undefined}
             tabindex="-1" onpointerenter={() => hover(i, j)} onclick={() => pick(i, j)}>
+            {#if it[4]?.check !== undefined}<span class="ck" aria-hidden="true">{it[4].check ? "✓" : ""}</span>{/if}
             {#if it[4]?.icon}{@render icon(it[4].icon)}{/if}
             <span class="lbl">{it[0]}</span>
             {#if it[4]?.on}<span class="k" aria-label="dipilih">✓</span>{/if}
@@ -253,6 +273,83 @@
   }
   .mi.off {
     opacity: 0.4;
+  }
+  /* FR-129 pen 196: section title, left check mark, size tiles */
+  .mh {
+    display: flex;
+    justify-content: space-between;
+    padding: 6px 8px 4px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .ck {
+    flex: none;
+    width: 13px;
+    color: var(--muted);
+  }
+  .mi.on:not(.off) .ck {
+    color: inherit;
+  }
+  .tiles {
+    display: flex;
+    gap: 6px;
+    padding: 2px 6px 6px;
+  }
+  .tile {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 6px 5px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 12px;
+    outline: none;
+  }
+  .tile.cur {
+    border-color: var(--fg);
+    color: var(--fg);
+  }
+  .tile.on {
+    background: var(--hover, rgb(127 127 127 / 0.12));
+  }
+  .thumb {
+    display: grid;
+    grid-template-columns: 22px 1fr;
+    gap: 3px;
+    width: 64px;
+    height: 36px;
+    padding: 3px;
+    box-sizing: border-box;
+    border-radius: 3px;
+    background: var(--line);
+  }
+  .thumb i {
+    border-radius: 2px;
+    background: var(--muted);
+    opacity: 0.6;
+  }
+  /* the left strip = the sidebar, the rest = panes */
+  .thumb i:nth-child(1) {
+    grid-row: 1 / 3;
+  }
+  .thumb i:nth-child(2) {
+    grid-row: 1 / 3;
+    background: var(--bg, #000);
+    opacity: 1;
+  }
+  .thumb i:nth-child(3) {
+    display: none;
+  }
+  .thumb.compact {
+    grid-template-columns: 12px 1fr;
+  }
+  .thumb.fold {
+    grid-template-columns: 4px 1fr;
   }
   .sep {
     height: 1px;

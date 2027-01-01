@@ -13,7 +13,7 @@
   import { panes } from "$lib/layout";
   import type { RTab } from "$lib/recipe-builder";
   import type { Host, HostState } from "$lib/remote";
-  import { AGENTS, paneState, stageBar, statusCounts, type Tab, type Ws } from "$lib/sidebar";
+  import { AGENTS, keepTab, paneState, stageBar, statusCounts, type SideShow, type Tab, type Ws } from "$lib/sidebar";
   import { gb, sum, type Load } from "$lib/load";
   import { crossLink, needsUser, ownerDot, relRows } from "$lib/subtabs";
   import { noteLines, upgradeCmd, type Upd } from "$lib/update";
@@ -21,7 +21,7 @@
   let {
     wss = $bindable(), editing = $bindable(), updOpen = $bindable(),
     at, meta, hosts, hostGroups, hostState, hostTry, hostUpd, hostEdit = $bindable(), runs, needList, order, rtabs, showKey, previews, showPreview, labels, loads, loadOpen, dragging,
-    latestHelper, helperTip, asking, mdPane, simple, full, now, upd, updNew, appVer, width, foot, fn,
+    latestHelper, helperTip, asking, mdPane, simple, full, now, upd, updNew, appVer, width, foot, fn, compact = false, show, needOnly = $bindable(false),
   }: {
     wss: Ws[];
     editing: { kind: "tab" | "ws" | "pane"; id: string; value: string } | null;
@@ -58,6 +58,9 @@
     width: number;
     foot: FootProps;
     fn: Record<string, (...a: any[]) => any>; // the page's own functions; they never change
+    compact?: boolean; // FR-129 Ringkas (pen 197): one line per agent, no open card
+    show: SideShow; // FR-129 (2): CPU/RAM, model and context, allowance rings
+    needOnly?: boolean; // FR-129 (2): only what waits for the user (and the tab on screen)
   } = $props();
   let needAll = $state(false);
 
@@ -67,9 +70,18 @@
     hostClick, hostLine, hostMenu, hostOld, hostShown, renameHost,
     dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostName, jumpTo, needCountIn, needIcon,
     needSub, needTitle, needWho, newTab, newTask, openFlow, openLoad, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowEnd, rowParams, saveEdit, sendNow,
-    showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, tabMenu, tabStatus, title, wsMenu, wsPane,
+    showRecipe, sideMenu, skipUpdate, splitOf, startDrag, startHelperDrag, stat, tabMenu, tabStatus, title, wsMenu, wsPane,
   } = fn;
   const ws = $derived(wss[at.ws]);
+  const needSet = $derived(new Set(needList.map((r) => r.pane).filter((p): p is number => p !== null)));
+  const kept = (w: Ws, t: Tab) => !needOnly || keepTab(t, w.tabs.filter((x) => x.parent === t.id), needSet, ws?.tabs[at.tab]?.id);
+  /// FR-129 (2): the empty part of the sidebar has its own menu; nothing in the sidebar ever gets the webview's ("Reload")
+  function sideClick(e: MouseEvent) {
+    e.preventDefault();
+    if (!(e.target as Element).closest(".tab, .ws, .hostg, button, input, [role='button']")) sideMenu(e);
+  }
+  /// Ringkas head (pen 197): an icon per state instead of its word
+  const HEAD_ICON: Record<string, IconName> = { need: "hand", work: "pulse", done: "check", stuck: "timer", cut: "cut" };
   const stateOf = (p: number) => paneState({ status: stat(p), limit: !!meta[p]?.limit, cut: paneCut(p) });
   const head = $derived(statusCounts(wss.flatMap((w) => w.tabs.flatMap((t) => panes(t.tree))).filter((p) => meta[p]).map(stateOf)));
   const pc = (n: number | null) => (n === null ? "" : `${Math.round(n)}%`);
@@ -101,13 +113,13 @@
   {@const ps = panes(t.tree)}
   {@const sp = !helper && !!splitOf(t)}
   {@const on = at.ws === wi && ws?.tabs[at.tab]?.id === t.id && !showKey}
-  {@const card = on && !sp}
+  {@const card = on && !sp && !compact}
   {@const name = title(t)}
   {@const ag = sp ? "" : paneAgent(p)}
   {@const sub = ps.length > 1 ? ttn("side.panes", ps.length) : code(p, name)}
   {@const text = labels[p] && labels[p] !== name ? labels[p] : showPreview ? (previews[p] ?? "") : ""}
   {@const ti = w.tabs.indexOf(t)}
-  <button class="tab {t.color ?? ''}" class:on={card} class:card data-wi={wi} data-ti={ti} data-k={t.id}
+  <button class="tab {t.color ?? ''}" class:on={card || (compact && on && !sp)} class:card data-wi={wi} data-ti={ti} data-k={t.id}
     class:lift={(dragging?.kind === "tab" && dragging.wi === wi && dragging.ti === ti) || (dragging?.kind === "ws" && dragging.wi === wi)}
     title={tip(p, name, w.root, helper ? tt("helper.shortcut", { next: combo("tab.helper.next"), prev: combo("tab.helper.prev") }) : (o.key ?? ""))}
     onpointerdown={(e) => (helper ? startHelperDrag(e, w, wi, t) : startDrag(e, "tab", wi, ti))} oncontextmenu={(e) => tabMenu(e, wi, t)} onclick={() => openTab(wi, t)}
@@ -119,7 +131,7 @@
         <AgentBox agent={ag} icon={ps.length > 1 ? "columns" : "terminal"} dot={ag || ps.length > 1 || o.dot !== "idle" ? boxDot(p, o.dot) : ""} big={card} off={paneCut(p)} />
         <span class="names" class:off={paneCut(p)}>
           <span class="name">{#if hasGridOf(t)}<span class="gico" title={tt("grid.tabTip")}><Icon name="grid" size={10} /></span>{/if}<b>{name}</b>{#if mdPane !== null && ps.includes(mdPane)}<span class="md-dot">● md</span>{/if}</span>
-          {#if card}<span class="code">{[simple ? (ag ? agentLabel(p) : "") : sub, acctOf(p)].filter(Boolean).join(" · ")}</span>{:else if sub}<span class="code">{sub}</span>{/if}
+          {#if card}<span class="code">{[simple ? (ag ? agentLabel(p) : "") : sub, acctOf(p)].filter(Boolean).join(" · ")}</span>{:else if sub && !compact}<span class="code">{sub}</span>{/if}
         </span>
         {#if o.link}<span class="away" role="img" title={tt("rel.link", { from: o.link.from, to: o.link.to })} aria-label={tt("rel.link", { from: o.link.from, to: o.link.to })}><Icon name={o.link.host && o.link.to === tt("host.thisMac") ? "laptop" : "server"} size={11} /></span>{/if}
         {#if o.subs}<span class="away" title={ttn("rel.subagents", o.subs)}><Icon name="bot" />{o.subs}</span>{/if}
@@ -140,25 +152,26 @@
         {@const m = meta[p]}
         {@const u = loads[w.host ?? ""]?.panes[p]}
         <!-- FR-119 item 2: a value nobody reported is left out, never guessed -->
-        {#if ag && (m?.model || m?.ctx !== undefined)}
+        {#if show.model && ag && (m?.model || m?.ctx !== undefined)}
           <span class="facts">{#if m.model}<span class="model">{m.model}{m.effort ? ` ${m.effort}` : ""}</span>{/if}
             {#if m.ctx !== undefined}<span class="ctx" aria-hidden="true"><i style:width="{m.ctx}%"></i></span><span>{tt("side.ctx", { n: m.ctx })}</span>{/if}</span>
         {/if}
-        {#if u}<span class="facts"><Icon name="cpu" size={11} />{#if u.cpu !== null}<span>CPU {pc(u.cpu)}</span>{/if}<span>RAM {gb(u.rss, loc())}</span></span>{/if}
+        {#if show.load && u}<span class="facts"><Icon name="cpu" size={11} />{#if u.cpu !== null}<span>CPU {pc(u.cpu)}</span>{/if}<span>RAM {gb(u.rss, loc())}</span></span>{/if}
       {/if}
     {/if}
   </button>
 {/snippet}
 
 <!-- FR-98: the `.full` padding also applies with a native frame (Linux), where there are no macOS window buttons -->
-<aside class="side" aria-label={tt("menu.tab")} style:width="{width}px" style:--side-w="{width}px" class:dragging={!!dragging} class:full={full || !isMac}>
+<aside class="side" aria-label={tt("menu.tab")} style:width="{width}px" style:--side-w="{width}px" class:dragging={!!dragging} class:full={full || !isMac} class:compact
+  oncontextmenu={sideClick}>
   <!-- transparent title bar: window button area + window drag -->
   <div class="drag" data-tauri-drag-region></div>
   {#if head.bars.length}
     <div class="herd">
       <div class="bars" aria-hidden="true">{#each head.bars as b, i (i)}<i class={b}></i>{/each}</div>
       <!-- FR-119 pen 110: the "needs you" count opens the page with every waiting item -->
-      <div class="counts">{#each head.counts as c (c.word)}{#if c.word === "need" && needList.length}<button class="need" aria-expanded={needAll} onclick={() => (needAll = !needAll)}>{tt(simple ? "side.n.needSimple" : "side.n.need", { n: c.n })}</button>{:else}<span class={c.word}>{tt(simple && c.word === "need" ? "side.n.needSimple" : `side.n.${c.word}`, { n: c.n })}</span>{/if}{/each}</div>
+      <div class="counts">{#each head.counts as c (c.word)}{@const word = tt(simple && c.word === "need" ? "side.n.needSimple" : `side.n.${c.word}`, { n: c.n })}{#if compact && !HEAD_ICON[c.word]}<!-- Ringkas: idle isn't counted (pen 197) -->{:else if c.word === "need" && needList.length}<button class="need" aria-expanded={needAll} title={compact ? word : undefined} onclick={() => (needAll = !needAll)}>{#if compact}<Icon name="hand" size={12} />{c.n}{:else}{word}{/if}</button>{:else if compact}<span class={c.word} title={word}><Icon name={HEAD_ICON[c.word]} size={12} />{c.n}</span>{:else}<span class={c.word}>{word}</span>{/if}{/each}</div>
     </div>
   {/if}
   <div class="door">
@@ -167,8 +180,12 @@
     <button class="ask" onclick={newTask} title={`${tt("hn.newTask")} ${combo("task.new")}`} aria-label={tt("hn.newTask")}><Icon name="plus" size={14} />{#if simple}<b>{tt("hn.newTask")}</b>{/if}</button>
   </div>
   <div class="list">
+    {#if needOnly}
+      <!-- FR-129 (2): the filter is on, so nobody looks gone -->
+      <div class="filt" role="status"><Icon name="hand" size={11} /><span>{tt("side.needOnly")}</span><button class="mini" onclick={() => (needOnly = false)}>{tt("side.showAll")}</button></div>
+    {/if}
     <NeedStrip rows={needList} {simple} nextKey={combo("pane.attention.next")} titleOf={needTitle} whoOf={needWho} iconOf={needIcon} dotOf={dotOf}
-      paramsOf={rowParams} subOf={needSub} ageOf={(at) => ago(now - at)} onneed={goNeed} onsend={sendNow} />
+      paramsOf={rowParams} subOf={needSub} ageOf={(at) => ago(now - at)} onneed={goNeed} onsend={sendNow} {compact} />
     {#each hosts.length || !simple ? hostGroups : [{ key: "", name: "" }] as g (g.key)}
       {@const st = g.key ? hostShown(g.key) : "ok"}
       <!-- FR-125: an update on offer or running shows in place of the green dot -->
@@ -187,7 +204,7 @@
             <span class="hname" title={g.key}>{g.name}</span>
           {/if}
           {#if g.key && !note}<i class="up" title={tt("host.on")}></i>{:else if g.key}<button class="hst" title={hostTry[g.key]?.why || g.key} onclick={() => hostClick(g.key)}>{#if st !== "ok"}<Icon name="cut" size={11} />{/if}{st === "lost" ? tt("side.cut") : hostLine(g.key)}</button>{/if}
-          {#if loads[g.key]}
+          {#if show.load && loads[g.key]}
             {@const l = loads[g.key]}
             <button class="hload" title={tt("side.load", { name: g.name })} aria-expanded={loadOpen === g.key} onclick={() => openLoad(loadOpen === g.key ? null : g.key)}>{#if l.cpu !== null}<span>CPU {pc(l.cpu)}</span>{/if}<span>{gb(l.used, loc())}</span></button>
           {/if}
@@ -215,7 +232,7 @@
               {:else}
                 <i class="sw {w.color ?? ''}" aria-hidden="true"></i>
                 <span class="wsname" title={w.name}>{w.name}</span>
-                {#if !w.collapsed && !simple}
+                {#if !w.collapsed && !simple && !compact}
                   {@const g = meta[wsPane(w) ?? 0]?.git}
                   {#if g?.repo && g.branch}
                     <span class="wsgit" title={tt("ws.git", { branch: g.branch, files: g.files ?? 0, ahead: g.ahead ?? 0, behind: g.behind ?? 0 })}><span class="br">{g.branch}</span>{#if g.files}<span>{ttn("side.files", g.files)}</span>{/if}{#if g.ahead}<span>↑{g.ahead}</span>{/if}{#if g.behind}<span>↓{g.behind}</span>{/if}</span>
@@ -227,7 +244,7 @@
                   {#if w.collapsed && heavy(w) >= 20}<span class="hot"><Icon name="cpu" size={11} />{pc(heavy(w))}</span>{/if}
                   {#if need}<span class="need" title={tt("need.inWs", { n: need })}><Icon name="hand" size={11} />{need}</span>{/if}
                   <!-- FR-44: a folded workspace still shows who is in it and what they are doing -->
-                  {#if w.collapsed && !simple}{#each w.tabs.slice(0, 4) as t (t.id)}{@const st = tabStatus(t)}<span class="mini-a" title={title(t)}><AgentBox agent={paneAgent(t.focus)} dot={paneAgent(t.focus) || st ? boxDot(t.focus, asDot(st)) : ""} off={paneCut(t.focus)} /></span>{/each}{#if w.tabs.length > 4}<span>+{w.tabs.length - 4}</span>{/if}{/if}
+                  {#if w.collapsed && !simple && !compact}{#each w.tabs.slice(0, 4) as t (t.id)}{@const st = tabStatus(t)}<span class="mini-a" title={title(t)}><AgentBox agent={paneAgent(t.focus)} dot={paneAgent(t.focus) || st ? boxDot(t.focus, asDot(st)) : ""} off={paneCut(t.focus)} /></span>{/each}{#if w.tabs.length > 4}<span>+{w.tabs.length - 4}</span>{/if}{/if}
                   <!-- FR-52: new tab in THIS workspace; right click/Option = pick a profile -->
                   <button class="wsadd" title={tt("side.newTabTip", { name: w.name })} aria-label={tt("side.newTabAria", { name: w.name })}
                     onpointerdown={(e) => e.stopPropagation()}
@@ -243,7 +260,9 @@
               {/if}
               {#each helperRows(w) as row (`${row.kind}:${row.tab.id}:${row.pane ?? ""}`)}
                 {@const t = row.tab as Tab}
-                {#if row.kind === "tab"}
+                {#if !kept(w, t)}
+                  <!-- FR-129 (2): filtered out: nothing waits for the user here -->
+                {:else if row.kind === "tab"}
                   {@const kids = w.tabs.filter((x) => x.parent === t.id)}
                   {@const n = order.findIndex((o) => o.t === t)}
                   <!-- FR-116 item 4: a helper that needs the user colors its owner's dot, also while the rail is folded -->
@@ -365,7 +384,7 @@
   <NeedPage rows={needList} left={width} nextKey={combo("pane.attention.next")} titleOf={needTitle} whoOf={needWho} iconOf={needIcon} {dotOf}
     paramsOf={rowParams} ageOf={(at) => ago(now - at)} onneed={goNeed} onsend={sendNow} onclose={() => (needAll = false)} />
 {/if}
-<div class="sidegrip" style:left="{width - 3}px" onpointerdown={dragSide} role="separator" aria-orientation="vertical" aria-label={tt("side.width")}></div>
+{#if !compact}<div class="sidegrip" style:left="{width - 3}px" onpointerdown={dragSide} role="separator" aria-orientation="vertical" aria-label={tt("side.width")}></div>{/if}
 
 <style>
   .sidegrip {
@@ -529,6 +548,59 @@
   }
   .ask:hover {
     background: color-mix(in srgb, var(--fg) 88%, var(--side));
+  }
+
+  /* FR-129 Ringkas (pen 197): counts as icons, search and + beside them on the same line, the machine's CPU only */
+  .compact .bars,
+  .compact .find span,
+  .compact .find kbd,
+  .compact .hload span:not(:first-child),
+  .compact .hadd {
+    display: none;
+  }
+  .compact .herd {
+    padding-right: 64px;
+  }
+  .compact .counts {
+    justify-content: flex-start;
+    align-items: center;
+    gap: 10px;
+    height: 26px;
+    font-size: 12px;
+  }
+  .compact .counts > * {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .compact .herd + .door {
+    align-self: flex-end;
+    margin: -34px 0 8px;
+  }
+  .compact .door {
+    gap: 4px;
+  }
+  .compact :is(.find, .ask) {
+    flex: none;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+  }
+  /* FR-129 (2): the "needs you" filter is on */
+  .filt {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    background: var(--field);
+    color: var(--tx-amber);
+    font-size: 11px;
+  }
+  .filt span {
+    flex: 1;
   }
 
   .hostg {

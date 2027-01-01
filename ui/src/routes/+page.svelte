@@ -9,7 +9,7 @@
 import changelog from "../../../CHANGELOG.md?raw";
 import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew";
   import Sidebar from "$lib/Sidebar.svelte";
-  import { AGENTS, GLYPH, type Tab, type Ws } from "$lib/sidebar";
+  import { AGENTS, GLYPH, sideOf, type SideShow, type SideSize, type Tab, type Ws } from "$lib/sidebar";
   import { loadOf, sum, type Load, type Stats, type Use } from "$lib/load";
   import LoadCard from "$lib/LoadCard.svelte";
   import SideRail from "$lib/SideRail.svelte";
@@ -329,6 +329,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let sidebar = $state(true);
   const SIDE_MIN = 240;
   let sideW = $state(280); // FR-52: sidebar width, saved in the layout
+  // FR-129 (TECH 78.2): Lengkap or Ringkas (folded stays `sidebar`), what the rows show, and the "needs you" filter (not saved)
+  let sideSize = $state<SideSize>("full");
+  let sideShow = $state<SideShow>({ load: true, model: true, quota: true });
+  let needOnly = $state(false);
   let pal = $state<{ q: string; sel: number; keys: [string, string, string][] } | null>(null); // FR-39 palet
   /// `line` = insertion line (screen coordinates) where it drops
   let dragging = $state<{ kind: "tab" | "ws"; wi: number; ti: number; over: { wi: number; ti: number }; line: { top: number; left: number; width: number } } | null>(null);
@@ -2347,6 +2351,29 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     ]);
   }
 
+  /// FR-129 (2), pen 196: right click on the empty part of the sidebar
+  function sideMenu(e: MouseEvent) {
+    e.preventDefault();
+    const size = (label: string, tile: string, on: boolean, go: () => void): MItem => [label, go, true, undefined, { tile, on }];
+    const show = (label: string, k: keyof SideShow): MItem => [label, () => (sideShow = { ...sideShow, [k]: !sideShow[k] }), true, undefined, { check: sideShow[k] }];
+    popup(e, [
+      [tt("side.m.size"), () => {}, false, undefined, { head: true, key: combo("tab.sidebar") }],
+      size(tt("side.m.full"), "full", sidebar && sideSize === "full", () => ((sideSize = "full"), (sidebar = true))),
+      size(tt("side.m.compact"), "compact", sidebar && sideSize === "compact", () => ((sideSize = "compact"), (sidebar = true))),
+      size(tt("side.m.fold"), "fold", !sidebar, () => (sidebar = false)),
+      "-",
+      [tt("side.m.show"), () => {}, false, undefined, { head: true }],
+      show(tt("side.m.load"), "load"),
+      show(tt("side.m.model"), "model"),
+      show(tt("side.m.quota"), "quota"),
+      "-",
+      [tt("side.m.needOnly"), () => (needOnly = !needOnly), true, undefined, { icon: "hand", on: needOnly }],
+      [tt("side.m.foldAll"), () => wss.forEach((w) => (w.collapsed = true)), wss.some((w) => !w.collapsed), undefined, { icon: "collapse" }],
+      "-",
+      [tt("side.m.newWs"), () => void addWorkspace(), true, undefined, { icon: "plus" }],
+    ]);
+  }
+
   /// Gembala.pen 13 order
   function wsMenu(e: MouseEvent, wi: number) {
     const w = wss[wi];
@@ -3054,6 +3081,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       at = wss[a.ws]?.tabs[a.tab] ? { ws: a.ws, tab: a.tab } : { ws: 0, tab: 0 };
       if (saved.folded === true) sidebar = false;
       if (typeof saved.side === "number") sideW = Math.min(480, Math.max(SIDE_MIN, saved.side));
+      ({ size: sideSize, show: sideShow } = sideOf(saved));
       if (typeof saved.panel === "number") panelW = Math.min(1600, Math.max(320, saved.panel));
       connectHosts();
       return;
@@ -3671,7 +3699,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let savedKey = "";
   $effect(() => {
     const panes = Object.entries(meta).map(([id, { waitingShell, reason, ...pane }]) => [id, pane] as const);
-    const layout = { version: 1, boot, at, side: sideW, folded: !sidebar, panel: panelW, hosts, hosts_start: hostsStart, workspaces: wss, panes: Object.fromEntries(panes) };
+    const layout = { version: 1, boot, at, side: sideW, side_size: sideSize, side_show: sideShow, folded: !sidebar, panel: panelW, hosts, hosts_start: hostsStart, workspaces: wss, panes: Object.fromEntries(panes) };
     if (!wss.length || !boot) return;
     const key = JSON.stringify({ ...layout, panes: panes.map(([id, { busy, shell, status, since, git, limit, limitAt, loginStep, subagents, ended, model, effort, ctx, ...p }]) => [id, p]) });
     if (key === savedKey) return;
@@ -3973,6 +4001,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (hostOld(name) && (!hostUpd[name] || hostUpd[name].err)) hostUpdAsk = name;
     },
     newTask: () => (newTask = true),
+    sideMenu,
     openFlow: (wi: number) => {
       const same = at.ws === wi;
       if (!same) at = { ws: wi, tab: 0 };
@@ -3983,15 +4012,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const dark = $derived((ui.theme === "system" ? (systemLight ? "light" : "dark") : ui.theme) === "dark");
   /// FR-102/FR-119: the foot of the sidebar
   const sideFoot = $derived({
-    rows: usageRows, installed, accounts: cfg?.values.accounts ?? [], active: usageActive, simple, tg, unseen, bell, dark,
+    rows: sideShow.quota ? usageRows : [], installed, accounts: cfg?.values.accounts ?? [], active: usageActive, simple, tg, unseen, bell, dark, compact: sideSize === "compact",
     showHint: !confirm && !picker && !askMode && !linkAsk && !settingsOpen && meta[tab?.focus ?? 0]?.status !== "blocked", resetHints: hintReset,
     onbell: () => (bell = !bell),
     ontelegram: () => ((settingsSec = "telegram"), (settingsOpen = true)),
     ontheme: () => void call("config.set", { section: "ui", key: "theme", value: dark ? "light" : "dark" }).catch(() => {}),
     onsettings: () => (settingsOpen = true),
   });
-  /// where the panes start: right of the sidebar, or of the narrow rail it folds into
-  const left = $derived(sidebar ? sideW : 48);
+  /// where the panes start: right of the sidebar, or of the narrow rail it folds into. Ringkas has one width (pen 197).
+  const sideWidth = $derived(sideSize === "compact" ? 212 : sideW);
+  const left = $derived(sidebar ? sideWidth : 48);
 </script>
 
 {#snippet icon(name: string)}
@@ -4040,7 +4070,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 {#if sidebar}
   <Sidebar bind:wss bind:editing bind:updOpen bind:hostEdit {at} {meta} {hosts} {hostGroups} {hostState} {hostTry} {hostUpd} {runs} {needList} {order} {rtabs} {showKey}
     {previews} showPreview={!!ui.sidebar_preview} {labels} {loads} {loadOpen} {dragging} {latestHelper} {helperTip} asking={!!(confirm || picker || askMode || linkAsk)}
-    mdPane={mdPanel && mdDirty ? mdPanel.pane : null} {simple} full={fullscreen} {now} {upd} {updNew} {appVer} width={sideW} foot={sideFoot} fn={sideFn} />
+    mdPane={mdPanel && mdDirty ? mdPanel.pane : null} {simple} full={fullscreen} {now} {upd} {updNew} {appVer} width={sideWidth} foot={sideFoot} fn={sideFn}
+    compact={sideSize === "compact"} show={sideShow} bind:needOnly />
   {#if loadOpen !== null && loads[loadOpen]}
     {@const l = loads[loadOpen]}
     <LoadCard name={loadOpen ? labelOf(loadOpen) : tt("host.thisMac")} load={l} trail={trails[loadOpen] ?? []} own={loadOpen ? l.daemon : sum([l.daemon, appUse])}
