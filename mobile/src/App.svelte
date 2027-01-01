@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { cancel, Format, requestPermissions, scan } from "@tauri-apps/plugin-barcode-scanner";
+  import { version } from "../package.json"; // the app version (ci.yml keeps it equal to tauri.conf.json); no IPC permission
   import Icon from "./Icon.svelte";
   import PaneView from "./PaneView.svelte";
   import { call, cancelPair, confirm, forget, net, open, pair, start, type Pane } from "./net.svelte";
@@ -203,6 +204,7 @@
         <div class="card">
           <div class="row"><span class="grow">{t("set.lock")}</span><span class="done">{t("set.always")}</span></div>
           <div class="row"><span class="grow">{t("set.theme")}</span><span class="mute">{t("set.follow")}</span></div>
+          <div class="row"><span class="grow">{t("set.version")}</span><span class="mute">{version}</span></div>
         </div>
         <p class="mute">{t("set.tg")}</p>
         {#if st}
