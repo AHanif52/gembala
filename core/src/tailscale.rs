@@ -29,7 +29,8 @@ fn cli() -> Option<PathBuf> {
 
 /// (exit ok, stdout, stderr). `serve` waits for a browser when the tailnet hasn't allowed it yet, hence the deadline.
 fn run(args: &[&str], secs: u64) -> Option<(bool, String, String)> {
-    let mut c = Command::new(cli()?).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
+    // the Mac app's binary is also its CLI, but outside a terminal (a daemon has no TERM or SHLVL) it only acts as one when told
+    let mut c = Command::new(cli()?).args(args).env("TAILSCALE_BE_CLI", "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;
     let (mut o, mut e) = (c.stdout.take()?, c.stderr.take()?);
     let read = |r: &mut dyn Read| {
         let mut b = Vec::new();
@@ -161,6 +162,14 @@ mod tests {
         let d = &v["peers"][0];
         assert_eq!((d["dns"].as_str(), d["ip"].as_str()), (Some("devbox.x.ts.net"), Some("100.64.0.2")));
         assert_eq!((v["peers"][2]["dns"].clone(), v["peers"][2]["seen"].as_str()), (Value::Null, Some("2026-12-31T10:00:00Z")));
+    }
+
+    /// The real Tailscale of this machine, read only: `env -i HOME=$HOME <test binary> --ignored live_status`
+    #[test]
+    #[ignore]
+    fn live_status() {
+        assert_eq!(status()["state"], "on");
+        assert!(config().is_some());
     }
 
     #[test]

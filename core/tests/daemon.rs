@@ -4487,7 +4487,9 @@ fn fake_tailscale(tag: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     let (bin, cfg) = (dir.join("tailscale"), dir.join("serve.json"));
     let _ = std::fs::remove_file(&cfg);
+    // like the Mac app's binary: without this variable it isn't a CLI
     std::fs::write(&bin, format!(r#"#!/bin/sh
+[ "$TAILSCALE_BE_CLI" = 1 ] || {{ echo 'not a CLI'; exit 0; }}
 case "$1 $2" in
 "status --json") echo '{{"BackendState":"Running","Self":{{"DNSName":"mac.x.ts.net.","TailscaleIPs":["127.0.0.1"]}}}}' ;;
 "serve status") cat '{c}' 2>/dev/null || echo '{{}}' ;;
