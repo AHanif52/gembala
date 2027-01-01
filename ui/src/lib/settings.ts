@@ -39,6 +39,43 @@ export const INDEX: Record<string, string[]> = {
   "diagnostik/more": ["set.diag.releasePage", "set.diag.lan", "set.diag.cfgFile"],
 };
 
+/// TECH 76.13 (FR-119 item 18): the RAM bar in Settings › Processes. At most 5 panes get a stretch of their own, and
+/// only those holding at least 5% of the total; every other pane goes into one "rest" (left out when empty); Gembala's
+/// own processes come last. The stretches always add up to the total shown above the bar.
+export type RamIn = { name: string; rss: number; cpu: number };
+export type RamPart = { kind: "pane" | "rest" | "self"; name: string; rss: number; cpu: number; names: string[] };
+export function ramParts(panes: RamIn[], self: { rss: number; cpu: number }): RamPart[] {
+  const total = panes.reduce((s, p) => s + p.rss, 0) + self.rss;
+  const top = [...panes].sort((a, b) => b.rss - a.rss).filter((p) => p.rss * 20 >= total).slice(0, 5);
+  const rest = panes.filter((p) => !top.includes(p));
+  const sum = (k: "rss" | "cpu") => rest.reduce((s, p) => s + p[k], 0);
+  return [
+    ...top.map((p) => ({ kind: "pane" as const, name: p.name, rss: p.rss, cpu: p.cpu, names: [p.name] })),
+    ...(rest.length ? [{ kind: "rest" as const, name: "", rss: sum("rss"), cpu: sum("cpu"), names: rest.map((p) => p.name) }] : []),
+    { kind: "self" as const, name: "", rss: self.rss, cpu: self.cpu, names: [] },
+  ];
+}
+/// A pane keeps its colour slot while the page is open, so a refresh that reorders the panes doesn't repaint them.
+/// `held` is changed in place: a pane new to the bar takes the first slot no shown pane holds.
+export function ramHues(held: Map<string, number>, names: string[], slots = 5): number[] {
+  const used = new Set<number>();
+  const kept = names.map((n) => {
+    const i = held.get(n);
+    if (i === undefined || used.has(i)) return undefined; // a pane that left and came back may find its slot taken
+    used.add(i);
+    return i;
+  });
+  return names.map((n, at) => {
+    let i = kept[at];
+    if (i === undefined) {
+      i = [...Array(slots).keys()].find((k) => !used.has(k)) ?? 0;
+      used.add(i);
+      held.set(n, i);
+    }
+    return i;
+  });
+}
+
 /// settings whose label, or page name, has every typed word
 export function find(q: string, text: (key: string, fallback: string) => string, simple: boolean): { sec: Section; sub: string; label: string; page: string }[] {
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);

@@ -14,7 +14,7 @@
   import RecipeSummary from "./RecipeSummary.svelte";
   import AgentBox from "./AgentBox.svelte";
   import Icon from "./Icon.svelte";
-  import { FULL_ONLY, GROUPS as NAV, SECTIONS, find, type Section } from "./settings";
+  import { FULL_ONLY, GROUPS as NAV, SECTIONS, find, ramHues, ramParts, type RamPart, type Section } from "./settings";
   import appIcon from "../../src-tauri/icons/128x128.png";
   import PhoneSettings from "./PhoneSettings.svelte";
   import type { AiAsk, AiDraft } from "./harness";
@@ -419,6 +419,19 @@
     }).sort((a, b) => +a.idle - +b.idle || b.rss - a.rss);
   });
   let openGroups = $state<string[]>([]);
+  // TECH 76.13: the stretch under the cursor or focus, the colour slot each pane holds while the page is open
+  let hot = $state<number | null>(null);
+  const heldHue = new Map<string, number>();
+  const partName = (p: RamPart) => (p.kind === "self" ? t("set.proc.total") : p.kind === "rest" ? tn("set.proc.rest", p.names.length) : p.name || t("set.proc.otherPane"));
+  const partTip = (p: RamPart) => t("set.proc.part", { name: partName(p), ram: mb(p.rss), pct: String(total.rss ? Math.round((p.rss / total.rss) * 100) : 0), cpu: p.cpu.toFixed(1) });
+  /// a click on a stretch opens its pane rows (the small ones for "rest") and brings the first into view
+  async function showPart(p: RamPart) {
+    if (p.kind !== "self") openGroups = [...new Set([...openGroups, ...p.names])];
+    await tick();
+    const row = body?.querySelector<HTMLElement>(p.kind === "self" ? "[data-own]" : `[data-g="${CSS.escape(p.names[0] ?? "")}"]`);
+    row?.scrollIntoView({ block: "center" });
+    if (p.kind !== "self") row?.focus({ preventScroll: true });
+  }
   const total = $derived({ rss: procs.reduce((s, p) => s + p.rss_kb, 0), cpu: procs.reduce((s, p) => s + p.cpu, 0) });
   // svelte-ignore state_referenced_locally
   let sec = $state<Section>(SECTIONS.find((s) => s === start) ?? "umum");
@@ -1599,13 +1612,20 @@
       {:else if sec === "proses"}
         <!-- pen 69: the total first, one stretch per pane, Gembala's own part last -->
         {@const hue = ["var(--tx-claude)", "var(--tx-green)", "var(--tx-purple)", "var(--tx-blue)", "var(--tx-amber)"]}
-        {@const parts = [...paneGroups.slice(0, 5).map((g, i) => ({ name: g.name || t("set.proc.otherPane"), rss: g.rss, c: hue[i] })), { name: t("set.proc.total"), rss: procs.filter((p) => p.role !== "pane").reduce((s, p) => s + p.rss_kb, 0), c: "var(--dot-idle)" }]}
+        {@const own = procs.filter((p) => p.role !== "pane")}
+        {@const parts = ramParts(paneGroups.map((g) => ({ name: g.name, rss: g.rss, cpu: g.cpu })), { rss: own.reduce((s, p) => s + p.rss_kb, 0), cpu: own.reduce((s, p) => s + p.cpu, 0) })}
+        {@const hues = ramHues(heldHue, parts.filter((p) => p.kind === "pane").map((p) => p.name))}
+        {@const colour = (p: RamPart, i: number) => (p.kind === "pane" ? hue[hues[i]] : p.kind === "rest" ? "color-mix(in srgb, var(--muted) 45%, transparent)" : "var(--dot-idle)")}
         {#if procs.length}<section class="sumup">
           <div><b>{mb(total.rss)}</b><small>RAM</small><b>{total.cpu.toFixed(1)}%</b><small>CPU</small></div>
-          <div class="stack">{#each parts as p}<i style:flex-grow={p.rss} style:background={p.c} title="{p.name} · {mb(p.rss)}"></i>{/each}</div>
-          <div class="keyline">{#each parts as p}<span><i style:background={p.c}></i>{p.name} <small>{mb(p.rss)}</small></span>{/each}</div>
+          <!-- the stretches repeat the named buttons below for the mouse; the keyboard and a screen reader use the names -->
+          <div class="stack">{#each parts as p, i}<button class="seg" class:dimmed={hot !== null && hot !== i} tabindex="-1" aria-hidden="true" style:flex-grow={p.rss} style:background={colour(p, i)}
+            onmouseenter={() => (hot = i)} onmouseleave={() => (hot = null)} onclick={() => showPart(p)}></button>{/each}</div>
+          <div class="keyline">{#each parts as p, i}<button class:dimmed={hot !== null && hot !== i} aria-label={partTip(p)}
+            onmouseenter={() => (hot = i)} onmouseleave={() => (hot = null)} onfocus={() => (hot = i)} onblur={() => (hot = null)} onclick={() => showPart(p)}><i style:background={colour(p, i)}></i>{partName(p)} <small>{mb(p.rss)}</small></button>{/each}</div>
+          <p class="hotline">{hot !== null && parts[hot] ? partTip(parts[hot]) : t("set.proc.barHint")}</p>
         </section>{/if}
-        <section>
+        <section data-own>
           {#each procs.filter((p) => p.role !== "pane") as p (p.pid)}
             <div class="row">
               <span>{tOr(`set.proc.role.${p.role}`, p.role)} · <code>{p.name}</code><small>{tOr(`set.proc.role.${p.role}Sub`, "")}</small></span>
@@ -1623,7 +1643,7 @@
         <section>
           {#each paneGroups as g (g.name)}
             {@const open = openGroups.includes(g.name)}
-            <button class="row grp" aria-expanded={open} onclick={() => (openGroups = open ? openGroups.filter((x) => x !== g.name) : [...openGroups, g.name])}>
+            <button class="row grp" data-g={g.name} aria-expanded={open} onclick={() => (openGroups = open ? openGroups.filter((x) => x !== g.name) : [...openGroups, g.name])}>
               <span>{open ? "▾" : "▸"} {g.name || t("set.proc.otherPane")}<small>{g.run || t("set.proc.idleShell")}</small></span>
               <span class="m">{mb(g.rss)} · CPU {g.cpu.toFixed(1)}%</span>
             </button>
@@ -2674,11 +2694,26 @@
     gap: 3px;
     margin: 12px 0;
   }
-  .stack i {
+  .stack .seg {
     flex: 1 1 0;
     min-width: 3px;
     height: 9px;
+    padding: 0;
+    border: 0;
     border-radius: 3px;
+    cursor: pointer;
+  }
+  .stack .seg,
+  .keyline button {
+    transition: opacity 0.12s;
+  }
+  .dimmed {
+    opacity: 0.35;
+  }
+  .hotline {
+    margin: 8px 0 0;
+    color: var(--muted);
+    font-size: 12px;
   }
   .keyline {
     display: flex;
@@ -2687,10 +2722,21 @@
     color: var(--muted);
     font-size: 12px;
   }
-  .keyline span {
+  .keyline button {
     display: flex;
     align-items: center;
     gap: 7px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  .keyline button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+    border-radius: 3px;
   }
   .keyline small {
     font-size: inherit;
