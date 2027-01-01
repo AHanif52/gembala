@@ -180,3 +180,46 @@ export const popChoices = (d: PopDialog | undefined) => (d?.question && !d.quest
 /// cursor never answers a pop up that just slid there
 export const POP_SETTLE_MS = 500;
 export const popReady = (movedAt: number, now: number) => now - movedAt >= POP_SETTLE_MS;
+
+/// FR-128 (pen 194): one `status.log` row, unix seconds
+export type StatusRow = { key: string; pane: number; agent: string; status: string; at: number };
+export type LaneTone = "work" | "done" | "failed" | "wait";
+export type Lane = { key: string; pane: number; agent: string; segs: { from: number; to: number; tone: LaneTone }[]; end: { tone: LaneTone; at: number } };
+const LANE_ORDER: LaneTone[] = ["wait", "failed", "done", "work"];
+/// "Selama lu pergi": one lane per agent that did something between `since` and `now`. A stretch of work is coloured by
+/// how it ended (done = green, a failure inside it = red, still going or then waiting = blue); waiting is amber; done and
+/// idle leave the track empty. Failures come from History rows (`failed`), so a shell command, which has no status log,
+/// still gets its red mark. Waiting lanes first, then failed, done, working.
+export function awayLanes(rows: StatusRow[], fails: { key: string; pane: number; agent?: string; at: number }[], since: number, now: number): Lane[] {
+  const keys = [...new Set([...rows, ...fails].map((r) => r.key))];
+  const lanes: Lane[] = [];
+  for (const key of keys) {
+    const rs = rows.filter((r) => r.key === key).sort((a, b) => a.at - b.at);
+    const fs = fails.filter((f) => f.key === key && f.at > since && f.at <= now).map((f) => f.at);
+    const inside = rs.filter((r) => r.at > since && r.at <= now);
+    if (!inside.length && !fs.length) continue;
+    const before = rs.filter((r) => r.at <= since).at(-1);
+    const pts = [...(before ? [{ ...before, at: since }] : []), ...inside];
+    const segs: Lane["segs"] = [];
+    pts.forEach((r, i) => {
+      const to = pts[i + 1]?.at ?? now;
+      const next = pts[i + 1]?.status;
+      if (r.status === "blocked") segs.push({ from: r.at, to, tone: "wait" });
+      else if (r.status === "working")
+        segs.push({ from: r.at, to, tone: fs.some((f) => f > r.at && f <= to) ? "failed" : next === "done" || next === "idle" ? "done" : "work" });
+    });
+    for (const f of fs) if (!segs.some((g) => g.tone === "failed" && f > g.from && f <= g.to)) segs.push({ from: f, to: f, tone: "failed" });
+    const last = inside.at(-1) ?? before;
+    const lastFail = fs.at(-1) ?? 0;
+    const end: Lane["end"] =
+      lastFail && lastFail >= (last?.at ?? 0) - 5 ? { tone: "failed", at: lastFail }
+      : last?.status === "blocked" ? { tone: "wait", at: last.at }
+      : last?.status === "working" ? { tone: "work", at: last.at }
+      : { tone: "done", at: last?.at ?? since };
+    const who = rs.at(-1) ?? fails.find((f) => f.key === key)!;
+    lanes.push({ key, pane: who.pane, agent: who.agent ?? "", segs, end });
+  }
+  return lanes.sort((a, b) => LANE_ORDER.indexOf(a.end.tone) - LANE_ORDER.indexOf(b.end.tone) || a.end.at - b.end.at);
+}
+/// shown once, when the person comes back after more than 15 minutes away
+export const AWAY_MIN_S = 15 * 60;

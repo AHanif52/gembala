@@ -5,6 +5,7 @@
   import ChatView from "$lib/ChatView.svelte";
   import HookChat from "$lib/HookChat.svelte";
   import Popups from "$lib/Popups.svelte";
+  import AwaySummary from "$lib/AwaySummary.svelte";
   import { turnOf } from "$lib/points";
   import StructuredPane, { forget as forgetCc } from "$lib/StructuredPane.svelte";
   import { agentOpen } from "$lib/commandcode";
@@ -56,7 +57,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { safeResume, suggestion } from "$lib/resume";
   import { newer, noteLines, upgradeCmd, type Upd } from "$lib/update";
   import { cleanTitle, mentionLabel } from "$lib/label";
-  import { KINDS, actKey, bannerApp, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind, type NoteRow, type Popup, placeOf, rowMark, stillOpen } from "$lib/notice";
+  import { KINDS, actKey, bannerApp, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind, type NoteRow, type Popup, type Lane, AWAY_MIN_S, awayLanes, placeOf, rowMark, stillOpen } from "$lib/notice";
   import { frontCard, needPanes, needRows, type GateNeed, type HeldNeed, type MsgNeed, type NeedRow, type OpenNeed, type PaneNeed, type ReplyNeed, type StuckNeed } from "$lib/attention";
   import type { UsageRow } from "$lib/usage";
   import { cleanGrid, crossLink, GRID_MAX, type GridLine, gridInsert, gridLines, gridMove, gridRatio, gridRects, ownerDot, relRows, splitRows, subtabRows, type HelperDot } from "$lib/subtabs";
@@ -3696,10 +3697,21 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     backToTerminal();
   }
   const unseen = $derived(noteRows.filter((n) => !n.seen).length);
+  // FR-128 pen 194: read away_since before telling the daemon we're back (that resets it); once per return
+  let away = $state<{ since: number; now: number; lanes: Lane[] } | null>(null);
+  async function awayCheck() {
+    const since: number = (await call("daemon.info").catch(() => null))?.away_since ?? 0;
+    const at = Math.floor(Date.now() / 1000);
+    if (away || !since || at - since < AWAY_MIN_S) return;
+    const rows = await call("status.log", { since: 0 }).catch(() => []);
+    const lanes = awayLanes(rows, noteRows.filter((n) => n.kind === "failed"), since, at);
+    if (lanes.length) away = { since, now: at, lanes };
+  }
+  const lanePane = (l: Lane) => paneOfNote(l);
   /// the live pane of a row: rows outlive daemon restarts, so they are matched by the pane's history key
   const paneOfNote = (n: { key: string }) => Object.keys(meta).map(Number).find((p) => meta[p]?.hist === n.key && !dead[p]);
   /// pen 190: a row's title = its live pane's task label (FR-69, RAM only) or name, else the agent; under it, the workspace
-  const noteTitle = (n: NoteRow) => ((p) => (p === undefined ? cfg?.values.profiles.find((x) => x.agent === n.agent)?.name || n.agent || "shell" : labels[p] || meta[p].name || agentLabel(p)))(paneOfNote(n));
+  const noteTitle = (n: { key: string; agent: string }) => ((p) => (p === undefined ? cfg?.values.profiles.find((x) => x.agent === n.agent)?.name || n.agent || "shell" : labels[p] || meta[p].name || agentLabel(p)))(paneOfNote(n));
   const noteWho = (n: NoteRow) => ((p) => (p === undefined ? "" : (wss.find((w) => w.id === wsIdOf(p))?.name ?? "")))(paneOfNote(n));
   const openRows = $derived(stillOpen(noteRows, (key, kind) => ((p) => p !== undefined && stillWaits(p, kind))(paneOfNote({ key }))));
   /// the kind and reason; a waiting kind that no longer waits says it was answered, or that its pane is gone
@@ -4051,7 +4063,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (editorShown(pane)) invoke<string[]>("resolve_paths", { paths: payload.paths }).then((p) => insertPaths(pane, p)).catch(() => {});
       else attach(pane, payload.paths);
     });
-    const onFocus = () => ((seen = true), tellFocus(), withdrawTitles(clear(nst))); // FR-87: looked at = the banners are done with
+    const onFocus = () => ((seen = true), void awayCheck().finally(tellFocus), withdrawTitles(clear(nst))); // FR-87: looked at = the banners are done with
     const onBlur = () => ((seen = false), tellFocus());
     window.addEventListener("focus", onFocus);
     window.addEventListener("blur", onBlur);
@@ -5343,6 +5355,14 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 </div>
 {#if __GEMBALA_DEBUG__}<span class="devtag" title={__GEMBALA_DEBUG__}>{__GEMBALA_DEBUG__}</span>{/if}
 <!-- outside .grid: a fixed .grid is its own stacking layer, so inside it Settings (z-index 10) lost to the sidebar grip (4) and the rail (6) -->
+{#if away}
+  <AwaySummary lanes={away.lanes} since={away.since} now={away.now}
+    titleOf={noteTitle}
+    agentOf={(l) => ((p) => (p !== undefined ? paneAgent(p) : "") || l.agent)(lanePane(l))}
+    clock={(s) => new Date(s * 1000).toLocaleTimeString(loc(), { hour: "2-digit", minute: "2-digit" })} dur={(s) => ago(s * 1000)}
+    live={(l) => lanePane(l) !== undefined} onpane={(l) => ((p) => ((away = null), p !== undefined && jumpTo(p)))(lanePane(l))}
+    onclose={() => ((away = null), backToTerminal())} />
+{/if}
 {#if settingsOpen && cfg}
   <Settings {cfg} {meta} {tg} {upd} {aiOpen} drafts={aiDrafts} onai={startAi} onbuilder={(id: string, tpl = "") => ((settingsOpen = false), openRecipeTab(id, tpl))} ondraft={(d: string) => (aiDrafts = aiDrafts.filter((x) => x.draft !== d))}
     onpane={(p: number) => ((settingsOpen = false), meta[p] && !dead[p] && jumpTo(p))} start={settingsSec} workspaces={wss.map((w) => ({ id: w.id, name: w.name, accounts: w.accounts }))} onclose={() => ((settingsOpen = false), (settingsSec = "umum"), (aiOpen = null))} onquitall={askQuitAll} onlogin={loginAccount} onreport={() => ((settingsOpen = false), (reportDraft = { title: "", body: "" }))}

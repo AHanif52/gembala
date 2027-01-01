@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { KINDS, bannerApp, blockedKind, clear, enabled, newState, noteGroups, placeOf, plan, popChoices, popQuick, popReady, rowMark, stillOpen, settle, soundOn, where } from "./notice.ts";
+import { KINDS, awayLanes, bannerApp, blockedKind, clear, enabled, newState, noteGroups, placeOf, plan, popChoices, popQuick, popReady, rowMark, stillOpen, settle, soundOn, where } from "./notice.ts";
 
 const ev = (pane, kind, now, over = {}) => ({
   pane,
@@ -181,4 +181,26 @@ test("FR-128 item 3: a pop up answers a permission only when its whole command s
 test("FR-128: answer buttons wait 500 ms after the stack moved", () => {
   assert.equal(popReady(1000, 1499), false);
   assert.equal(popReady(1000, 1500), true);
+});
+
+test("FR-128 pen 194: away lanes per agent, coloured by how the work ended", () => {
+  const r = (key, status, at) => ({ key, pane: 1, agent: "claude", status, at });
+  const rows = [
+    r("a", "working", 900), r("a", "blocked", 1500),
+    r("b", "working", 1100), r("b", "done", 1400),
+    r("c", "working", 1200), r("c", "done", 1300), r("c", "working", 1600),
+    r("d", "idle", 500),
+  ];
+  const lanes = awayLanes(rows, [{ key: "e", pane: 5, agent: "", at: 1250 }], 1000, 2000);
+  assert.deepEqual(lanes.map((l) => [l.key, l.end.tone]), [["a", "wait"], ["e", "failed"], ["b", "done"], ["c", "work"]]);
+  assert.deepEqual(lanes[0].segs, [{ from: 1000, to: 1500, tone: "work" }, { from: 1500, to: 2000, tone: "wait" }]);
+  assert.deepEqual(lanes[1].segs, [{ from: 1250, to: 1250, tone: "failed" }]);
+  assert.deepEqual(lanes[2].segs, [{ from: 1100, to: 1400, tone: "done" }]);
+  assert.deepEqual(lanes[3].segs, [{ from: 1200, to: 1300, tone: "done" }, { from: 1600, to: 2000, tone: "work" }]);
+  const failed = awayLanes([r("f", "working", 1100), r("f", "done", 1300)], [{ key: "f", pane: 1, at: 1290 }], 1000, 2000);
+  assert.deepEqual(failed[0].segs, [{ from: 1100, to: 1300, tone: "failed" }]);
+  assert.equal(failed[0].end.tone, "done");
+  // the failure and the status change that follows it land seconds apart: still a failed end
+  assert.equal(awayLanes([r("f", "working", 1100), r("f", "done", 1300)], [{ key: "f", pane: 1, at: 1297 }], 1000, 2000)[0].end.tone, "failed");
+  assert.deepEqual(awayLanes([r("d", "idle", 500)], [], 1000, 2000), []);
 });
