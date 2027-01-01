@@ -1901,6 +1901,17 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
             let n = p["lines"].as_u64().unwrap_or(8).clamp(1, 20) as usize;
             Ok(json!({"text": scrub(st, &pane.terminal()?.view.lock().unwrap().0.tail(n))}))
         }
+        "ui.show" => {
+            // FR-121 (TECH 76.3 stage a): Gembala Chat asks the other app to bring a pane forward; `others` = how many other
+            // UIs are connected, 0 = the app has to be started first
+            st.pane(p)?;
+            let app = match p["app"].as_str() {
+                Some(a @ ("terminal" | "chat")) => a,
+                _ => return Err("bad_params"),
+            };
+            ui_pane_event(st, "ui.show", json!({"pane": p["pane"], "app": app}));
+            Ok(json!({"others": st.ui_clients.load(Ordering::Relaxed).saturating_sub(1)}))
+        }
         "pane.rename" => {
             // FR-3: lowercase, digits, '-', max 32, unique
             let pane = st.pane(p)?;

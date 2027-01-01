@@ -511,6 +511,11 @@ export default {
   "out.aria": "Agent session output",
   "out.title": "Previous agent session output · read only",
   // Messages drawer (msg.reason.* = codes from core/src/msg.rs)
+  "chat.inTerminal": "{name} opens in Terminal",
+  "chat.notYet": "This agent's conversation isn't in Chat yet. The agent keeps running; open it in Gembala Terminal to carry on.",
+  "chat.gone": "This agent has stopped. Its history is in Gembala Terminal.",
+  "chat.openTerminal": "Open in Terminal",
+  "chat.termClosed": "Gembala Terminal isn't open. Open it from Applications first.",
   "status.working": "working",
   "status.blocked": "needs permission",
   "status.shell": "running a command",

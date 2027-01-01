@@ -311,6 +311,24 @@ fn peek_reads_screen_without_subscribing() {
     assert!(ui.events.iter().all(|e| e["event"] != "pane.output"), "peek subscribed");
 }
 
+/// FR-121 (TECH 76.3 stage a): one app asks the other to show a pane; every UI hears it, unknown apps and panes are refused
+#[test]
+fn ui_show_reaches_the_other_app() {
+    let d = start("uishow");
+    let mut chat = Cli::ui(&d);
+    let pane = chat.call("pane.create", json!({"rows": 24, "cols": 80}))["result"]["pane"].as_u64().unwrap();
+    assert_eq!(chat.call("ui.show", json!({"pane": pane, "app": "terminal"}))["result"]["others"], 0);
+    let mut term = Cli::ui(&d);
+    assert_eq!(chat.call("ui.show", json!({"pane": pane, "app": "terminal"}))["result"]["others"], 1);
+    let t0 = Instant::now();
+    while !term.events.iter().any(|e| e["event"] == "ui.show" && e["params"]["pane"] == pane && e["params"]["app"] == "terminal") {
+        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", term.events);
+        term.call("pane.list", json!({}));
+    }
+    assert_eq!(chat.call("ui.show", json!({"pane": pane, "app": "web"}))["error"]["code"], "bad_params");
+    assert!(chat.call("ui.show", json!({"pane": 999_999, "app": "terminal"}))["error"]["code"].is_string());
+}
+
 /// SEC-20 lapis 2 (TECH 21.8): on a kernel without a Landlock scope the UI channel is the path socket, and a peer that
 /// carries an injection library is refused even with the right secret (SO_PEERPIDFD pins the pid for the /proc read).
 #[cfg(target_os = "linux")]

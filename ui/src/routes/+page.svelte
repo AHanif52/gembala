@@ -2,6 +2,7 @@
   // Fase 1: workspace → tab → pohon split pane (FR-1, 37, 38, 43–46, 50, 52). Tata letak disimpan daemon (FR-45).
   import { onMount, tick, untrack } from "svelte";
   import Tile from "$lib/Tile.svelte";
+  import ChatView from "$lib/ChatView.svelte";
   import StructuredPane, { forget as forgetCc } from "$lib/StructuredPane.svelte";
   import { agentOpen } from "$lib/commandcode";
   import Settings from "$lib/Settings.svelte";
@@ -295,6 +296,17 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let restored = $state(false);
   /// FR-103: restore found no layout = a new install, where the welcome card (FR-43) stands in for this one
   let freshInstall = $state(false);
+  // FR-121 (TECH 76.2): this page is also Gembala Chat; there it never starts panes on its own, never saves the layout
+  // (tabs and splits belong to Terminal) and shows one agent's conversation instead of the terminal grid
+  const appKind = invoke<string>("app_kind").catch(() => "terminal");
+  let chatApp = $state(false);
+  let chatNote = $state("");
+  async function showInTerminal(pane: number) {
+    chatNote = "";
+    const r = await call("ui.show", { pane, app: "terminal" }).catch(() => null);
+    // ponytail: starting Gembala Terminal from here comes with the nested bundle (TECH 76.3 stage a2)
+    if (!r?.others) chatNote = tt("chat.termClosed");
+  }
   function saveSeenVersion(version: string) {
     seenVersion = version;
     try { localStorage.setItem(SEEN_VERSION, version); } catch {}
@@ -2991,6 +3003,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
   /// FR-45 restore; FR-43 first open
   async function restore() {
+    chatApp = (await appKind) === "chat";
     boot = (await call("daemon.info")).boot;
     const saved = await call("layout.load");
     const alive = new Set<number>(await call("pane.list"));
@@ -3034,7 +3047,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       // layout.json is untrusted: the FR-56 card stays, its resume command only when it matches a daemon-made shape
       for (const m of Object.values(meta)) if (m.ended) m.ended = { resume: safeResume(m.ended.resume) };
       // FR-45: dead panes are replaced by new shells right away (negative id first so it doesn't clash with new run ids)
-      for (const d of Object.keys(dead).map(Number)) await restart(d, true);
+      if (!chatApp) for (const d of Object.keys(dead).map(Number)) await restart(d, true);
       // live panes not in the layout (e.g. the layout failed to save) still show
       for (const p of alive) wss[0].tabs.push({ id: uid(), title: "", tree: { pane: p }, focus: p });
       const a = saved.at ?? {};
@@ -3048,7 +3061,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     wss = [{ id: uid(), name: "default", root: "~", tabs: [], color: FIRST }];
     const ids = [...alive];
     if (ids.length) for (const p of ids) wss[0].tabs.push({ id: uid(), title: "", tree: { pane: p }, focus: p });
-    else await newTab(undefined, 0);
+    else if (!chatApp) await newTab(undefined, 0);
     at = { ws: 0, tab: 0 };
     freshInstall = true; // FR-103: this is the "new install" the welcome card below belongs to
     connectHosts(); // a layout without a workspace can still name hosts
@@ -3659,7 +3672,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   $effect(() => {
     const panes = Object.entries(meta).map(([id, { waitingShell, reason, ...pane }]) => [id, pane] as const);
     const layout = { version: 1, boot, at, side: sideW, folded: !sidebar, panel: panelW, hosts, hosts_start: hostsStart, workspaces: wss, panes: Object.fromEntries(panes) };
-    if (!wss.length || !boot) return;
+    if (!wss.length || !boot || chatApp) return;
     const key = JSON.stringify({ ...layout, panes: panes.map(([id, { busy, shell, status, since, git, limit, limitAt, loginStep, subagents, ended, model, effort, ctx, ...p }]) => [id, p]) });
     if (key === savedKey) return;
     savedKey = key;
@@ -3813,6 +3826,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (payload.event === "pane.status") onStatus(payload.params.pane, payload.params.status, payload.params.shell, payload.params.reason, payload.params.status_at, payload.params.last);
       // a tab whose xterm is detached has no Tile listening for pane.exit
       if (payload.event === "pane.meta") onPaneMeta(payload.params.pane, payload.params);
+      // FR-121: the other app asked this one to bring a pane forward
+      if (payload.event === "ui.show" && payload.params.app === (chatApp ? "chat" : "terminal") && meta[payload.params.pane]) {
+        jumpTo(payload.params.pane);
+        getCurrentWindow().unminimize().then(() => getCurrentWindow().show()).then(() => getCurrentWindow().setFocus()).catch(() => {});
+      }
       if (payload.event === "pane.exit" && !tiles[payload.params.pane]) onexit(payload.params.pane);
       // the daemon drops a gone pane's open/close cards before this event: reload them, or the card stays on screen
       if (payload.event === "pane.exit") refreshMsgs();
@@ -4152,6 +4170,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     </div>
   {/if}
   {#if error}<p class="error">{error}</p>{/if}
+  {#if chatApp}
+    {#if tab}<ChatView pane={tab.focus} info={meta[tab.focus]} title={labels[tab.focus] || meta[tab.focus]?.name} gone={!!dead[tab.focus]} note={chatNote} onterminal={showInTerminal} />{/if}
+  {:else}
   {#each wss as w, wi (w.id)}
     {#each w.tabs as t, ti (t.id)}
       {@const gi = at.ws === wi && gridOwner ? gridOwner.grid!.indexOf(t.id) : -1}
@@ -4740,6 +4761,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       {/each}
     {/each}
   {/each}
+  {/if}
   {#each lines as d (d.path)}
     <div
       class="divider {d.dir}"
