@@ -585,22 +585,15 @@ fn resume_binds_session_history_and_guards() {
 }
 
 /// FR-121 screen 159 (TECH 76.4): a terminal pane whose agent (the program in front, by name) runs the session holds
-/// it. The fake agent is a copy of `bash` named `commandcode`, in a process group of its own (job control), ignoring HUP and
-/// outliving its terminal: the worst writer to hand a session over from. `h <event>` = its hook on fixture-session.
+/// it. The fake agent is a copy of this test binary named `commandcode` (`fake_term_agent` below; a copy of a system
+/// program like `/bin/bash` didn't run on the macOS CI runner), in a process group of its own (job control), ignoring
+/// HUP and outliving its terminal: the worst writer to hand a session over from.
 fn term_agent(d: &Daemon, c: &mut Client) -> u64 {
-    let g = env!("CARGO_BIN_EXE_gembala");
     let dir = d.dir.display();
-    // a copied system binary only runs on macOS once it's signed again (ad hoc); `/bin/sh` there is a shim that execs bash
-    // (codesign now and then fails with "Attribute not found": a fresh copy each time)
-    until("codesign of the fake agent", || {
-        let _ = std::fs::remove_file(d.dir.join("commandcode"));
-        std::fs::copy("/bin/bash", d.dir.join("commandcode")).unwrap();
-        !cfg!(target_os = "macos") || Command::new("codesign").args(["-f", "-s", "-"]).arg(d.dir.join("commandcode")).stderr(Stdio::null()).status().unwrap().success()
-    });
-    std::fs::write(d.dir.join("agent.sh"), format!("trap '' HUP\necho $$ > '{dir}/agent.pid'\nh() {{ printf '%s' '{{\"session_id\":\"fixture-session\"}}' | '{g}' hook commandcode \"$1\" -; }}\nwhile :; do if read l; then eval \"$l\"; else sleep 0.2; fi; done\n")).unwrap();
+    std::fs::copy(std::env::current_exe().unwrap(), d.dir.join("commandcode")).unwrap();
     // (a file, not `sh -c`: the profile's hook flags come before its arguments)
     let wrap = d.dir.join("fake-term");
-    std::fs::write(&wrap, format!("#!/bin/sh\nset -m\n'{dir}/commandcode' '{dir}/agent.sh'\n")).unwrap();
+    std::fs::write(&wrap, format!("#!/bin/sh\nset -m\nFAKE_AGENT_DIR='{dir}' '{dir}/commandcode' --exact fake_term_agent --ignored --nocapture\n")).unwrap();
     std::fs::set_permissions(&wrap, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(d.dir.join("config.toml"), format!("[[profile]]\nid = \"commandcode\"\ncommand = {:?}\n[[profile]]\nid = \"shell\"\ntoken = true\n", wrap.to_string_lossy())).unwrap();
     let t0 = Instant::now();
@@ -609,9 +602,32 @@ fn term_agent(d: &Daemon, c: &mut Client) -> u64 {
         std::thread::sleep(Duration::from_millis(100));
     }
     let pane = c.call("pane.create", json!({"profile":"commandcode", "workspace":"test", "cwd":d.dir}))["result"]["pane"].as_u64().unwrap();
-    // typed before the agent reads, a line can be lost (the shell's start flushes its input; a slow CI Mac showed it)
+    // typed before the agent reads, a line can be lost (the shell's start flushes its input)
     until("the fake agent didn't start", || std::fs::read_to_string(d.dir.join("agent.pid")).is_ok_and(|p| p.ends_with('\n')));
     pane
+}
+
+/// Not a test: the program `term_agent` runs. Lines typed into its terminal: `h <event>` = its hook on fixture-session,
+/// `child` = a program of its own (an MCP server), `exit`.
+#[test]
+#[ignore = "the fake agent of term_agent"]
+fn fake_term_agent() {
+    let Some(dir) = std::env::var_os("FAKE_AGENT_DIR") else { return };
+    unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN); }
+    std::fs::write(Path::new(&dir).join("agent.pid"), format!("{}\n", std::process::id())).unwrap();
+    let mut kids = Vec::new();
+    for line in std::io::stdin().lines().map_while(Result::ok) {
+        match line.trim() {
+            "exit" => std::process::exit(0),
+            "child" => kids.push(Command::new("sleep").arg("30").spawn().unwrap()),
+            l => if let Some(event) = l.strip_prefix("h ") {
+                let mut hook = Command::new(env!("CARGO_BIN_EXE_gembala")).args(["hook", "commandcode", event, "-"]).stdin(Stdio::piped()).spawn().unwrap();
+                hook.stdin.take().unwrap().write_all(br#"{"session_id":"fixture-session"}"#).unwrap();
+                hook.wait().unwrap();
+            }
+        }
+    }
+    std::thread::sleep(Duration::from_secs(60)); // its terminal is gone, it isn't; not forever, should a test fail
 }
 
 fn type_in(c: &mut Client, pane: u64, line: &str) {
@@ -652,7 +668,8 @@ fn resume_takes_the_session_over_from_a_quiet_terminal_pane() {
     say(&mut c, "h permission", "blocked");
     assert_eq!(resume(&mut c, Some(term))["error"]["code"], "holder_busy");
     // the agent's own child (an MCP server, here a sleep) is not a program beside it (that case: pty::others_than)
-    say(&mut c, "sleep 30 & h end", "done");
+    type_in(&mut c, term, "child");
+    say(&mut c, "h end", "done");
     // not the holder: a shell pane, or the holder asked about another session
     let shell = c.call("pane.create", json!({"profile":"shell", "workspace":"test", "cwd":d.dir}))["result"]["pane"].as_u64().unwrap();
     let mut p = json!({"pane":pane, "sessionId":"fixture-session", "takeover":shell});
