@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- TECH 79.9: "Open Tailscale" may look up that one app -->
+    <queries><package android:name="com.tailscale.ipn" /></queries>
+
     <!-- a phone without a camera can still paste the link -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
