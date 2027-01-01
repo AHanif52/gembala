@@ -1007,8 +1007,9 @@ fn md_write_of_a_big_file_goes_through() {
     let file = dir.join("big.md");
     std::fs::write(&file, "old\n").unwrap();
     let pane = ui.call("pane.create", json!({"cwd": dir.display().to_string()}))["result"]["pane"].as_u64().unwrap();
-    let opened = ui.call("md.read", json!({"pane": pane, "path": "big.md"}));
-    assert!(opened["result"]["hash"].is_string(), "md.read: {opened}");
+    // a relative path follows the foreground process, and the shell's startup files can run one in another folder
+    let mut opened = Value::Null;
+    wait_until("md.read", || { opened = ui.call("md.read", json!({"pane": pane, "path": "big.md"})); opened["result"]["hash"].is_string() });
     let opened = opened["result"].clone();
     let text = "word ".repeat(40_000);
     let r = ui.call("md.write", json!({"pane": pane, "path": "big.md", "hash": opened["hash"], "text": text}));
