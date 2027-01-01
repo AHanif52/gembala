@@ -4655,6 +4655,13 @@ fn fr123_headless_default_workspace() {
     std::fs::DirBuilder::new().mode(0o700).recursive(true).create(dir.join("cfg")).unwrap();
     let home = dir.join("home");
     std::fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
+    // `start` offers only agents that agents.detect finds on PATH, and CI has no codex: a stand-in that is only looked
+    // up, never run (the profile runs run.sh)
+    let bin = dir.join("bin");
+    std::fs::DirBuilder::new().mode(0o700).create(&bin).unwrap();
+    std::fs::write(bin.join("codex"), "#!/bin/sh\necho codex-cli 0.0.0\n").unwrap();
+    std::fs::set_permissions(bin.join("codex"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = PathBuf::from(format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
     let a = "00000000000000a1";
     assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
     // the agent writes where it started
@@ -4666,7 +4673,7 @@ fn fr123_headless_default_workspace() {
         {"key": "00000000000000c1", "name": "codex-1", "agent": "codex", "workspace": "mac-ws-9", "session": "s-1", "status": "idle", "policy": "auto", "born": {"profile": "codex"}},
     ]}).to_string()).unwrap();
     let ts = fake_tailscale("hlws");
-    let mut x = Bridge::open_env(&dir, &[("GEMBALA_TAILSCALE", &ts), ("HOME", &home)]);
+    let mut x = Bridge::open_env(&dir, &[("GEMBALA_TAILSCALE", &ts), ("HOME", &home), ("PATH", &path)]);
     assert!(x.hello(1, a).get("result").is_some());
     let until = |x: &mut Bridge, what: &str, ok: &dyn Fn(&Value) -> bool| -> Value {
         let t0 = Instant::now();
