@@ -620,7 +620,13 @@ fn state(st: &State, id_l: bool) -> Value {
         "key": r["key"], "name": r["name"], "title": r["name"], "ws": r["workspace"],
         "agent": if r["agent"] == "shell" { Value::Null } else { r["agent"].clone() }, "status": "asleep", "at": r["since"],
     }))).collect();
-    let (write, names) = (st.mobile.lock().unwrap().write, telegram::ws_names());
+    let (write, mut names) = (st.mobile.lock().unwrap().write, telegram::ws_names());
+    // TECH 74.14: on a headless daemon without a layout, panes made under the Mac's workspace ids group under its own
+    let mut rows = rows;
+    if let Some(d) = local_workspaces(st).into_iter().find(|w| w["default"] == true) {
+        rows.iter_mut().filter(|r| !r["ws"].as_str().is_some_and(|w| names.contains_key(w))).for_each(|r| r["ws"] = json!(HEADLESS_WS));
+        names.insert(HEADLESS_WS.into(), d["name"].as_str().unwrap_or_default().into());
+    }
     json!({"machine": host_name().trim_end_matches(".local"), "boot": st.boot, "write": write, "names": names, "panes": rows})
 }
 
@@ -736,10 +742,41 @@ fn agents(st: &Arc<State>) -> Vec<(String, String, String)> {
     }).collect()
 }
 
-/// FR-123 (8): what "Obrolan baru" may pick from. Workspaces of an SSH host belong to that host's own daemon.
-fn options(st: &Arc<State>) -> Res {
+/// TECH 74.14: the workspace a headless daemon gives the phone when it has no layout (only the desktop app writes one)
+const HEADLESS_WS: &str = "headless";
+
+/// This machine's own workspaces (an SSH host's belong to that host's daemon). A headless daemon without any gets one
+/// named after the host, in ~/gembala; it lives here only, the layout is not written.
+fn local_workspaces(st: &State) -> Vec<Value> {
     let l = layout();
-    let ws: Vec<Value> = l["workspaces"].as_array().into_iter().flatten().filter(|w| w["host"].is_null()).map(|w| json!({"id": w["id"], "name": w["name"], "color": w["color"]})).collect();
+    let ws: Vec<Value> = l["workspaces"].as_array().into_iter().flatten().filter(|w| w["host"].is_null()).cloned().collect();
+    if ws.is_empty() && st.headless {
+        return vec![json!({"id": HEADLESS_WS, "name": host_name().trim_end_matches(".local"), "default": true})];
+    }
+    ws
+}
+
+/// TECH 74.14: ~/gembala is made 0700 the first time an agent starts there. Something else already at that path (a
+/// file, a symlink, followed nowhere) is refused; a folder already there is used as it is. Not a sandbox: the agent
+/// still runs as this user.
+fn gembala_dir() -> Result<String, &'static str> {
+    use std::os::unix::fs::DirBuilderExt;
+    let home = std::env::var("HOME").unwrap_or_default();
+    if !home.starts_with('/') {
+        return Err("ws_folder");
+    }
+    let dir = Path::new(&home).join("gembala");
+    match fs::symlink_metadata(&dir) {
+        Ok(m) if m.is_dir() => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|_| "ws_folder")?,
+        _ => return Err("ws_folder"),
+    }
+    Ok(dir.to_string_lossy().into_owned())
+}
+
+/// FR-123 (8): what "Obrolan baru" may pick from.
+fn options(st: &Arc<State>) -> Res {
+    let ws: Vec<Value> = local_workspaces(st).iter().map(|w| json!({"id": w["id"], "name": w["name"], "color": w["color"]})).collect();
     Ok(json!({"workspaces": ws, "agents": agents(st).into_iter().map(|(id, name, perm)| json!({"id": id, "name": name, "permission": perm})).collect::<Vec<_>>()}))
 }
 
@@ -754,15 +791,15 @@ fn start(st: &Arc<State>, phone: &str, p: &Value) -> Res {
     if text.trim().is_empty() || text.chars().count() > 4000 {
         return Err("bad_text");
     }
-    let l = layout();
-    let w = l["workspaces"].as_array().into_iter().flatten().find(|w| w["id"] == ws && w["host"].is_null()).ok_or("no_such_ws")?;
+    let wss = local_workspaces(st);
+    let w = wss.iter().find(|w| w["id"] == ws).ok_or("no_such_ws")?;
     if !agents(st).iter().any(|a| a.0 == agent) {
         return Err("no_such_profile");
     }
     // the same launch as the app's own new tab (`createPane` in +page.svelte): Claude gets its session id from outside
     let session = (agent == "claude").then(new_secret).transpose().map_err(|_| "io")?
         .map(|h| format!("{}-{}-4{}-a{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32]));
-    let root = w["root"].as_str().filter(|r| r.starts_with(['/', '~'])).unwrap_or("~");
+    let root = if w["default"] == true { gembala_dir()? } else { w["root"].as_str().filter(|r| r.starts_with(['/', '~'])).unwrap_or("~").to_string() };
     let r = create_pane(st, &json!({"profile": agent, "workspace": ws, "cwd": root, "account": w["accounts"][agent], "brief": w["brief"], "session": session}), &[])?;
     let id = r["pane"].as_u64().ok_or("io")?;
     let pane = st.pane(&json!({"pane": id}))?;
