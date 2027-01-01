@@ -1717,9 +1717,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
 
   /// autofocus loses to the terminal that held focus (same as the palette): focus explicitly
+  /// a Rich Input draft that "Suruh <agent> benerin" moved aside (another pane's): it comes back when that pane's Rich Input opens
+  const richKept: Record<number, NonNullable<typeof rich>> = {};
   async function openRich(pane: number) {
     if (meta[pane]?.kind) return; // PLAN-CC-PANE: no PTY to send to
-    rich = { pane, text: "" };
+    rich = richKept[pane] ?? { pane, text: "" };
+    delete richKept[pane];
     await tick();
     document.querySelector<HTMLTextAreaElement>(".rich textarea")?.focus();
   }
@@ -3546,7 +3549,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const to = fixerOf(p);
     if (to === undefined) return;
     jumpTo(to);
-    rich = { pane: to, text };
+    // never drop a draft: the same pane's goes first, another pane's is kept for when its Rich Input opens again
+    if (rich?.pane === to) rich.text = rich.text.trim() ? `${rich.text}\n\n${text}` : text;
+    else {
+      if (rich && (rich.text.trim() || rich.files?.length)) richKept[rich.pane] = rich;
+      rich = { pane: to, text };
+    }
     await tick();
     document.querySelector<HTMLTextAreaElement>(".rich textarea")?.focus();
   }

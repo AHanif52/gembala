@@ -199,7 +199,7 @@
 
   /// FR-58: command block timeline from the shell's OSC 133 markers (A prompt, C command runs + base64 text, D done + exit code).
   /// Only blocks from the stream since attach; the attach snapshot holds no markers.
-  type Block = { a: IMarker; c?: IMarker; d?: IMarker; cmd: string; dir?: string; code?: number; t0?: number; ms?: number; live?: { dispose(): void } };
+  type Block = { a: IMarker; c?: IMarker; d?: IMarker; cmd: string; dir?: string; code?: number; t0?: number; ms?: number; live?: { dispose(): void }; tight?: boolean };
   let blocks: Block[] = [];
   let kitty: number[] = []; // stack of kitty keyboard protocol flags the app in this pane asked for
   /// FR-58: Settings > Appearance > "Command timeline". Off = shell panes become plain terminals (no line, dot,
@@ -308,8 +308,27 @@
       }
       // row height can be 0 on first render: position is recomputed every render
       el.style.setProperty("--rh", `${rowHeight()}px`);
+      fitMeta(b, el, hd);
     });
     return { dispose: () => (card?.dispose(), d?.dispose()) };
+  }
+  /// the command stays readable (review g-vps): what is right of it shows only if it fits beside the command's text.
+  /// Too narrow for the buttons = status only, the buttons come on hover; too narrow for that = the red dot alone.
+  /// Measured again only when the width changes.
+  function fitMeta(b: Block, el: HTMLElement, hd: boolean) {
+    const w = el.clientWidth;
+    if (!w || el.dataset.w === String(w)) return;
+    el.dataset.w = String(w);
+    el.classList.remove("tight", "bare");
+    const m = el.querySelector(".tl-meta") as HTMLElement;
+    const text = hd ? 0 : (term.buffer.active.getLine(b.a.line)?.translateToString(true).trimEnd().length ?? 0);
+    const free = w - 12 - ((text + 2) * w) / term.cols;
+    const acts = m.querySelector(".tl-fix") as HTMLElement | null;
+    const full = m.offsetWidth;
+    const bare = full - (acts ? acts.offsetWidth + 10 : 0);
+    b.tight = !!acts && full > free;
+    if (b.tight) el.classList.add(bare > free ? "bare" : "tight");
+    else if (full > free) el.classList.add("bare");
   }
   /// TECH 78.3: Ulangi is off while a program is in front of the shell, and for 1 s after a click (no double run)
   const reruns = new Set<HTMLButtonElement>();
@@ -508,7 +527,11 @@
     if (!timeline || !rows || term.buffer.active.type === "alternate") return void (hover = null);
     const vy = term.buffer.active.viewportY;
     const b = blockOn(Math.floor((e.clientY - rows.top) / rowHeight()) + vy);
-    hover = b && !(b.d && b.code) ? { top: (b.a.line - vy) * rowHeight() + lift, b } : null; // a failed card has its own buttons
+    // a failed card shows its own buttons, unless they didn't fit beside the command (then here, on hover)
+    // (below the command's last wrapped row then, so the command it belongs to stays readable)
+    let y = b?.a.line ?? 0;
+    if (b?.tight) while (y + 1 < (b.d?.line ?? y + 1) - 1 && term.buffer.active.getLine(y + 1)?.isWrapped) y++;
+    hover = b && !(b.d && b.code && !b.tight) ? { top: (y - vy + (b.tight ? 1 : 0)) * rowHeight() + lift, b } : null;
   }
   // FR-58: content stacks from the bottom up (like Warp): while the buffer isn't full, the xterm screen is shifted down by
   // the blank rows below the cursor; once full (there's scrollback) or a full-screen TUI, it isn't shifted
@@ -850,10 +873,17 @@
 
 {#snippet acts(b: Block)}
   <span class="bacts-in">
+    {#if b.d && b.code}
+      <!-- FR-129 (6): a failed card's buttons, when its head row had no room for them -->
+      <button disabled={busy || hold} title={t("tile.rerunTip")} onclick={() => rerun(b.cmd)}>{t("tile.rerun")}</button>
+      <button title={t("tile.editTip")} onclick={() => onblock("reuse", b.cmd)}>{t("tile.editCmd")}</button>
+      {#if fixer}<button class="pri" onclick={() => onblock("fix", fixAsk(b))}>{t("tile.fix", { agent: fixer })}</button>{/if}
+    {:else}
     <button class="ghost" title={t("tile.copyCmd")} onclick={() => onblock("cmd", b.cmd)}>{t("tile.copy")}</button>
     <button class="ghost" title={t("tile.copyOut")} onclick={() => onblock("out", outputOf(b))} disabled={!b.d}>{t("tile.output")}</button>
     <button title={t("tile.editTip")} onclick={() => onblock("reuse", b.cmd)}>{t("tile.edit")}</button>
     {#if b.code}<button class="pri" title={t("tile.rerunTip")} onclick={() => onblock("run", b.cmd)}>{t("tile.rerun")}</button>{/if}
+    {/if}
   </span>
 {/snippet}
 
@@ -1088,9 +1118,10 @@
   .term :global(.tl-x.ok) {
     color: var(--muted);
   }
-  /* FR-129 (6), pen 199: command block card; drawn by ::before from 1 px above its first row to 3 px above the next
-     block, so cards that follow each other keep a gap and the head buttons clear the top line; the status dot sits
-     inside its left edge; see-through like .tl-card (the decoration layer sits above the text) */
+  /* FR-129 (6), pen 199: command block card; drawn by ::before from 1 px into its first row to the block's last pixel,
+     so neither line touches a letter and cards that follow each other keep a 1 px gap; the head buttons are short
+     enough to clear the top line; the status dot sits inside its left edge; see-through like .tl-card (the decoration
+     layer sits above the text) */
   .term :global(.blk-card) {
     width: calc(100% + 21px) !important;
     margin-left: -21px;
@@ -1099,7 +1130,7 @@
   .term :global(.blk-card::before) {
     content: "";
     position: absolute;
-    inset: -1px 0 3px;
+    inset: 1px 0 0;
     border: 1px solid var(--line);
     border-radius: 8px;
     background: color-mix(in srgb, var(--fg) 4%, transparent);
@@ -1118,6 +1149,13 @@
     gap: 6px;
     margin-left: 10px;
     vertical-align: middle;
+  }
+  .term :global(.tl-fix button) {
+    height: max(12px, calc(var(--rh, 20px) - 6px));
+  }
+  .term :global(.tl.tight .tl-fix),
+  .term :global(.tl.bare .tl-meta) {
+    display: none;
   }
   .term :global(.tl-fix button:disabled) {
     opacity: 0.45;
