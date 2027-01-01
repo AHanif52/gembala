@@ -109,7 +109,7 @@
     <div class="scroll stack">
       <div class="card term ask">
         <div class="mute">{asks ? pane.name : t("ask.run")}</div>
-        <div class="mono cmd" class:long={(d?.ask || asks || pane.last || "").length > 40}>{d?.ask || asks || pane.last || "…"}</div>
+        <div class={["cmd", asks ? "q" : "mono", { long: (d?.ask || asks || pane.last || "").length > 40 }]}>{d?.ask || asks || pane.last || "…"}</div>
         <div class="mute">{net.state?.names[pane.ws] ?? ""}</div>
       </div>
       {#if d?.why}<div><div class="mute">{t("ask.why")}</div>{d.why}</div>{/if}
@@ -241,6 +241,7 @@
   .ask { display: flex; flex-direction: column; gap: 12px; padding: 18px; }
   .cmd { font-size: 26px; font-weight: 600; line-height: 1.3; }
   .cmd.long { font-size: 17px; }
+  .cmd.q { font-size: 20px; line-height: 1.35; }
   .plain { background: none; }
   .foot { padding: 8px 16px 12px; }
   .no-form { margin: 0; }
