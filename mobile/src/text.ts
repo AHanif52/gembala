@@ -33,6 +33,8 @@ const T: Record<string, [string, string]> = {
   "home.new": ["Obrolan baru", "New chat"],
   "home.wants": ["mau jalanin perintah", "wants to run something"],
   "home.asks": ["nanya sesuatu", "asks you something"],
+  "home.no": ["Tolak", "Deny"],
+  "home.yes": ["Izinin", "Allow"],
   "home.see": ["Lihat dan jawab", "Look and answer"],
   "st.blocked": ["butuh lu", "needs you"],
   "st.working": ["kerja", "working"],

@@ -8,6 +8,7 @@
   import { call, cancelPair, confirm, forget, net, open, pair, start, type Pane } from "./net.svelte";
   import { ago, clock, err, id as indo, t } from "./text";
   import { setTheme, theme, type Theme } from "./theme";
+  import { answer } from "./answer";
   import { gbTotal, gbUsed, loadOf, mb, parts, upFor, type Load, type MachineStats } from "./mesin";
 
   // the hash is the route, so Android's back button (webview history) walks the screens
@@ -117,6 +118,26 @@
       if (!o.agents.some((a: any) => a.id === agent)) agent = o.agents[0]?.id ?? "";
     }).catch((e) => say(err(e)));
   });
+  // pen A131: a plain permission is answered on the card, behind the same lock as in the pane; a question, a password
+  // or a dialog without a clear "no" still opens the pane
+  const quickOf = (p: Pane) => {
+    const d = p.dialog, o = d?.options ?? [];
+    const no = o.find((x) => x.key === "esc");
+    return st?.write && d?.ask && !d.password && o.length > 1 && no && o[0] !== no ? { yes: o[0].key, no: no.key } : null;
+  };
+  let answering = $state(0);
+  async function quick(p: Pane, key: string) {
+    if (answering) return;
+    answering = p.id;
+    try {
+      say(t(`ask.${await answer(p, key, st?.machine ?? "")}`));
+    } catch (e) {
+      say(err(e));
+    } finally {
+      answering = 0;
+    }
+  }
+
   // pen 174: a pane asleep on a host wakes with the first message
   const sleeper = $derived(part[0] === "sleep" ? st?.panes.find((p) => p.status === "asleep" && p.key === part[1]) : undefined);
   async function wake() {
@@ -323,9 +344,16 @@
         <div class:dim={!net.up}>
           {#each need as p (p.id)}
             <div class="card need">
-              <div class="top"><span class="ag">{ICON[p.agent ?? ""] ?? "◇"}</span><span class="grow"><span class="b block cut">{p.title}</span><span class="mute">{[st?.names[p.ws], t(p.dialog?.question && !p.dialog.ask ? "home.asks" : "home.wants")].filter(Boolean).join(", ")}</span></span><span class="blocked small">{ago(p.at, now)}</span></div>
+              <button class="top" onclick={() => go(`pane/${p.id}/chat`)}><span class="ag">{ICON[p.agent ?? ""] ?? "◇"}</span><span class="grow"><span class="b block cut">{p.title}</span><span class="mute">{[st?.names[p.ws], t(p.dialog?.question && !p.dialog.ask ? "home.asks" : "home.wants")].filter(Boolean).join(", ")}</span></span><span class="blocked small">{ago(p.at, now)}</span></button>
               {#if p.dialog?.ask || p.dialog?.question}<div class="mono code">{p.dialog.ask || p.dialog.question}</div>{/if}
-              <button class="btn warn" onclick={() => go(`pane/${p.id}/chat`)}>{t("home.see")}</button>
+              {#if quickOf(p)}
+                <div class="two">
+                  <button class="btn no" disabled={!!answering} onclick={() => quick(p, quickOf(p)!.no)}>{t("home.no")}</button>
+                  <button class="btn warn" disabled={!!answering} onclick={() => quick(p, quickOf(p)!.yes)}>{t("home.yes")}</button>
+                </div>
+              {:else}
+                <button class="btn warn" onclick={() => go(`pane/${p.id}/chat`)}>{t("home.see")}</button>
+              {/if}
             </div>
           {/each}
           {#each groups as g}
@@ -369,7 +397,8 @@
   .agt { background: var(--blue); }
   .sum { display: flex; justify-content: space-between; font-size: 13px; }
   .need { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; padding: 14px; border-color: var(--yellow-line); background: var(--yellow-bg); }
-  .top { display: flex; align-items: center; gap: 12px; }
+  .top { display: flex; align-items: center; gap: 12px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .code { padding: 10px 12px; border-radius: 10px; background: var(--term); font-size: 14px; }
   .sel { background: color-mix(in srgb, var(--pri) 18%, transparent); }
   .perm { margin-top: 16px; color: var(--mute); }
