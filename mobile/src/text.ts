@@ -107,6 +107,7 @@ const T: Record<string, [string, string]> = {
   "set.always": ["selalu", "always"],
   "set.theme": ["Tampilan", "Theme"],
   "set.follow": ["ikut HP", "follows phone"],
+  "set.version": ["Versi app", "App version"],
   "set.may": ["Yang boleh dari HP ini", "What this phone may do"],
   "set.answer": ["Jawab izin", "Answer permissions"],
   "set.start": ["Mulai agent baru", "Start new agents"],
