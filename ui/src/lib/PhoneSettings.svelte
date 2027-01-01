@@ -13,7 +13,7 @@
   let on = $state(""); // "" = this Mac
 
   type Phone = { id: string; name: string; key: string; since: number; seen: number; online: boolean };
-  type Door = { on: boolean; open: boolean; busy: boolean; write: boolean; port: number; error: string | null; phones: Phone[]; invite: { url: string; qr: string[]; secs: number } | null; pending: { name: string; words: string[]; mac: boolean; phone: boolean } | null };
+  type Door = { on: boolean; open: boolean; busy: boolean; write: boolean; port: number; error: string | null; closed?: { at: number; from: string } | null; phones: Phone[]; invite: { url: string; qr: string[]; secs: number } | null; pending: { name: string; words: string[]; mac: boolean; phone: boolean } | null };
   type Peer = { name: string; os: string; online: boolean; path: "" | "direct" | "relay"; ms?: number };
   type Ts = { state: "missing" | "stopped" | "login" | "on"; name?: string; ip?: string; user?: string; serve?: boolean; peers?: Peer[] };
 
@@ -184,6 +184,10 @@
 
 {#if page === "mobile"}
   <p class="note">{t("set.mob.intro")}</p>
+  {#if door?.closed}
+    <!-- TECH 79.6, pen 306: shut with `gembala tutup-hp` on the machine; `from` is only what that command said -->
+    <p class="warnbox" role="status">{t(door.closed.from ? "set.mob.closedFrom" : "set.mob.closed", { d: day(door.closed.at), from: door.closed.from })}</p>
+  {/if}
   <section>
     <div class="row">
       <span>{t("set.mob.on")}<small>{door?.busy ? t("set.mob.busy") : ready || door?.on ? t("set.mob.onSub") : t("set.mob.needTs")}</small></span>

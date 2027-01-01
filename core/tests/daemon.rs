@@ -4602,6 +4602,65 @@ fn mobile_until(ui: &mut Cli, what: &str, ok: impl Fn(&Value) -> bool) -> Value 
     }
 }
 
+/// TECH 79.6, SEC-45 (9): `gembala tutup-hp` on the machine puts every phone out at once and keeps the door shut over
+/// a restart; only the paired app opens it again. With no daemon the file is set to off for its next start.
+#[test]
+fn tech79_phone_door_is_shut_from_the_machine() {
+    let ts = fake_tailscale("tutup");
+    let mut d = start_env("tutup", 3600, &[("GEMBALA_TAILSCALE", &ts)]);
+    let dir = d.dir.clone();
+    let mut ui = Cli::ui(&d);
+    ui.call("mobile.on", json!({"on": true}));
+    mobile_until(&mut ui, "door", |v| v["open"] == true && v["busy"] == false);
+    let (private, _) = gembala_link::keypair().unwrap();
+    let (inv, mut p) = pair_phone(&mut ui, &private);
+    p.send(json!({"method": "confirm"}));
+    mobile_until(&mut ui, "phone confirm", |v| v["pending"]["phone"] == true);
+    ui.call("mobile.approve", json!({"words": p.l.words}));
+    p.event("paired", |v| v["ok"] == true);
+    let mut p = Phone::hello(&inv, &private);
+    p.event("state", |_| true);
+
+    let cli = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_gembala")).args(args)
+            .env("GEMBALA_RUNDIR", &dir).env("GEMBALA_CONFIG", dir.join("cfg/config.toml")).env("GEMBALA_TAILSCALE", &ts)
+            .env("SSH_CONNECTION", "100.99.1.2$(id) 5022 100.99.1.3 22")
+            .output().unwrap()
+    };
+    assert!(!cli(&["buka-hp"]).status.success(), "the machine never opens the door");
+    assert_eq!(ui.call("mobile.status", json!({}))["result"]["open"], true);
+    let out = cli(&["tutup-hp"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("1 phone(s)"), "{}", String::from_utf8_lossy(&out.stderr));
+    // the phone is out now, and can't come back
+    loop {
+        if p.recv().is_null() {
+            break;
+        }
+    }
+    let st = ui.call("mobile.status", json!({}))["result"].clone();
+    assert_eq!((&st["open"], &st["on"], st["phones"].as_array().unwrap().len()), (&json!(false), &json!(false), 1), "{st}");
+    // where it came from is the command's own word, cleaned
+    assert_eq!(st["closed"]["from"], "100.99.1.2id", "{st}");
+    assert!(st["closed"]["at"].as_u64().is_some_and(|t| t > 0));
+    assert!(std::net::TcpStream::connect(("127.0.0.1", inv.port)).is_err(), "the door still listens");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("cfg/mobile.json")).unwrap()).unwrap();
+    assert_eq!((&saved["on"], &saved["closed"]["from"]), (&json!(false), &json!("100.99.1.2id")));
+    // the paired app opens it again, and the note goes
+    ui.call("mobile.on", json!({"on": true}));
+    let st = mobile_until(&mut ui, "door again", |v| v["open"] == true && v["busy"] == false);
+    assert!(st["closed"].is_null(), "{st}");
+    Phone::hello(&inv, &private).event("state", |_| true);
+
+    // no daemon: the file says off for the next start
+    let _ = ui.call("daemon.stop", json!({}));
+    assert!(exited_within(&mut d, Duration::from_secs(5)));
+    let out = cli(&["tutup-hp"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("cfg/mobile.json")).unwrap()).unwrap();
+    assert_eq!((&saved["on"], &saved["closed"]["from"], saved["phones"].as_array().unwrap().len()), (&json!(false), &json!("100.99.1.2id"), 1), "{saved}");
+}
+
 /// TECH 74.9, pen 167/174: a phone paired with a host sees the panes asleep there, and a message wakes one. A shell
 /// stays asleep, and a view-only phone wakes nothing.
 #[test]

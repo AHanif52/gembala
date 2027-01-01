@@ -58,6 +58,7 @@ const USAGE: &str = "usage: gembala                 (on a host, in a terminal: l
        gembala --version
        gembala pair < {\"pub\":…,\"name\":…,\"id\":…}
        gembala unpair <id>
+       gembala tutup-hp               (shut the phone door on this machine; it opens again only from the app)
        gembala send <pane> <message…> [--queue] [--note] [--parent <msg_id>] [--reply-to <msg_id>] [--model <id>] [--effort <level>]
        gembala wait [<pane>] [--reply <msg_id> [--while-working]] [--pattern <regex>] [--timeout <seconds>]
        gembala read <pane> [-n <lines>]
@@ -82,6 +83,12 @@ fn main() -> ExitCode {
         // FR-114: run on a host by `ssh -T <host> gembala bridge`; the app's UI channel over ssh stdio
         "bridge" => bridge(),
         "pair" => pair_cli(),
+        // TECH 79.6, SEC-45 (9): a lost phone is shut out from the machine itself, without the Mac
+        "tutup-hp" | "phone-off" => phone_off_cli(),
+        "buka-hp" | "phone-on" => {
+            eprintln!("The phone door opens only from a paired Gembala app: Settings > Gembala Mobile.\nPintu HP cuma bisa dibuka dari app Gembala yang sudah berpasangan: Pengaturan > Gembala Mobile.");
+            ExitCode::FAILURE
+        }
         "unpair" => match &args[1..] {
             [id] => unpair_cli(id),
             _ => usage(),
@@ -648,6 +655,46 @@ fn pair_cli() -> ExitCode {
 
 /// Manual cleanup on the host. A running daemon keeps its active list until it restarts (SEC-44 (3)); the app removes
 /// a pair through `pair.remove` instead.
+fn phone_off_cli() -> ExitCode {
+    use std::io::{BufRead, Write};
+    let from = std::env::var("SSH_CONNECTION").ok().and_then(|c| c.split(' ').next().map(String::from)).unwrap_or_default();
+    let asked = ipc::ui_stream(&daemon::default_dir()).ok().and_then(|mut s| {
+        writeln!(s, "{}", serde_json::json!({"id": 1, "method": "hello", "params": {"proto": daemon::PROTO, "client": "phone-off", "from": from}})).ok()?;
+        let mut l = String::new();
+        std::io::BufReader::new(s).read_line(&mut l).ok()?;
+        serde_json::from_str::<serde_json::Value>(&l).ok()
+    });
+    let done = |n: u64| {
+        eprintln!("Phone door shut. {n} phone(s) stay listed but can't connect; open it again from the Gembala app.\nPintu HP ditutup. {n} HP masih terdaftar tapi nggak bisa nyambung; buka lagi dari app Gembala.");
+        ExitCode::SUCCESS
+    };
+    match asked {
+        Some(v) if v.get("result").is_some() => done(v["result"]["phones"].as_u64().unwrap_or(0)),
+        Some(v) => {
+            eprintln!("gembala tutup-hp: {}", v["error"]["code"].as_str().unwrap_or("io"));
+            ExitCode::FAILURE
+        }
+        // no daemon: the file says off for its next start, and the Tailscale forward to that port goes now
+        None => {
+            let path = config::path().with_file_name("mobile.json");
+            let Some(mut v) = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) else {
+                eprintln!("Gembala Mobile was never turned on here.\nGembala Mobile belum pernah dinyalain di sini.");
+                return ExitCode::SUCCESS;
+            };
+            v["on"] = false.into();
+            v["closed"] = serde_json::json!({"at": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()), "from": daemon::clean_from(&from)});
+            if config::write_atomic(&path, format!("{v:#}\n").as_bytes()).is_err() {
+                eprintln!("gembala tutup-hp: io");
+                return ExitCode::FAILURE;
+            }
+            if let Some(port) = v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p != 0) {
+                tailscale::unserve(port);
+            }
+            done(v["phones"].as_array().map_or(0, |a| a.len() as u64))
+        }
+    }
+}
+
 fn unpair_cli(id: &str) -> ExitCode {
     let path = pair::path();
     let r = pair::locked(&path, || {
