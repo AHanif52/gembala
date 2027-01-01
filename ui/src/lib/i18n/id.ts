@@ -1012,6 +1012,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "set.sec.askFirst": "tanya dulu",
   "set.sec.net": "Internet",
   "set.sec.netSub": "Bot Telegram kalau dinyalain, sama cek update ke GitHub; keluar doang tanpa buka port",
+  "set.mob.machine": "Mesin",
   "set.mob.intro": "Pantau agent, jawab izin, dan ngobrol sama agent dari HP. HP-nya nyambung langsung ke komputer ini lewat Tailscale lu, tanpa server di tengah.",
   "set.mob.on": "Gembala Mobile",
   "set.mob.onSub": "Cuma HP yang udah lu sambungin yang bisa masuk",

@@ -38,6 +38,20 @@ use std::io::{Read, Write};
 use std::os::fd::FromRawFd;
 use std::process::ExitCode;
 
+/// std's `print!` and `println!` panic when the reader is gone (`gembala status | head -1`), which a release build reports as
+/// a crash. Ends quietly instead, with the exit code of a program stopped by SIGPIPE.
+macro_rules! print {
+    ($($t:tt)*) => {{
+        let mut o = std::io::stdout();
+        if write!(o, $($t)*).and_then(|_| o.flush()).is_err() {
+            std::process::exit(141);
+        }
+    }};
+}
+macro_rules! println {
+    ($($t:tt)*) => { print!("{}\n", format_args!($($t)*)) };
+}
+
 const USAGE: &str = "usage: gembala                 (on a host, in a terminal: list the panes and open one)
        gembala daemon [--secret-fd N | --secret-sock <path> | --headless]
        gembala bridge

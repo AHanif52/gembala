@@ -604,6 +604,11 @@ fn state(st: &State, id_l: bool) -> Value {
             "dialog": if status == "blocked" { dialog(st, *id, p, id_l) } else { Value::Null },
         })
     }).collect();
+    // TECH 74.9, pen 167: a host's panes asleep (FR-125) are listed too; they have no id until they wake
+    let rows: Vec<Value> = rows.into_iter().chain(st.asleep.lock().unwrap().iter().map(|r| json!({
+        "key": r["key"], "name": r["name"], "title": r["name"], "ws": r["workspace"],
+        "agent": if r["agent"] == "shell" { Value::Null } else { r["agent"].clone() }, "status": "asleep",
+    }))).collect();
     let (write, names) = (st.mobile.lock().unwrap().write, telegram::ws_names());
     json!({"machine": host_name().trim_end_matches(".local"), "boot": st.boot, "write": write, "names": names, "panes": rows})
 }
@@ -637,7 +642,7 @@ fn request(st: &Arc<State>, phone: &str, m: &str, p: &Value) -> Res {
         "options" => return options(st),
         // FR-123 (pen 150, 167): RAM, disk, CPU counters and each pane's RAM, the same read the app's System page uses
         "stats" => return ui("host.stats", json!({})),
-        "send" | "key" | "answer" | "turn_restore" | "start" => {}
+        "send" | "key" | "answer" | "turn_restore" | "start" | "wake" => {}
         _ => return Err("not_allowed"),
     }
     if !st.mobile.lock().unwrap().write {
@@ -645,6 +650,9 @@ fn request(st: &Arc<State>, phone: &str, m: &str, p: &Value) -> Res {
     }
     if m == "start" {
         return start(st, phone, p);
+    }
+    if m == "wake" {
+        return wake(st, phone, p);
     }
     let pane = st.pane(p)?;
     if st.harness.lock().unwrap().is_locked(id) {
@@ -752,6 +760,29 @@ fn start(st: &Arc<State>, phone: &str, p: &Value) -> Res {
     audit(st, phone, &pane, "mobile_start", text.trim());
     // the app gives it a tab; with no window open it finds the pane in `pane.list` at its next start
     ui_broadcast(st, &line(json!({"event": "mobile.opened", "params": {"pane": id, "workspace": ws, "agent": agent, "name": r["name"], "hist": r["hist"], "session": session, "account": w["accounts"][agent]}})));
+    Ok(json!({"pane": id}))
+}
+
+/// TECH 74.9, pen 174: a message to a pane asleep on a host wakes it (the RAM guard as for `host.wake`) and waits in
+/// its queue. A shell can't be woken from here: the phone doesn't type to shells.
+fn wake(st: &Arc<State>, phone: &str, p: &Value) -> Res {
+    if p.as_object().is_none_or(|o| o.keys().any(|k| !["key", "text"].contains(&k.as_str()))) {
+        return Err("not_allowed");
+    }
+    let key = p["key"].as_str().ok_or("bad_params")?;
+    let text = msg::sanitize(p["text"].as_str().ok_or("bad_params")?)?;
+    if text.trim().is_empty() || text.chars().count() > 4000 {
+        return Err("bad_text");
+    }
+    let shell = st.asleep.lock().unwrap().iter().find(|r| r["key"] == key).ok_or("no_such_pane")?["agent"] == "shell";
+    if shell {
+        return Err("shell");
+    }
+    let id = hostpanes::wake(st, key, &Value::Null)?["pane"].as_u64().ok_or("no_such_pane")?;
+    let pane = st.pane(&json!({"pane": id}))?;
+    queue_user(st, id, &pane, text.trim().to_string())?;
+    st.mobile.lock().unwrap().note(id, "me", text.trim());
+    audit(st, phone, &pane, "mobile_wake", text.trim());
     Ok(json!({"pane": id}))
 }
 
