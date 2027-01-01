@@ -149,7 +149,7 @@ fn hook(args: &[String]) -> ExitCode {
     let mut payload = args.get(2).cloned().unwrap_or_default();
     // Claude's hook input is on stdin; omp's plugin passes a lone `-` for the same reason (its answer would otherwise
     // sit in the process arguments)
-    if agent == "claude" || payload == "-" {
+    if agent == "claude" || (agent == "codex" && event != "notify") || payload == "-" {
         use std::io::Read;
         payload.clear();
         let _ = std::io::stdin().take(64 * 1024).read_to_string(&mut payload);
