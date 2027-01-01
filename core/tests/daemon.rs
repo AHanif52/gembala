@@ -5065,3 +5065,42 @@ fn tech79_5_pairs_reset_forgets_every_mac_and_stops_the_daemon() {
     let _ = new.call("daemon.stop", json!({}));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// SEC-44 (8): a daemon that starts while `pairs reset` is still at work waits for it, so the phones that are being
+/// revoked are never read back. Here the test holds the lock the reset holds.
+#[test]
+fn tech79_5_daemon_started_during_a_reset_waits_for_it() {
+    use std::os::fd::AsRawFd;
+    let dir = std::env::temp_dir().join(format!("gbl-{}-resetwait", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let a = "00000000000000a1";
+    assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
+    let door = dir.join("cfg/mobile.json");
+    let phone = json!({"on": false, "port": 0, "phones": [{"id": "p1", "name": "Pixel", "key": gembala_link::encode(&[7u8; 32]), "since": 1}]}).to_string();
+
+    // the file as a daemon finds it without a reset: the phone is known
+    std::fs::write(&door, &phone).unwrap();
+    let mut x = Bridge::open(&dir);
+    assert!(x.hello(1, a).get("result").is_some());
+    let seen = x.call("mobile.status", json!({}));
+    assert_eq!(seen["result"]["phones"].as_array().map(Vec::len), Some(1), "{seen}");
+    let _ = x.call("daemon.stop", json!({}));
+    drop(x);
+    std::thread::sleep(Duration::from_millis(300));
+
+    // a reset is at work: the lock is held, the file is still there
+    std::fs::write(&door, &phone).unwrap();
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("cfg/pairs.lock")).unwrap();
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let mut x = Bridge::open(&dir); // starts a daemon, which waits
+    std::thread::sleep(Duration::from_millis(1500));
+    std::fs::remove_file(&door).unwrap();
+    drop(lock);
+    assert!(x.hello(1, a).get("result").is_some());
+    let seen = x.call("mobile.status", json!({}));
+    assert_eq!(seen["result"]["phones"].as_array().map(Vec::len), Some(0), "{seen}");
+
+    let _ = x.call("daemon.stop", json!({}));
+    let _ = std::fs::remove_dir_all(&dir);
+}

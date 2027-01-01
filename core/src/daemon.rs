@@ -465,6 +465,9 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
     write_hook_files(&st.hooks);
     reload_config(&st);
     telegram::start_saved(&st);
+    // SEC-44 (8): `pairs reset` holds this lock from emptying the lists until the old daemon is dead and the phone door's
+    // file is gone. A daemon started in between waits here, so it never opens with the phones that were just revoked.
+    let _ = crate::pair::locked(&crate::pair::path(), || Ok(()));
     mobile::start_saved(&st);
     update::start(&st);
     usage::start(&st);
