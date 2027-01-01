@@ -54,7 +54,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { resolveLang, waitingReasonKey } from "$lib/i18n";
   import { errText, i18n, loc, t as tt, tn as ttn, tOr } from "$lib/i18n/state.svelte";
   import type { Key } from "$lib/i18n";
-  import { cleanConsoles, hostQuiet, needsInteractiveSsh, type Consoles, type HostItem, type HostPane } from "$lib/hosts";
+  import { QUIT_LOCAL, cleanConsoles, hostQuiet, hostSide, needsInteractiveSsh, parseHostVersion, quitChecked, quitPanes, quitSave, type Consoles, type HostItem, type HostPane, type QuitRow } from "$lib/hosts";
   import HostUpdate from "$lib/HostUpdate.svelte";
   import { cleanHosts, cleanLabel, cleanSleepers, hostLabel, nextSlot, placeSleepers, retryIn, slotOf, type Host, type HostState, type Sleeper } from "$lib/remote";
 
@@ -163,6 +163,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const st = hostState[name] ?? "connecting";
     return st === "lost" && needsInteractiveSsh(hostTry[name]?.why ?? "") ? "login" : st;
   };
+  /// TECH 79.4 / pen 243: the host runs a newer Gembala this app can't talk to; asked once per host and version
+  let hostNewerAsk = $state<string | null>(null);
+  let hostNewerSeen = "";
+  async function updateForHost() {
+    hostNewerAsk = null;
+    await call("update.check").catch(() => {});
+    sidebar = true;
+    updOpen = true;
+  }
   const hostOld = (name: string) => hostState[name] === "ok" && !!hostVer[name] && !!appVer && newer(appVer, hostVer[name]);
   const hostPanes = (name: string): HostPane[] =>
     Object.keys(meta).map(Number).filter((p) => !dead[p] && !asleep[p] && hostOf(p)?.name === name)
@@ -269,7 +278,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let boot = $state(""); // state: the layout is saved again when a new daemon starts
   let zoomed = $state(false);
   let confirm = $state<{ pane: number; name: string; close: number[]; what: string } | null>(null);
-  let quitAsk = $state(0); // number of panes still running a process (FR-46)
+  /// FR-46 / TECH 79.1 (pen 241): quit per machine. `agents` = agent panes per row, for the button's count
+  let quitDlg = $state<{ rows: (QuitRow & { agents: number; working: number })[]; checked: Record<string, boolean>; remember: boolean; err?: string; busy?: boolean } | null>(null);
+  const quitAsk = $derived(quitDlg ? 1 : 0);
+  let quitHosts = $state<unknown>(undefined); // layout `quit_hosts`: the machines checked last time, when remembered
   let linkAsk = $state(""); // SEC-14: the real URL is shown before opening
   let zoom = $state(0); // FR-34 ⌘=/⌘- temporary on top of the config size; ponytail: per-pane zoom comes later
   let cfg = $state<Config | null>(null);
@@ -2025,20 +2037,49 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
 
   /// FR-46: confirm only when a process is still running
+  /// TECH 79.1: this Mac = `daemon.stop`; a checked host = its panes close and its daemon (phone door, Telegram bot) lives on
   async function askQuitAll() {
-    // FR-114: "all" = this Mac and every connected host (decided 28 Dec 2026); a host pane id routes by itself
-    const on = hosts.filter((h) => hostState[h.name] === "ok").map((h) => h.name);
-    const lists: number[][] = await Promise.all([call("pane.list"), ...on.map((h) => call("pane.list", {}, h).catch(() => []))]);
-    const infos = await Promise.all(lists.flat().map((pane) => call("pane.info", { pane }).catch(() => null)));
-    quitAsk = infos.filter((i) => i?.busy).length;
-    if (!quitAsk) quitAll();
+    const info = (pane: number) => call("pane.info", { pane }).catch(() => null);
+    const row = async (key: string, label: string, ids: number[], lost = false) => {
+      const infos = lost ? [] : await Promise.all(ids.map(info));
+      const isAgent = (p: number, i: number) => AGENTS.includes(meta[p]?.agent) || AGENTS.includes(infos[i]?.name);
+      // `busy` (any running process) decides whether to ask; the row says how many agents are in a turn
+      return { key, label, lost, panes: ids, busy: infos.filter((i) => i?.busy || i?.status === "working").length,
+        agents: ids.filter(isAgent).length, working: ids.filter((p, i) => isAgent(p, i) && infos[i]?.status === "working").length };
+    };
+    const rows = await Promise.all([
+      row(QUIT_LOCAL, tt("host.thisMac"), await call("pane.list")),
+      ...hosts.filter((h) => !h.off).map(async (h) => {
+        const ids: number[] | null = hostState[h.name] === "ok" ? await call("pane.list", {}, h.name).catch(() => null) : null;
+        return row(h.name, hostLabel(h), ids ?? [], !ids);
+      }),
+    ]);
+    quitDlg = { rows, checked: quitChecked(rows, quitHosts), remember: Array.isArray(quitHosts) };
+    // nothing to decide: no process running, and either the choice is remembered or no host has panes of its own
+    const ask = rows.some((r) => r.busy) || (!Array.isArray(quitHosts) && rows.some((r) => r.key !== QUIT_LOCAL && r.panes.length));
+    if (!ask) await quitAll();
   }
 
   async function quitAll() {
-    quitAsk = 0;
-    const on = hosts.filter((h) => hostState[h.name] === "ok").map((h) => h.name);
-    await Promise.all(on.map((h) => call("daemon.stop", {}, h).catch(() => {})));
-    await call("daemon.stop").catch(() => {});
+    const d = quitDlg;
+    if (!d || d.busy) return;
+    d.busy = true;
+    d.err = undefined;
+    const failed: string[] = [];
+    await Promise.all(d.rows.filter((r) => r.key !== QUIT_LOCAL && !r.lost && d.checked[r.key]).map(async (r) => {
+      const all = Promise.all(r.panes.map((pane) => call("pane.close", { pane }))).then(() => true, () => false);
+      // 5 s per host: one that doesn't answer is named, and the app stays until the user chooses again
+      if (!(await Promise.race([all, new Promise<boolean>((res) => setTimeout(() => res(false), 5000))]))) failed.push(r.label);
+    }));
+    if (failed.length) {
+      d.busy = false;
+      d.err = tt("quit.hostFail", { hosts: failed.join(", ") });
+      return;
+    }
+    quitHosts = d.remember ? quitSave(d.rows, d.checked, quitHosts) : undefined;
+    const layout = await call("layout.load").catch(() => null);
+    if (layout) await call("layout.save", { layout: { ...layout, quit_hosts: quitHosts } }).catch(() => {});
+    if (d.checked[QUIT_LOCAL]) await call("daemon.stop").catch(() => {});
     await invoke("quit");
   }
 
@@ -2670,7 +2711,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     }
     if (quitAsk) {
       if (e.key === "Enter") quitAll();
-      if (e.key === "Escape") quitAsk = 0;
+      if (e.key === "Escape") quitDlg = null;
       return stop(e);
     }
     // WKWebView eats the app key + Shift+Enter before the menu gets it
@@ -2951,9 +2992,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const st = hostShown(name);
     if (hostUpd[name]?.state === "wait") return tt("host.updWait");
     if (hostUpd[name]?.state === "busy") return tt("host.updBusy");
-    if (st === "ok") return tt(hostOld(name) ? "host.hasUpd" : "host.on");
+    if (st === "ok") return tt(hostOld(name) ? "host.hasUpd" : hostSide(hostVer[name] ?? "", appVer, false) === "newer_ok" ? "host.newerOk" : "host.on");
     if (st === "login") return tt("host.login");
     if (st === "outdated") return tt("host.outdated");
+    if (st === "newer") return tt("host.newer");
     if (st === "connecting") return tt("host.connecting");
     if (st === "off") return tt("host.off");
     return tt("host.lostRetry", { s: Math.max(0, Math.ceil(((hostTry[name]?.at ?? now) - now) / 1000)) });
@@ -3062,6 +3104,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const alive = new Set<number>(await call("pane.list"));
     hosts = cleanHosts(saved?.hosts);
     hostsStart = saved?.hosts_start !== false;
+    quitHosts = saved?.quit_hosts;
     const restored = sanitize(saved);
     if (restored.length) {
       const sameBoot = saved.boot === boot;
@@ -3172,6 +3215,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       const why = errText(e);
       if (hosts.find((x) => x.name === h.name)?.off) return;
       hostState[h.name] = why.includes("host_outdated") ? "outdated" : "lost";
+      // TECH 79.4: the protocol differs. Whose turn it is to update comes from the version over there
+      if (String(e).includes("version_mismatch")) {
+        const ver = parseHostVersion(String((await invoke<{ version?: string }>("host_check", { name: h.name }).catch(() => null))?.version ?? ""));
+        hostVer[h.name] = ver;
+        hostState[h.name] = hostSide(ver, appVer, true) === "newer" ? "newer" : "outdated";
+        if (hostState[h.name] === "newer" && hostNewerSeen !== h.name + ver) {
+          hostNewerSeen = h.name + ver;
+          hostNewerAsk = h.name;
+        }
+      }
       const n = (hostTry[h.name]?.n ?? -1) + 1;
       hostTry[h.name] = { n, at: Date.now() + retryIn(n) * 1000, why };
     }
@@ -3750,7 +3803,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let savedKey = "";
   $effect(() => {
     const panes = Object.entries(meta).map(([id, { waitingShell, reason, ...pane }]) => [id, pane] as const);
-    const layout = { version: 1, boot, at, side: sideW, side_size: sideSize, side_show: sideShow, folded: !sidebar, panel: panelW, hosts, hosts_start: hostsStart, workspaces: wss, panes: Object.fromEntries(panes) };
+    const layout = { version: 1, boot, at, side: sideW, side_size: sideSize, side_show: sideShow, folded: !sidebar, panel: panelW, hosts, hosts_start: hostsStart, quit_hosts: quitHosts, workspaces: wss, panes: Object.fromEntries(panes) };
     if (!wss.length || !boot) return;
     const key = JSON.stringify({ ...layout, panes: panes.map(([id, { busy, shell, status, since, git, limit, limitAt, loginStep, subagents, ended, model, effort, ctx, ...p }]) => [id, p]) });
     if (key === savedKey) return;
@@ -4451,9 +4504,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 {@const h = hostOf(pane)!}
                 <!-- FR-114 mockup 45: the host keeps the pane running; this is the last screen seen -->
                 <div class="hostcut" role="alert">
-                  <b>{tt(hostState[h.name] === "outdated" ? "host.cutOldTitle" : hostState[h.name] === "off" ? "host.offTitle" : "host.cutTitle", { host: hostLabel(h) })}</b>
-                  <p>{tt(hostState[h.name] === "outdated" ? "host.cutOldBody" : hostState[h.name] === "off" ? "host.offBody" : "host.cutBody", { host: hostLabel(h), pane: meta[pane]?.name ?? "" })}</p>
-                  {#if hostState[h.name] !== "outdated"}
+                  <b>{tt(hostState[h.name] === "outdated" ? "host.cutOldTitle" : hostState[h.name] === "newer" ? "hostnew.title" : hostState[h.name] === "off" ? "host.offTitle" : "host.cutTitle", { host: hostLabel(h) })}</b>
+                  <p>{tt(hostState[h.name] === "outdated" ? "host.cutOldBody" : hostState[h.name] === "newer" ? "hostnew.sub" : hostState[h.name] === "off" ? "host.offBody" : "host.cutBody", { host: hostLabel(h), pane: meta[pane]?.name ?? "" })}</p>
+                  {#if hostState[h.name] === "newer"}<button class="mini pri" onclick={() => (hostNewerAsk = h.name)}>{tt("hostnew.see")}</button>{:else if hostState[h.name] !== "outdated"}
                     <code>{hostLine(h.name)}{hostTry[h.name]?.n ? ` · ${tt("host.try", { n: hostTry[h.name].n + 1 })}` : ""}{hostTry[h.name]?.why ? `\n${hostTry[h.name].why.split("\n")[0].slice(0, 160)}` : ""}</code>
                   {/if}
                   <button disabled={hostState[h.name] === "connecting"} onclick={() => setHostOff(h.name, false)}>{tt("host.connectNow")}</button>
@@ -5329,14 +5382,46 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     </span>
   </div>
 {/if}
-{#if quitAsk}
-  <!-- also opened from Settings > General (z-index 10): sits above it (9 Nov: covered, Esc first to see it) -->
-  <div class="confirm ask over" role="alertdialog" aria-label={tt("quit.aria")}>
-    <b class="ctitle">{tt("quit.title")}</b>
-    <span>{ttn("quit.busy", quitAsk)}</span>
+{#if hostNewerAsk}
+  {@const hn = hostNewerAsk}
+  {@const there = Object.keys(meta).map(Number).filter((p) => hostOf(p)?.name === hn && AGENTS.includes(meta[p]?.agent)).length}
+  <!-- TECH 79.4 / pen 243: the machine is newer than this app; the app is what gets the update -->
+  <div class="confirm ask over quitdlg" role="alertdialog" aria-label={tt("hostnew.title")} tabindex="-1" onkeydown={(e) => e.key === "Escape" && (hostNewerAsk = null)}>
+    <span class="thd"><b>{tt("hostnew.title")}</b><button class="mini" onclick={() => (hostNewerAsk = null)} aria-label={tt("common.close")}>×</button></span>
+    <span class="m">{tt("hostnew.sub", { host: labelOf(hn) })}</span>
+    <div class="qrows">
+      <div class="qrow"><Icon name="laptop" size={14} /><span class="two"><b>{tt("host.thisMac")}</b><small>Gembala {appVer}</small></span><small class="stay warn">{tt("host.outdated")}</small></div>
+      <div class="qrow"><Icon name="server" size={14} /><span class="two"><b>{labelOf(hn)}</b><small>Gembala {hostVer[hn] || "?"}{there ? `. ${ttn("hostnew.there", there)}` : ""}</small></span><small class="stay ok">{tt("host.newerOk")}</small></div>
+    </div>
+    <span class="m">ⓘ {tt("hostnew.note", { host: labelOf(hn) })}</span>
     <span class="acts">
-      <button class="mini" onclick={() => (quitAsk = 0)}>{tt("common.cancel")} <span class="keys">Esc</span></button>
-      <button class="mini danger" onclick={quitAll}>{tt("set.general.quit")} <span class="keys">Enter</span></button>
+      <button class="mini" onclick={() => (hostNewerAsk = null)}>{tt("hostnew.later")}</button>
+      <button class="mini pri" onclick={updateForHost}>{hostVer[hn] ? tt("hostnew.go", { ver: hostVer[hn] }) : tt("hostnew.goAny")}</button>
+    </span>
+  </div>
+{/if}
+{#if quitDlg}
+  {@const q = quitDlg}
+  {@const stop = q.rows.filter((r) => !r.lost && q.checked[r.key]).reduce((n, r) => n + r.agents, 0)}
+  <!-- also opened from Settings > General (z-index 10): sits above it (9 Nov: covered, Esc first to see it) -->
+  <!-- TECH 79.1 / pen 241: one row per machine; what isn't checked keeps running after the app closes -->
+  <div class="confirm ask over quitdlg" role="alertdialog" aria-label={tt("quit.aria")}>
+    <span class="thd"><b>{tt("quit.title")}</b><button class="mini" onclick={() => (quitDlg = null)} aria-label={tt("common.close")}>×</button></span>
+    <span class="m">{tt("quit.sub")}</span>
+    <div class="qrows">
+      {#each q.rows as r (r.key)}
+        <label class="qrow" class:lost={r.lost}>
+          {#if r.lost}<Icon name="cut" size={14} />{:else}<input type="checkbox" bind:checked={q.checked[r.key]} disabled={q.busy} />{/if}
+          <span class="two"><b>{r.label}</b><small>{r.lost ? tt("quit.lost") : `${ttn("quit.agents", r.agents)}${r.working ? `, ${ttn("quit.working", r.working)}` : ""}.${r.key !== QUIT_LOCAL && r.panes.length ? ` ${tt("quit.hostStays")}` : ""}`}</small></span>
+          {#if r.lost}<small class="stay">{tt("quit.stays")}</small>{/if}
+        </label>
+      {/each}
+    </div>
+    {#if q.err}<span class="err">{q.err}</span>{/if}
+    <span class="acts">
+      <label class="qrem"><input type="checkbox" bind:checked={q.remember} /> {tt("quit.remember")}</label>
+      <button class="mini" onclick={() => (quitDlg = null)}>{tt("common.cancel")} <span class="keys">Esc</span></button>
+      <button class="mini danger" disabled={q.busy} onclick={quitAll}>{stop ? ttn("quit.go", stop) : tt("quit.goNone")} <span class="keys">Enter</span></button>
     </span>
   </div>
 {/if}
@@ -7256,6 +7341,58 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     color: var(--muted);
     font-size: 12px;
   }
+  .confirm.ask.quitdlg {
+    width: min(600px, 92%);
+    max-width: none;
+  }
+  .quitdlg .qrows {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+  .quitdlg .qrow {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 10px 14px;
+    border-top: 1px solid var(--line);
+  }
+  .quitdlg .qrow:first-child {
+    border-top: 0;
+  }
+  .quitdlg .qrow.lost {
+    color: var(--muted);
+  }
+  .quitdlg .two {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .quitdlg .two small,
+  .quitdlg .qrem {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .quitdlg .stay {
+    font-weight: 600;
+  }
+  .quitdlg .stay.warn {
+    color: var(--tx-amber);
+  }
+  .quitdlg .stay.ok {
+    color: var(--tx-green);
+  }
+  .quitdlg .qrem {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-right: auto;
+  }
+  .quitdlg .mini:disabled {
+    opacity: 0.45;
+  }
   .handdlg .hrow {
     display: grid;
     grid-template-columns: 1fr auto 1fr;
@@ -7297,6 +7434,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .briefdlg {
     width: min(560px, 92%);
   }
+  .quitdlg .thd,
   .tpldlg .thd {
     display: flex;
     justify-content: space-between;

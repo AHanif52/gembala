@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agentFits, cleanConsoles, evaluateHostFlow, hostQuiet, installCmd, sshTarget, hostNameOk, needsInteractiveSsh, parseHostVersion, ramLine, shortFp } from "./hosts.ts";
+import { hostSide, quitChecked, quitPanes, quitSave, agentFits, cleanConsoles, evaluateHostFlow, hostQuiet, installCmd, sshTarget, hostNameOk, needsInteractiveSsh, parseHostVersion, ramLine, shortFp } from "./hosts.ts";
 
 test("hostNameOk rejects invalid and reserved names", () => {
   assert.equal(hostNameOk("devbox"), true);
@@ -169,4 +169,33 @@ test("tailnet rows, target and user (pen 148)", async () => {
   assert.equal(tsTarget("100.64.0.2", ""), "100.64.0.2");
   for (const ok of ["", "raka", "a.b-c_d"]) assert.equal(tsUserOk(ok), true, ok);
   for (const bad of ["-oProxyCommand=x", "a b", "a@b", "a\nb"]) assert.equal(tsUserOk(bad), false, bad);
+});
+
+test("TECH 79.4: hostSide tells which side needs the update", () => {
+  assert.equal(hostSide("0.1.20", "0.1.20", false), "same");
+  assert.equal(hostSide("0.1.22", "0.1.20", false), "newer_ok");
+  assert.equal(hostSide("0.1.22", "0.1.20", true), "newer");
+  assert.equal(hostSide("0.1.18", "0.1.20", true), "outdated");
+  // a version that can't be read never blames the app
+  assert.equal(hostSide("", "0.1.20", true), "outdated");
+  assert.equal(hostSide("0.1.18", "0.1.20", false), "same");
+});
+
+test("TECH 79.1: quit checks this Mac only by default, never a new or lost host", () => {
+  const rows = [
+    { key: "local", label: "Mac", lost: false, panes: [1, 2, 3], busy: 1 },
+    { key: "devbox", label: "devbox", lost: false, panes: [1000001, 1000002], busy: 1 },
+    { key: "nas", label: "nas", lost: true, panes: [2000001], busy: 0 },
+  ];
+  assert.deepEqual(quitChecked(rows, undefined), { local: true, devbox: false, nas: false });
+  assert.deepEqual(quitChecked(rows, "local"), { local: true, devbox: false, nas: false });
+  assert.deepEqual(quitChecked(rows, [1, "devbox"]), { local: true, devbox: false, nas: false });
+  // remembered: the hosts it names, a new host stays off, a lost one has no checkbox
+  const c = quitChecked(rows, ["devbox", "nas"]);
+  assert.deepEqual(c, { local: false, devbox: true, nas: false });
+  assert.deepEqual(quitPanes(rows, c), [1000001, 1000002]);
+  assert.deepEqual(quitPanes(rows, { local: true, devbox: false, nas: true }), [1, 2, 3]);
+  // the record keeps what was chosen for a machine that is lost right now
+  assert.deepEqual(quitSave(rows, { local: true, devbox: false, nas: false }, ["devbox", "nas"]), ["local", "nas"]);
+  assert.deepEqual(quitSave(rows, { local: false, devbox: false, nas: false }, undefined), []);
 });

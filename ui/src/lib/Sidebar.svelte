@@ -213,8 +213,8 @@
           <button class="hadd" title={g.key ? tt("host.addWs") : tt("side.addWs")} aria-label={g.key ? tt("host.addWs") : tt("side.addWs")} disabled={st !== "ok"} onclick={() => (g.key ? addHostWorkspace(g.key) : addWorkspace())}><Icon name="plus" /></button>
           {#if g.key}<button class="hadd" title={tt("hostm.more", { host: g.name })} aria-label={tt("hostm.more", { host: g.name })} onclick={(e) => hostMenu(e, g.key)}><Icon name="dots" /></button>{/if}
         </div>
-        {#if g.key && (st === "lost" || st === "outdated")}
-          <div class="again"><span>{st === "outdated" ? tt("host.outdated") : tt("side.retry", { s: Math.max(0, Math.ceil(((hostTry[g.key]?.at ?? now) - now) / 1000)) })}</span>
+        {#if g.key && (st === "lost" || st === "outdated" || st === "newer")}
+          <div class="again"><span>{st === "outdated" ? tt("host.outdated") : st === "newer" ? tt("host.newer") : tt("side.retry", { s: Math.max(0, Math.ceil(((hostTry[g.key]?.at ?? now) - now) / 1000)) })}</span>
             <button onclick={() => hostClick(g.key)}>{tt("host.connectNow")}</button></div>
         {/if}
       {/if}
