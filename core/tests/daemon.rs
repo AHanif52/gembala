@@ -4824,7 +4824,7 @@ fn fr123_phone_wakes_a_host_pane() {
     let state = p.event("state", |_| true);
     let asleep: Vec<&Value> = state["panes"].as_array().unwrap().iter().filter(|r| r["status"] == "asleep").collect();
     assert_eq!(asleep.len(), 2, "{state}");
-    assert!(asleep.iter().all(|r| r["id"].is_null()) && asleep.iter().any(|r| r["key"] == ka && r["agent"] == "codex"), "{state}");
+    assert!(asleep.iter().all(|r| r["id"].is_null() && r["at"].as_u64().is_some()) && asleep.iter().any(|r| r["key"] == ka && r["agent"] == "codex"), "{state}");
     x.call("mobile.write", json!({"on": false}));
     assert_eq!(p.call("wake", json!({"key": ka, "text": "halo"}))["error"], "view_only");
     x.call("mobile.write", json!({"on": true}));
