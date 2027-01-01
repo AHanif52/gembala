@@ -561,6 +561,7 @@ export default {
   "err.codex_hooks_unavailable": "Couldn't ask Codex right now. Check that Codex is installed, then try again.",
   "chat.hookLimitsThink": "From {agent}: its thinking doesn't show here.",
   "chat.changes": "Changes per checkpoint",
+  "chat.point": "Checkpoint {n}, {time}",
   "chat.openTerminalView": "Open terminal view",
   "chat.placeholder": "Message the agent…",
   "chat.send": "Send",

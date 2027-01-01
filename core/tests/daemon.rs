@@ -1164,6 +1164,37 @@ fn turn_keeps_the_last_agent_message_as_its_summary() {
     assert!(first.starts_with("Dock cuma memantul saat butuh izin. Token ") && !first.contains("ghp_abc") && !first.contains('\n'), "{first}");
 }
 
+/// TECH 76.3 stage d (pen 127): once a turn is kept the UI hears `pane.turns`, and git.turns already has that turn, so Chat's
+/// last checkpoint mark shows without waiting for another row
+#[test]
+fn pane_turns_event_comes_once_the_turn_is_kept() {
+    let d = start("turns-ev");
+    let mut ui = Cli::ui(&d);
+    let exe = env!("CARGO_BIN_EXE_gembala");
+    let cfg = d.dir.join("cfg");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::set_permissions(&cfg, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let repo = d.dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |a: &[&str]| assert!(std::process::Command::new("git").args(a).current_dir(&repo).status().unwrap().success());
+    git(&["init", "-q"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"]);
+    let hook = |ev: &str| format!("printf '%s' '{{}}' | '{exe}' hook claude {ev}\n");
+    let fake = cfg.join("turns-ev-claude.sh");
+    std::fs::write(&fake, format!("#!/bin/sh\ncd '{}'\n{}sleep 1\necho one > a.txt\n{}sleep 60\n", repo.display(), hook("prompt"), hook("stop"))).unwrap();
+    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    profiles(&d, &mut ui, &format!("[[profile]]\nid = \"claude\"\ncommand = {}\n", json!(fake)), "turns-ev-claude");
+    let pane = ui.call("pane.create", json!({"profile": "claude", "workspace": "w"}))["result"]["pane"].as_u64().unwrap();
+    let t0 = Instant::now();
+    while !ui.events.iter().any(|e| e["event"] == "pane.turns" && e["params"]["pane"] == pane) {
+        assert!(t0.elapsed() < Duration::from_secs(30), "no pane.turns");
+        ui.call("pane.list", json!({}));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let turns = ui.call("git.turns", json!({"pane": pane}))["result"].clone();
+    assert_eq!((turns.as_array().map(Vec::len), &turns[0]["files"]), (Some(1), &json!(1)), "{turns}");
+}
+
 /// FR-70: two turns edit a repo; the second one is previewed and restored from the UI channel (the user's file comes back,
 /// the file it created goes, the ignored file stays, HEAD and the index stay); the pane channel can't restore; a profile
 /// with `checkpoints = false` keeps no turns.

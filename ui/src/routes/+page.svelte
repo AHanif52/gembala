@@ -4,6 +4,7 @@
   import Tile from "$lib/Tile.svelte";
   import ChatView from "$lib/ChatView.svelte";
   import HookChat from "$lib/HookChat.svelte";
+  import { turnOf } from "$lib/points";
   import StructuredPane, { forget as forgetCc } from "$lib/StructuredPane.svelte";
   import { agentOpen } from "$lib/commandcode";
   import Settings from "$lib/Settings.svelte";
@@ -1672,6 +1673,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     changes.turn = i;
     changes.diff = null;
     loadChanges(changes.pane);
+  }
+  /// TECH 76.3 stage d (pen 127): a Chat checkpoint mark opens the changes panel at its turn, found again by start+end in
+  /// a fresh list (`i` shifts once the oldest turn is dropped; a turn no longer kept opens the panel unpicked)
+  async function openPoint(pane: number, m: { start: number; end: number }) {
+    const i = turnOf(await call("git.turns", { pane }).catch(() => []), m);
+    if (changes?.pane !== pane) await loadChanges(pane);
+    if (i != null) pickTurn(i);
   }
   async function askRestore(i: number) {
     if (!changes) return;
@@ -4328,7 +4336,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   {#snippet hookConv(p: number)}
     {#key p}
       <HookChat pane={p} kind={paneAgent(p)} name={cfg?.values.profiles.find((x) => x.agent === paneAgent(p))?.name ?? paneAgent(p)}
-        gone={!!dead[p]} onterminal={() => showInTerminal(p)} bar={permBar} />
+        gone={!!dead[p]} onterminal={() => showInTerminal(p)} bar={permBar}
+        onturn={(m: { start: number; end: number }) => openPoint(p, m)} />
     {/key}
   {/snippet}
   {#if chatApp}

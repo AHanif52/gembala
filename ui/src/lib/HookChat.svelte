@@ -4,8 +4,9 @@
   // its answers, its helpers. Messages go to the PTY like Rich Input. What the hooks don't carry is said, not guessed.
   import type { Snippet } from "svelte";
   import { call, onPane } from "./daemon";
-  import { errText, t } from "./i18n/state.svelte";
+  import { errText, loc, t } from "./i18n/state.svelte";
   import CodexHooks from "./CodexHooks.svelte";
+  import { pointMarks, type Turn } from "./points";
 
   type Row = { who: string; text: string; id?: string | null; tool?: string | null; ok?: boolean | null; diff?: { file: string; old: string; new: string } | null; at?: number };
 
@@ -16,6 +17,7 @@
     gone = false,
     onterminal,
     bar,
+    onturn,
   }: {
     pane: number;
     /// agent id (what its hooks can carry) and its shown name
@@ -25,6 +27,8 @@
     onterminal: () => void;
     /// the permission bar of this pane (the page's, so it answers the same way)
     bar?: Snippet<[number]>;
+    /// TECH 76.3 stage d (pen 127): a checkpoint mark was clicked = the changes panel at that turn (FR-70)
+    onturn?: (mark: { start: number; end: number }) => void;
   } = $props();
 
   let rows = $state<Row[]>([]);
@@ -41,6 +45,7 @@
     const queued: Row[] = [];
     let loaded = false;
     onPane(pane, (ev) => {
+      if (ev.event === "pane.turns") return void loadTurns();
       if (ev.event !== "pane.chat" || !ev.params?.row) return;
       if (loaded) rows.push(ev.params.row);
       else queued.push(ev.params.row);
@@ -77,6 +82,14 @@
     }
     return out;
   });
+
+  /// pen 127: FR-70 turns of this pane, asked when this opens and when the daemon says a turn was kept (`pane.turns`);
+  /// git.turns runs a numstat per turn, so never per row
+  let turns = $state<Turn[]>([]);
+  const loadTurns = () => call("git.turns", { pane }).then((t: Turn[]) => (turns = t ?? []), () => {});
+  $effect(() => void loadTurns());
+  const marks = $derived(pointMarks(items, turns));
+  const hhmm = (s: number) => new Date(s * 1000).toLocaleTimeString(loc(), { hour: "2-digit", minute: "2-digit" });
 
   /// pen 186: stale hooks stopped at the last (re)start; the line goes before the first row after it, else at the end
   const moved = $derived(codex === "stale" && since ? items.findIndex((r) => (r.at ?? 0) >= since) : -2);
@@ -138,6 +151,9 @@
       {:else if r.who === "helper"}
         <div class="helper"><b>{t("chat.helper", { name: r.tool ?? "" })}</b>{#if r.end?.text}<p>{r.end.text}</p>{/if}</div>
       {/if}
+      {#each marks.get(i) ?? [] as m (m.start)}
+        <button class="mark" disabled={!onturn} onclick={() => onturn?.(m)}>{t("chat.point", { n: m.n, time: hhmm(m.end) })}</button>
+      {/each}
     {/each}
     {#if moved === -1 && items.length}<p class="moved">{t("chat.codexMovedLine")}</p>{/if}
   </div>
@@ -302,6 +318,28 @@
   }
   .send:disabled {
     opacity: 0.5;
+  }
+  .mark {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    margin: 2px 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--muted);
+    font: 12px system-ui, -apple-system, sans-serif;
+    cursor: pointer;
+  }
+  .mark:hover:not(:disabled) {
+    color: var(--fg);
+  }
+  .mark::before,
+  .mark::after {
+    content: "";
+    flex: 1;
+    border-top: 1px dashed var(--line);
   }
   .moved {
     display: flex;

@@ -556,6 +556,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "err.codex_hooks_unavailable": "Codex lagi nggak bisa ditanyain. Pastiin Codex terpasang, terus coba lagi.",
   "chat.hookLimitsThink": "Dari {agent}: proses mikirnya nggak kelihatan di sini.",
   "chat.changes": "Perubahan per titik",
+  "chat.point": "Titik {n}, {time}",
   "chat.openTerminalView": "Buka tampilan terminal",
   "chat.placeholder": "Tulis pesan ke agent…",
   "chat.send": "Kirim",

@@ -4265,7 +4265,7 @@ fn set_status(st: &State, id: u64, pane: &Pane, status: &'static str, only_from:
     pane.status_seq.fetch_add(1, Ordering::Relaxed);
     drop(cur);
     *pane.status_at.lock().unwrap() = std::time::Instant::now();
-    turn_edge(pane, prev, status);
+    turn_edge(st, id, pane, prev, status);
     status_changed(st, id, pane, status);
 }
 
@@ -4275,7 +4275,7 @@ fn turn_summary(text: &str) -> String {
 }
 
 /// FR-70: turn start (working) and end (idle/done) = snapshot of the agent's working folder, in the queue
-fn turn_edge(pane: &Pane, prev: &str, status: &str) {
+fn turn_edge(st: &State, id: u64, pane: &Pane, prev: &str, status: &str) {
     let Ok(terminal) = pane.terminal() else { return };
     let busy = |s: &str| matches!(s, "working" | "blocked");
     let turns = pane.turns.clone();
@@ -4300,6 +4300,7 @@ fn turn_edge(pane: &Pane, prev: &str, status: &str) {
         let title = pane.title.lock().unwrap().clone();
         // FR-99 P5: what the agent said at the end of the turn (hook text; none for an agent without one), kept with the turn
         let summary = pane.last_msg.lock().unwrap().as_deref().map(turn_summary).unwrap_or_default();
+        let me = st.me.clone();
         snap::queue(move || {
             let Some(open) = turns.lock().unwrap().open.take() else { return };
             if let Some(t) = snap::finish(open, history::now(), title, summary) {
@@ -4312,6 +4313,10 @@ fn turn_edge(pane: &Pane, prev: &str, status: &str) {
                 if let Some(old) = dropped {
                     snap::unpin_turn(&old);
                     snap::compact(&root, &turns);
+                }
+                // TECH 76.3 stage d (pen 127): Chat's checkpoint marks ask `git.turns` again only on this, once the turn is kept
+                if let Some(st) = me.upgrade() {
+                    ui_pane_event(&st, "pane.turns", json!({"pane": id}));
                 }
             }
         });
