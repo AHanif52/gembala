@@ -1767,20 +1767,14 @@
           <p class="warnbox">⚠ {t("set.tg.risk")}</p>
         {/if}
       {:else if sec === "apps"}
-        <!-- FR-121 pen 155, TECH 75 (user's pick B), 76.4 stage d: Gembala Chat exists and notifications follow the choice
-             (bannerApp). Hiding an app from Applications needs its bundle moved, not built yet: both switches stay on and
-             locked until HIDE_BUILT -->
-        {@const HIDE_BUILT = false}
+        <!-- FR-121 pen 155, TECH 75 (user's pick B), 76.4 stage d: notifications follow the choice (bannerApp). Both apps
+             always show in Applications (user's decision 1 Jan 2027: no switches, Chat lives inside Gembala.app) -->
         <h4>{t("set.apps.shown")}</h4>
         <section>
-          {#each [["chat_app", "chat", "message"], ["terminal_app", "terminal", "terminal"]] as const as [key, name, badge]}
-            {@const on = HIDE_BUILT ? ui[key] : true}
+          {#each [["chat", "message"], ["terminal", "terminal"]] as const as [name, badge]}
             <div class="row lead">
               <span class="appico"><img src={appIcon} alt="" /><i><Icon name={badge} size={9} /></i></span>
-              <span class="grow">{t(`set.apps.${name}`)}<small>{t(`set.apps.${name}Sub`)}{#if !HIDE_BUILT && key === "chat_app"} {t("set.apps.notYet")}{/if}</small></span>
-              <!-- at least one stays on -->
-              <input type="checkbox" role="switch" aria-label={t(`set.apps.${name}`)} checked={on}
-                disabled={!HIDE_BUILT || (on && !ui[key === "chat_app" ? "terminal_app" : "chat_app"])} onchange={(e) => set(key, e.currentTarget.checked)} />
+              <span class="grow">{t(`set.apps.${name}`)}<small>{t(`set.apps.${name}Sub`)}</small></span>
             </div>
           {/each}
         </section>
@@ -1799,7 +1793,6 @@
             <small>{t("set.apps.always")}</small>
           </div>
         </section>
-        <p class="note">{t("set.apps.note")}</p>
       {:else if sec === "mobile" || sec === "tailscale"}
         <PhoneSettings page={sec} onpage={(p) => (sec = p)} ontelegram={() => (sec = "telegram")} machines={hosts.filter((h) => h.state === "ok").map((h) => ({ name: h.name, label: h.label || h.name }))} />
       {:else if sec === "host"}

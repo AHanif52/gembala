@@ -59,10 +59,7 @@ const UI: &[(&str, Kind)] = &[
     ("on_quit", Enum(&["keep", "stop"], "keep")),
     // FR-86: minutes a helper pane (FR-75) may sit quiet after its first reply before it's closed; 0 = never
     ("helper_idle_close", Int(0, 240, 15)),
-    // FR-121 (pen 155): which of the two apps shows in Applications (at least one stays on) and which one a notification
-    // opens. `notify_opens` is in effect (TECH 76.4 stage d); the two switches are saved only until bundles can be moved
-    ("chat_app", Bool(true)),
-    ("terminal_app", Bool(true)),
+    // FR-121 (pen 155, TECH 76.4 stage d): which of the two apps a notification opens (both always show in Applications)
     ("notify_opens", Enum(&["last", "chat", "terminal"], "last")),
 ];
 const CHIPS: &[&str] = &["attach", "diff", "rich_input", "cwd", "branch", "settings"];
@@ -671,10 +668,8 @@ mod tests {
 
     #[test]
     fn chat_and_terminal_apps() {
-        // FR-121 pen 155: both apps on, a notification opens the last app; an unknown app falls back and is flagged
-        let c = load(None);
-        assert_eq!((c.values["ui"]["chat_app"].clone(), c.values["ui"]["terminal_app"].clone()), (json!(true), json!(true)));
-        assert_eq!(c.values["ui"]["notify_opens"], "last");
+        // FR-121 pen 155: a notification opens the last app; an unknown app falls back and is flagged
+        assert_eq!(load(None).values["ui"]["notify_opens"], "last");
         assert_eq!(load(Some("[ui]\nnotify_opens = \"chat\"\n")).values["ui"]["notify_opens"], "chat");
         let c = load(Some("[ui]\nnotify_opens = \"web\"\n"));
         assert_eq!(c.values["ui"]["notify_opens"], "last");
