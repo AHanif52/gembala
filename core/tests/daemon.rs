@@ -4990,3 +4990,78 @@ fn fr123_pane_channel_has_no_mobile_methods() {
     }
     assert_eq!(ui.call("mobile.status", json!({}))["result"]["open"], false);
 }
+
+/// TECH 79.5, SEC-44 (8): the only trusted Mac is gone. `pairs reset` on the host asks for the machine's name, forgets
+/// every Mac and phone, and stops the daemon; after the restart the old key is refused and the first Mac is trusted again.
+#[test]
+fn tech79_5_pairs_reset_forgets_every_mac_and_stops_the_daemon() {
+    let dir = std::env::temp_dir().join(format!("gbl-{}-pairsreset", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let (a, b, c) = ("00000000000000a1", "00000000000000b2", "00000000000000c3");
+    let host = {
+        let mut buf = [0u8; 256];
+        assert_eq!(unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) }, 0);
+        let full = String::from_utf8_lossy(&buf[..buf.iter().position(|x| *x == 0).unwrap()]).into_owned();
+        full.split('.').next().unwrap().to_string()
+    };
+    let reset = |typed: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_gembala"))
+            .args(["pairs", "reset"])
+            .env("GEMBALA_RUNDIR", &dir)
+            .env("GEMBALA_CONFIG", dir.join("cfg/config.toml"))
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{typed}").unwrap();
+        let out = child.wait_with_output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+
+    assert_eq!(pair_cli(&dir, 1, a), json!({"status": "paired", "active": []}));
+    let mut old = Bridge::open(&dir);
+    assert!(old.hello(1, a).get("result").is_some());
+    assert!(old.call("pane.create", json!({"cwd": dir.display().to_string(), "workspace": "kebun"})).get("result").is_some());
+    // a second Mac is left waiting, and learns whose approval it waits for: a name and a date, no key and no id
+    let waiting = pair_cli(&dir, 2, b);
+    assert_eq!(waiting["status"], "pending");
+    let who = waiting["active"].as_array().unwrap();
+    assert_eq!(who.len(), 1, "{waiting}");
+    assert_eq!(who[0]["name"], "mac-1");
+    assert!(who[0]["since"].as_u64() > Some(0));
+    assert_eq!(who[0].as_object().unwrap().len(), 2, "only name and since: {waiting}");
+    let door = dir.join("cfg/mobile.json");
+    std::fs::write(&door, json!({"on": false, "port": 0, "phones": [{"id": "p1", "name": "Pixel"}]}).to_string()).unwrap();
+
+    // the wrong name changes nothing: the daemon runs on and still knows the old Mac
+    let (ok, said) = reset("bukan-mesin-ini");
+    assert!(!ok && said.contains(&host) && said.contains("1 pane"), "{said}");
+    let mut x = Bridge::open(&dir);
+    assert!(x.hello(1, a).get("result").is_some());
+    assert!(door.exists());
+    drop(x);
+
+    let (ok, said) = reset(&host);
+    assert!(ok, "{said}");
+    assert!(old.call("pane.list", json!({})).is_null(), "the daemon kept running");
+    assert_eq!(std::fs::read_to_string(dir.join("cfg/pairs.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()), Some(json!({"active": [], "pending": []})));
+    assert!(!door.exists(), "the phone list survived");
+    drop(old);
+
+    // the next bridge starts a fresh daemon: the old key is refused, the waiting Mac was dropped too
+    let mut x = Bridge::open(&dir);
+    assert_eq!(x.hello(1, a)["error"]["code"], "unauthorized");
+    let mut x = Bridge::open(&dir);
+    assert_eq!(x.hello(2, b)["error"]["code"], "unauthorized");
+    // and the first Mac to pair now is the trusted one
+    assert_eq!(pair_cli(&dir, 3, c)["status"], "paired");
+    let mut new = Bridge::open(&dir);
+    assert!(new.hello(3, c).get("result").is_some());
+    // the pane that was running is offered again, asleep
+    let asleep = new.call("host.panes", json!({}));
+    assert_eq!(asleep["result"]["asleep"].as_array().map(Vec::len), Some(1), "{asleep}");
+
+    let _ = new.call("daemon.stop", json!({}));
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -4355,6 +4355,7 @@ fn on_sigterm(st: Arc<State>, set: libc::sigset_t) {
     if unsafe { libc::sigwait(&set, &mut sig) } == 0 {
         eprintln!("daemon exit: SIGTERM");
         save_logs(&st, &mut HashMap::new());
+        hostpanes::save(&st); // TECH 79.5: `pairs reset` stops a host's daemon this way; its panes are asleep after the next start
         structured::shutdown(&st);
         std::process::exit(0);
     }

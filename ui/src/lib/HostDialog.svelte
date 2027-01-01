@@ -39,6 +39,8 @@
   let check = $state<HostCheck | null>(null);
   let checkError = $state("");
   let pairStatus = $state<"paired" | "pending" | null>(null);
+  /// TECH 79.5 (pen 242): the Macs this host trusts, as it named them to the one left waiting
+  let pairActive = $state<{ name: string; since: number }[]>([]);
   let pairError = $state("");
   let copied = $state("");
   let runSeq = 0;
@@ -71,6 +73,7 @@
     check = null;
     checkError = "";
     pairStatus = null;
+    pairActive = [];
     pairError = "";
     copied = "";
     installErr = "";
@@ -156,9 +159,10 @@
 
     pairing = true;
     try {
-      const status = await invoke<string>("host_pair", { name: target, bin: afterCheck.bin });
+      const r = await invoke<{ status: string; active?: { name: string; since: number }[] }>("host_pair", { name: target, bin: afterCheck.bin });
       if (seq !== runSeq) return;
-      pairStatus = status === "pending" ? "pending" : "paired";
+      pairStatus = r.status === "pending" ? "pending" : "paired";
+      pairActive = r.active ?? [];
     } catch (e) {
       if (seq !== runSeq) return;
       pairError = String(e);
@@ -321,8 +325,21 @@
       </div>
     </div>
   {:else if view.card === "pair_pending"}
+    {@const who = pairActive.find((a) => a.name)}
+    {@const cmd = `ssh ${trimmed} ${view.bin || "gembala"} pairs reset`}
     <div class="box warn">
-      <p>{t("host.card.pending")}</p>
+      <p>{who ? t("host.card.pendingWho", { name: who.name, date: who.since ? new Date(who.since * 1000).toLocaleDateString(loc(), { day: "numeric", month: "short", year: "numeric" }) : "?" }) : t("host.card.pending")}</p>
+    </div>
+    <!-- the trusted Mac may be gone for good: only the host's owner, over ssh, can start over -->
+    <div class="box warn">
+      <p><strong>{t("host.lost.title")}</strong></p>
+      <p>{t("host.lost.sub")}</p>
+      <div class="cmdrow">
+        <code class="mono">{cmd}</code>
+        <button class="mini" onclick={() => copyCmd(cmd)}>{copied === cmd ? t("common.copied") : t("host.copy")}</button>
+      </div>
+      <p class="sub">{t("host.lost.all", { host: trimmed })}</p>
+      <p class="sub">{t("host.lost.agents", { host: trimmed })}</p>
     </div>
   {:else if view.card === "pair_error"}
     <div class="box bad">
