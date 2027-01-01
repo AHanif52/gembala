@@ -1331,6 +1331,13 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
             let id = p["id"].as_str().ok_or("bad_params")?;
             let q = {
                 let mut eng = st.engine.lock().unwrap();
+                // the delivery loop holds this reply for a moment while it decides; it isn't in the queue then, and taking
+                // the stored copy instead would send it twice
+                while eng.limbo.as_ref().is_some_and(|m| m.id == id) {
+                    drop(eng);
+                    thread::sleep(Duration::from_millis(10));
+                    eng = st.engine.lock().unwrap();
+                }
                 eng.queues.values_mut().find_map(|q| q.iter().position(|x| x.msg.id == id && x.msg.is_reply).and_then(|i| q.remove(i)))
                     // stored, not queued (target had a background shell): the user's button is what sends it
                     .or_else(|| eng.undelivered_replies.get(id).map(|m| bus::Queued { msg: m.clone(), since: std::time::Instant::now(), approved: true }))
