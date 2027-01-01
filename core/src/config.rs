@@ -69,6 +69,9 @@ const CHIPS: &[&str] = &["attach", "diff", "rich_input", "cwd", "branch", "setti
 /// FR-55: content and order of the agent toolbar chips
 const TOOLBAR: &[(&str, Kind)] = &[("left", List(CHIPS, &["attach", "diff", "rich_input"])), ("right", List(CHIPS, &["cwd", "branch", "settings"]))];
 const LIMITS: &[(&str, Kind)] = &[("max_panes", Int(1, 256, 32))];
+/// FR-46 (TECH 79.2): the Mac stays awake while agents work. Off until the user turns it on; on battery the Mac sleeps as
+/// usual unless `ac_only` is off; let go `release_mins` after the last agent went quiet
+const AWAKE: &[(&str, Kind)] = &[("on", Bool(false)), ("ac_only", Bool(true)), ("release_mins", Int(1, 240, 10))];
 /// FR-40: banner macOS + badge Dock + Dock melompat. FR-87: one switch per event kind; `on_blocked` stays the parent of
 /// permission/answer/password, and `sound_done` is the only sound that starts off (TECH 27.5)
 const NOTIFY: &[(&str, Kind)] = &[
@@ -103,7 +106,7 @@ const HARNESS: &[(&str, Kind)] = &[
     ("notify_blocked", Bool(true)),
     ("notify_done", Bool(true)),
 ];
-const SECTIONS: &[(&str, &[(&str, Kind)])] = &[("ui", UI), ("limits", LIMITS), ("notify", NOTIFY), ("toolbar", TOOLBAR), ("telegram", TELEGRAM), ("update", UPDATE), ("harness", HARNESS)];
+const SECTIONS: &[(&str, &[(&str, Kind)])] = &[("ui", UI), ("limits", LIMITS), ("notify", NOTIFY), ("toolbar", TOOLBAR), ("telegram", TELEGRAM), ("update", UPDATE), ("harness", HARNESS), ("awake", AWAKE)];
 
 pub struct Config {
     /// Built-in profiles + `[[profile]]` entries that pass validation (FR-29). Secret references come along, values don't.

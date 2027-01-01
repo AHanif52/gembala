@@ -391,6 +391,15 @@
     const infos = await Promise.all(ids.map((pane) => call("pane.info", { pane }).catch(() => null)));
     panePid = Object.fromEntries(infos.filter((i) => i?.pid).map((i) => [i.pid, i.pane_name]));
   }
+  // FR-46 (pen 302): what the daemon holds right now; asked only while the page shows it
+  let awake = $state<{ held: boolean; agents: number; ac: boolean } | null>(null);
+  $effect(() => {
+    if (sec !== "umum" || !cfg.values.awake?.on) return void (awake = null);
+    const read = () => call("awake.status").then((r) => (awake = r), () => {});
+    read();
+    const t = setInterval(read, 2000);
+    return () => clearInterval(t);
+  });
   $effect(() => {
     if (sec !== "proses") return;
     loadProcs();
@@ -983,6 +992,30 @@
             </select>
           </div>
         </section>
+        {#if cfg.values.awake}
+          {@const aw = cfg.values.awake}
+          <h4>{t("set.awake.head")}</h4>
+          {#if aw.on && awake}
+            <p class="warnbox awake" class:held={awake.held} role="status">{awake.held ? tn("set.awake.held", awake.agents) + (aw.ac_only ? t("set.awake.heldAc") : ".") : aw.ac_only && !awake.ac && awake.agents ? t("set.awake.battery") : t("set.awake.idle")}</p>
+          {/if}
+          <section>
+            <div class="row">
+              <span>{t("set.awake.on")}<small>{t("set.awake.onSub")}</small></span>
+              <input type="checkbox" role="switch" aria-label={t("set.awake.on")} checked={aw.on} onchange={(e) => set("on" as keyof Ui, e.currentTarget.checked as never, "awake")} />
+            </div>
+            <div class="row">
+              <span>{t("set.awake.ac")}<small>{t("set.awake.acSub")}</small></span>
+              <input type="checkbox" role="switch" aria-label={t("set.awake.ac")} checked={aw.ac_only} disabled={!aw.on} onchange={(e) => set("ac_only" as keyof Ui, e.currentTarget.checked as never, "awake")} />
+            </div>
+            <div class="row">
+              <span>{t("set.awake.release")}<small>{t("set.awake.releaseSub")}</small></span>
+              <select aria-label={t("set.awake.release")} value={aw.release_mins} disabled={!aw.on} onchange={(e) => set("release_mins" as keyof Ui, +e.currentTarget.value as never, "awake")}>
+                {#each [...new Set([1, 5, 10, 30, 60, aw.release_mins])].sort((a, b) => a - b) as n}<option value={n}>{t("set.general.mins", { n })}</option>{/each}
+              </select>
+            </div>
+          </section>
+          <p class="warnbox">{t("set.awake.lid")}</p>
+        {/if}
         <h4>{t("set.general.quit")}</h4>
         <section>
           <div class="row">
@@ -3244,6 +3277,14 @@
   }
   .empty span {
     color: var(--muted);
+  }
+  .warnbox.awake {
+    margin: 0 0 8px;
+  }
+  .warnbox.awake.held {
+    border-color: color-mix(in srgb, var(--tx-green) 45%, var(--line));
+    background: color-mix(in srgb, var(--tx-green) 9%, transparent);
+    color: var(--fg);
   }
   .warnbox {
     margin: 18px 0 0;

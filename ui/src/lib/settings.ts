@@ -16,7 +16,7 @@ export const FULL_ONLY: Section[] = ["proses", "diagnostik"];
 
 /// i18n key of each setting's label, by the page it is on ("section" or "section/page"); a label is also the control's aria-label
 export const INDEX: Record<string, string[]> = {
-  umum: ["set.general.mode", "set.general.language", "set.general.blocked", "set.general.doneAria", "set.general.long", "set.general.soundAria", "set.general.quitAll"],
+  umum: ["set.general.mode", "set.general.language", "set.general.blocked", "set.general.doneAria", "set.general.long", "set.general.soundAria", "set.awake.on", "set.general.quitAll"],
   "umum/more": ["set.general.nPermission", "set.general.nAnswer", "set.general.nPassword", "set.general.nApprove", "set.general.nFailed", "set.general.nLimit", "set.kabar.long", "set.general.soundDoneAria", "set.general.permissionBar", "set.general.helperIdle", "set.general.hints", "rep.setting"],
   apps: ["set.apps.chat", "set.apps.terminal", "set.apps.notif"],
   tampilan: ["set.look.theme", "set.look.fontAria", "set.look.sizeAria", "set.look.lineHeight", "set.look.cursor", "set.look.blink", "set.look.preview", "set.look.editor", "set.look.timeline"],
