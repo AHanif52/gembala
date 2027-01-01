@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { KINDS, bannerApp, blockedKind, clear, enabled, newState, noteGroups, plan, stillOpen, settle, soundOn, where } from "./notice.ts";
+import { KINDS, bannerApp, blockedKind, clear, enabled, newState, noteGroups, plan, rowMark, stillOpen, settle, soundOn, where } from "./notice.ts";
 
 const ev = (pane, kind, now, over = {}) => ({
   pane,
@@ -138,4 +138,18 @@ test("FR-128: only a pane's newest row can still wait; its older permission was 
   ];
   assert.deepEqual([...stillOpen(rows, (k) => k === "a" || k === "b")], [4]);
   assert.deepEqual([...stillOpen(rows, () => false)], []);
+});
+
+test("pen 189: the sidebar mark is the pane's newest unseen done/failed, only while the pane is quiet", () => {
+  const done = [{ id: 2, key: "a", kind: "done", seen: false }];
+  const quiet = { status: "idle", limit: false };
+  assert.equal(rowMark(done, "a", quiet)?.id, 2);
+  assert.equal(rowMark(done, "a", { status: "", limit: false })?.id, 2);
+  for (const status of ["working", "blocked", "approve"]) assert.equal(rowMark(done, "a", { status, limit: false }), null, status);
+  assert.equal(rowMark(done, "a", { status: "idle", limit: true }), null);
+  // failed, then done: done; a newer permission (even answered) hides the older done; seen = none
+  assert.equal(rowMark([...done, { id: 1, key: "a", kind: "failed", seen: false }], "a", quiet)?.kind, "done");
+  assert.equal(rowMark([{ id: 3, key: "a", kind: "permission", seen: false }, ...done], "a", quiet), null);
+  assert.equal(rowMark([{ ...done[0], seen: true }], "a", quiet), null);
+  assert.equal(rowMark(done, "b", quiet), null);
 });

@@ -236,7 +236,7 @@
                   {#if need}<span class="need" title={tt("need.inWs", { n: need })}><Icon name="hand" size={11} />{need}</span>{/if}
                   {#if failed}<span class="nfail">{tt("side.failedN", { n: failed })}</span>{/if}
                   <!-- FR-44: a folded workspace still shows who is in it and what they are doing -->
-                  {#if w.collapsed && !simple}{#each w.tabs.slice(0, 4) as t (t.id)}{@const st = tabStatus(t)}<span class="mini-a" title={title(t)}><AgentBox agent={paneAgent(t.focus)} dot={paneAgent(t.focus) || st ? boxDot(t.focus, asDot(st)) : ""} off={paneCut(t.focus)} /></span>{/each}{#if w.tabs.length > 4}<span>+{w.tabs.length - 4}</span>{/if}{/if}
+                  {#if w.collapsed && !simple}{@const minis = failed ? 2 : 4}{#each w.tabs.slice(0, minis) as t (t.id)}{@const st = tabStatus(t)}<span class="mini-a" title={title(t)}><AgentBox agent={paneAgent(t.focus)} dot={paneAgent(t.focus) || st ? boxDot(t.focus, asDot(st)) : ""} off={paneCut(t.focus)} /></span>{/each}{#if w.tabs.length > minis}<span>+{w.tabs.length - minis}</span>{/if}{/if}
                   <!-- FR-52: new tab in THIS workspace; right click/Option = pick a profile -->
                   <button class="wsadd" title={tt("side.newTabTip", { name: w.name })} aria-label={tt("side.newTabAria", { name: w.name })}
                     onpointerdown={(e) => e.stopPropagation()}

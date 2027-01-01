@@ -139,3 +139,11 @@ export function stillOpen(rows: { id: number; key: string; kind: NoticeKind }[],
   }
   return open;
 }
+
+/// pen 189: the mark on a pane's sidebar row. Only its newest row counts, only an unseen done or failed, and only while the
+/// pane is quiet now: working again, waiting on you or out of limit shows that instead (History keeps the row).
+export function rowMark<T extends { key: string; kind: NoticeKind; seen: boolean }>(rows: T[], key: string, pane: { status: string; limit: boolean }): T | null {
+  const r = rows.find((x) => x.key === key);
+  if (!r || r.seen || (r.kind !== "done" && r.kind !== "failed")) return null;
+  return pane.limit || ["working", "blocked", "approve"].includes(pane.status) ? null : r;
+}

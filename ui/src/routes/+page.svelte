@@ -55,7 +55,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { safeResume, suggestion } from "$lib/resume";
   import { newer, noteLines, upgradeCmd, type Upd } from "$lib/update";
   import { cleanTitle, mentionLabel } from "$lib/label";
-  import { KINDS, actKey, bannerApp, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind, type NoteRow, stillOpen } from "$lib/notice";
+  import { KINDS, actKey, bannerApp, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind, type NoteRow, rowMark, stillOpen } from "$lib/notice";
   import { frontCard, needPanes, needRows, type GateNeed, type HeldNeed, type MsgNeed, type NeedRow, type OpenNeed, type PaneNeed, type ReplyNeed, type StuckNeed } from "$lib/attention";
   import type { UsageRow } from "$lib/usage";
   import { cleanGrid, crossLink, GRID_MAX, type GridLine, gridInsert, gridLines, gridMove, gridRatio, gridRects, ownerDot, relRows, splitRows, subtabRows, type HelperDot } from "$lib/subtabs";
@@ -3675,10 +3675,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const text = `${kindText(n.kind, n.reason ? `reason.${n.reason}` : "")}${past ? ` · ${past}` : ""}`;
     return text.charAt(0).toUpperCase() + text.slice(1);
   };
-  /// pen 189: a pane's newest unseen "done"/"failed" row sticks to its sidebar row until the pane is looked at
+  /// pen 189: a pane's unseen "done"/"failed" sticks to its sidebar row until the pane is looked at or gets busy (rowMark)
   const noteMark = (p: number) => {
     const key = meta[p]?.hist;
-    const n = key ? noteRows.find((r) => !r.seen && r.key === key && (r.kind === "done" || r.kind === "failed")) : undefined;
+    const n = key ? rowMark(noteRows, key, { status: stat(p), limit: !!meta[p]?.limit }) : null;
     return n ? { kind: n.kind, text: noteText(n), at: n.at } : null;
   };
   // looking at a pane sees its rows (the sidebar mark goes, the Riwayat count drops)
