@@ -2185,6 +2185,8 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
                 "cut": pane.cut.load(Ordering::Relaxed), // FR-125: the agent went away mid-turn
                 "hist": pane.key, "profile": pane.born["profile"], // FR-125: a window that didn't open this pane needs both
                 "status_at": history::now().saturating_sub(pane.status_at.lock().unwrap().elapsed().as_secs()),
+                // FR-128: which status change this is, the same number in both apps (a notification's `ref`)
+                "status_seq": pane.status_seq.load(Ordering::Relaxed),
                 "last": *pane.last_preview.lock().unwrap(),
                 "subagents": pane.subagents.load(Ordering::Relaxed),
                 "waiting_shell": waiting_shell, "reason": reason,
@@ -4416,7 +4418,7 @@ fn status_changed(st: &State, id: u64, pane: &Pane, status: &str) {
     let (shell, reason) = (cache.shell, cache.reason.clone());
     drop(cache);
     let at = history::now().saturating_sub(pane.status_at.lock().unwrap().elapsed().as_secs());
-    let ev = line(json!({"event": "pane.status", "params": {"pane": id, "status": status, "status_at": at, "last": *pane.last_preview.lock().unwrap(), "shell": shell, "reason": reason}}));
+    let ev = line(json!({"event": "pane.status", "params": {"pane": id, "status": status, "status_at": at, "status_seq": pane.status_seq.load(Ordering::Relaxed), "last": *pane.last_preview.lock().unwrap(), "shell": shell, "reason": reason}}));
     ui_broadcast(st, &ev);
     let ws = pane.workspace.lock().unwrap().clone();
     let visible = pane.agent_name().is_some() || pane.readable.load(Ordering::Relaxed);

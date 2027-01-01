@@ -1469,6 +1469,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "notif.g.older": "Lebih lama",
   "notif.new": "belum dilihat",
   "notif.noNeed": "Nggak ada yang nunggu lu sekarang.",
+  "side.failedN": "{n} gagal",
   "bell.empty": "Belum ada kabar. Nanti muncul di sini kalau agent butuh izin atau udah kelar.",
   "chip.more": "Lainnya",
   "chip.copyCwd": "Salin folder",

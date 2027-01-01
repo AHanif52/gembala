@@ -1190,6 +1190,11 @@ fn fr128_notes_status_log_and_mute() {
         assert!(t0.elapsed() < Duration::from_secs(20), "status.log: {log}");
         std::thread::sleep(Duration::from_millis(200));
     }
+    // the notification ref: the same status_seq in the pane.status event and in pane.infos
+    let ev_seq = ui.events.iter().rev().find(|e| e["event"] == "pane.status" && e["params"]["pane"] == pane).map(|e| e["params"]["status_seq"].clone());
+    let infos = ui.call("pane.infos", json!({"panes": [pane]}))["result"].clone();
+    let row = infos[pane.to_string()].clone();
+    assert!(row["status_seq"].as_u64().is_some_and(|n| n > 0) && ev_seq.as_ref().is_none_or(|s| *s == row["status_seq"]), "{row} {ev_seq:?}");
     let add = |ui: &mut Cli, kind: &str, rf: Value| ui.call("notes.add", json!({"pane": pane, "kind": kind, "reason": "permission", "ref": rf}));
     let first = add(&mut ui, "permission", json!(4))["result"].clone();
     assert_eq!(first["fresh"], true, "{first}");

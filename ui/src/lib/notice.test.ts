@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { KINDS, bannerApp, blockedKind, clear, enabled, newState, noteGroups, plan, settle, soundOn, where } from "./notice.ts";
+import { KINDS, bannerApp, blockedKind, clear, enabled, newState, noteGroups, plan, stillOpen, settle, soundOn, where } from "./notice.ts";
 
 const ev = (pane, kind, now, over = {}) => ({
   pane,
@@ -127,4 +127,15 @@ test("pen 190: history groups are not seen yet, then today, yesterday and older 
   ];
   assert.deepEqual(noteGroups(rows, now).map((x) => [x.g, x.rows.map((r) => r.id)]), [["unseen", [5, 3]], ["today", [4]], ["yesterday", [2]], ["older", [1]]]);
   assert.deepEqual(noteGroups([], now), []);
+});
+
+test("FR-128: only a pane's newest row can still wait; its older permission was answered", () => {
+  const rows = [
+    { id: 4, key: "a", kind: "permission" },
+    { id: 3, key: "b", kind: "done" },
+    { id: 2, key: "a", kind: "permission" },
+    { id: 1, key: "b", kind: "permission" },
+  ];
+  assert.deepEqual([...stillOpen(rows, (k) => k === "a" || k === "b")], [4]);
+  assert.deepEqual([...stillOpen(rows, () => false)], []);
 });

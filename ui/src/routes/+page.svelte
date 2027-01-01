@@ -55,7 +55,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { safeResume, suggestion } from "$lib/resume";
   import { newer, noteLines, upgradeCmd, type Upd } from "$lib/update";
   import { cleanTitle, mentionLabel } from "$lib/label";
-  import { KINDS, actKey, bannerApp, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind, type NoteRow } from "$lib/notice";
+  import { KINDS, actKey, bannerApp, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind, type NoteRow, stillOpen } from "$lib/notice";
   import { frontCard, needPanes, needRows, type GateNeed, type HeldNeed, type MsgNeed, type NeedRow, type OpenNeed, type PaneNeed, type ReplyNeed, type StuckNeed } from "$lib/attention";
   import type { UsageRow } from "$lib/usage";
   import { cleanGrid, crossLink, GRID_MAX, type GridLine, gridInsert, gridLines, gridMove, gridRatio, gridRects, ownerDot, relRows, splitRows, subtabRows, type HelperDot } from "$lib/subtabs";
@@ -3653,7 +3653,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const seeNotes = (ids?: number[]) => (!ids || ids.length) && void call("notes.seen", ids ? { ids } : { all: true }).catch(() => {});
   /// FR-87: the pane on screen in the front window is seen as it happens, so its note never adds to the bell count
   const onScreen = (pane: number) => seen && !settingsOpen && !!tab && panes(tab.tree).includes(pane);
-  /// `ref` names the event for both apps: the status change's time (daemon clock) or the message id; none = the 60 s rule
+  /// `ref` names the event for both apps: the pane's status_seq (the daemon's count of its status changes) or the message
+  /// id; none = the 60 s rule
   function note(pane: number, kind: NoticeKind, detail = "", ref?: string | number) {
     const reason = detail.replace(/^reason\./, "");
     call("notes.add", { pane, kind, reason: /^[\w-]{0,40}$/.test(reason) ? reason : "", ref })
@@ -3666,13 +3667,26 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /// pen 190: a row's title = its live pane's task label (FR-69, RAM only) or name, else the agent; under it, the workspace
   const noteTitle = (n: NoteRow) => ((p) => (p === undefined ? cfg?.values.profiles.find((x) => x.agent === n.agent)?.name || n.agent || "shell" : labels[p] || meta[p].name || agentLabel(p)))(paneOfNote(n));
   const noteWho = (n: NoteRow) => ((p) => (p === undefined ? "" : (wss.find((w) => w.id === wsIdOf(p))?.name ?? "")))(paneOfNote(n));
+  const openRows = $derived(stillOpen(noteRows, (key, kind) => ((p) => p !== undefined && stillWaits(p, kind))(paneOfNote({ key }))));
   /// the kind and reason; a waiting kind that no longer waits says it was answered, or that its pane is gone
   const noteText = (n: NoteRow) => {
     const p = paneOfNote(n);
-    const past = KINDS[n.kind].waits && (p === undefined ? tt("bell.closed") : !stillWaits(p, n.kind) ? tt("bell.answered") : "");
+    const past = KINDS[n.kind].waits && !openRows.has(n.id) && (p === undefined ? tt("bell.closed") : tt("bell.answered"));
     const text = `${kindText(n.kind, n.reason ? `reason.${n.reason}` : "")}${past ? ` · ${past}` : ""}`;
     return text.charAt(0).toUpperCase() + text.slice(1);
   };
+  /// pen 189: a pane's newest unseen "done"/"failed" row sticks to its sidebar row until the pane is looked at
+  const noteMark = (p: number) => {
+    const key = meta[p]?.hist;
+    const n = key ? noteRows.find((r) => !r.seen && r.key === key && (r.kind === "done" || r.kind === "failed")) : undefined;
+    return n ? { kind: n.kind, text: noteText(n), at: n.at } : null;
+  };
+  // looking at a pane sees its rows (the sidebar mark goes, the Riwayat count drops)
+  $effect(() => {
+    const key = seen && !settingsOpen && tab ? meta[tab.focus]?.hist : undefined;
+    const ids = key ? noteRows.filter((r) => !r.seen && r.key === key).map((r) => r.id) : [];
+    if (ids.length) seeNotes(ids);
+  });
   const openNote = (n: NoteRow) => {
     seeNotes([n.id]);
     bell = false;
@@ -3710,7 +3724,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   $effect(() => {
     invoke("badge", { count: seen ? 0 : attention }).catch(() => {});
   });
-  function onStatus(pane: number, status: string, shell = false, reason = "", at?: number, last?: string | null) {
+  function onStatus(pane: number, status: string, shell = false, reason = "", at?: number, last?: string | null, seq?: number) {
     if (!meta[pane]) return;
     // FR-87: the first read after the UI connects says what the pane already was, not something that just happened; a
     // pane that finished while the app was closed must not open a bell entry or a banner. The daemon's status time says
@@ -3742,9 +3756,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     }
     if (!stale && status === "blocked") {
       const key = waitingReasonKey(reason);
-      notice(pane, blockedKind(key), { detail: reason ? (key ?? reason) : "", ref: at });
+      notice(pane, blockedKind(key), { detail: reason ? (key ?? reason) : "", ref: seq });
     }
-    if (!stale && status === "done" && !shell) notice(pane, "done", { ref: at });
+    if (!stale && status === "done" && !shell) notice(pane, "done", { ref: seq });
     sweep(); // FR-87: a banner whose pane isn't waiting anymore leaves Notification Center
   }
 
@@ -3845,7 +3859,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       // exits is used too, so "done" doesn't get stuck after its agent died
       if (AGENTS.includes(m.agent) || m.agent === "custom" || i.status || AGENTS.includes(m.busy ?? "")) {
         // status from the daemon: official hooks, or screen patterns for custom profiles and agents typed by hand (FR-4)
-        onStatus(p, i.status, i.waiting_shell, i.reason, i.status_at, i.last);
+        onStatus(p, i.status, i.waiting_shell, i.reason, i.status_at, i.last, i.status_seq);
       } else {
         // FR-40 for shell panes: a command longer than 30 seconds that finishes = done; waiting for a password = blocked
         if (busy && !m.busy) m.since = Date.now();
@@ -3912,7 +3926,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         cfg = payload.params;
         loadCombos();
       }
-      if (payload.event === "pane.status") onStatus(payload.params.pane, payload.params.status, payload.params.shell, payload.params.reason, payload.params.status_at, payload.params.last);
+      if (payload.event === "pane.status") onStatus(payload.params.pane, payload.params.status, payload.params.shell, payload.params.reason, payload.params.status_at, payload.params.last, payload.params.status_seq);
       // a tab whose xterm is detached has no Tile listening for pane.exit
       if (payload.event === "pane.meta") onPaneMeta(payload.params.pane, payload.params);
       // FR-121: the other app asked this one to bring a pane forward
@@ -4058,7 +4072,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /// what Sidebar.svelte calls (FR-119, TECH 70.3): the page keeps state and actions, the sidebar draws
   const sideFn = {
     acctOf, addHostWorkspace, addWorkspace, agentLabel, ago, asDot, boxDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
-    noteTitle, noteWho, noteText, openNote, seeNotes,
+    noteTitle, noteWho, noteText, openNote, seeNotes, noteMark,
     dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostName, jumpTo, needCountIn, needIcon,
     needSub, needTitle, needWho, newTab, openLoad, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowEnd, rowParams, saveEdit, sendNow,
     showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, tabMenu, tabStatus, title, wsMenu, wsPane,

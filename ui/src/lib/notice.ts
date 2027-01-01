@@ -127,3 +127,15 @@ export function noteGroups<T extends { seen: boolean; at: number }>(rows: T[], n
   const of = (r: T): NoteGroup => (!r.seen ? "unseen" : r.at * 1000 >= +today ? "today" : r.at * 1000 >= +yesterday ? "yesterday" : "older");
   return (["unseen", "today", "yesterday", "older"] as const).map((g) => ({ g, rows: rows.filter((r) => of(r) === g) })).filter((x) => x.rows.length);
 }
+
+/// the rows still waiting on you: only a pane's newest row can be, and only while its pane still waits for that kind
+/// (an older permission of a pane that asks again was answered). `rows` newest first, as `notes.list` gives them.
+export function stillOpen(rows: { id: number; key: string; kind: NoticeKind }[], waits: (key: string, kind: NoticeKind) => boolean): Set<number> {
+  const open = new Set<number>(), saw = new Set<string>();
+  for (const r of rows) {
+    if (saw.has(r.key)) continue;
+    saw.add(r.key);
+    if (KINDS[r.kind].waits && waits(r.key, r.kind)) open.add(r.id);
+  }
+  return open;
+}

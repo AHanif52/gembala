@@ -1483,6 +1483,7 @@ export default {
   "notif.g.older": "Older",
   "notif.new": "not seen yet",
   "notif.noNeed": "Nothing is waiting on you right now.",
+  "side.failedN": "{n} failed",
   "bell.empty": "Nothing yet. It shows up here when an agent needs permission or is done.",
   "chip.more": "More",
   "chip.copyCwd": "Copy folder",

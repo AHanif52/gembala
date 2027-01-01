@@ -70,7 +70,7 @@
     acctOf, addHostWorkspace, addWorkspace, agentLabel, ago, asDot, boxDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
     hostClick, hostLine, hostMenu, hostOld, hostShown, renameHost,
     dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostName, jumpTo, needCountIn, needIcon,
-    noteTitle, noteWho, noteText, openNote, seeNotes,
+    noteTitle, noteWho, noteText, openNote, seeNotes, noteMark,
     needSub, needTitle, needWho, newTab, newTask, openFlow, openLoad, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowEnd, rowParams, saveEdit, sendNow,
     showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, tabMenu, tabStatus, title, wsMenu, wsPane,
   } = fn;
@@ -112,6 +112,7 @@
   {@const sub = ps.length > 1 ? ttn("side.panes", ps.length) : code(p, name)}
   {@const text = labels[p] && labels[p] !== name ? labels[p] : showPreview ? (previews[p] ?? "") : ""}
   {@const ti = w.tabs.indexOf(t)}
+  {@const nm = card || sp ? null : noteMark(p)}
   <button class="tab {t.color ?? ''}" class:on={card} class:card data-wi={wi} data-ti={ti} data-k={t.id}
     class:lift={(dragging?.kind === "tab" && dragging.wi === wi && dragging.ti === ti) || (dragging?.kind === "ws" && dragging.wi === wi)}
     title={tip(p, name, w.root, helper ? tt("helper.shortcut", { next: combo("tab.helper.next"), prev: combo("tab.helper.prev") }) : (o.key ?? ""))}
@@ -124,7 +125,7 @@
         <AgentBox agent={ag} icon={ps.length > 1 ? "columns" : "terminal"} dot={ag || ps.length > 1 || o.dot !== "idle" ? boxDot(p, o.dot) : ""} big={card} off={paneCut(p)} />
         <span class="names" class:off={paneCut(p)}>
           <span class="name">{#if hasGridOf(t)}<span class="gico" title={tt("grid.tabTip")}><Icon name="grid" size={10} /></span>{/if}<b>{name}</b>{#if mdPane !== null && ps.includes(mdPane)}<span class="md-dot">● md</span>{/if}</span>
-          {#if card}<span class="code">{[simple ? (ag ? agentLabel(p) : "") : sub, acctOf(p)].filter(Boolean).join(" · ")}</span>{:else if sub}<span class="code">{sub}</span>{/if}
+          {#if card}<span class="code">{[simple ? (ag ? agentLabel(p) : "") : sub, acctOf(p)].filter(Boolean).join(" · ")}</span>{:else if nm}<span class="code nm {nm.kind}">{nm.text}</span>{:else if sub}<span class="code">{sub}</span>{/if}
         </span>
         {#if o.link}<span class="away" role="img" title={tt("rel.link", { from: o.link.from, to: o.link.to })} aria-label={tt("rel.link", { from: o.link.from, to: o.link.to })}><Icon name={o.link.host && o.link.to === tt("host.thisMac") ? "laptop" : "server"} size={11} /></span>{/if}
         {#if o.subs}<span class="away" title={ttn("rel.subagents", o.subs)}><Icon name="bot" />{o.subs}</span>{/if}
@@ -134,7 +135,8 @@
             onpointerdown={(e) => e.stopPropagation()} ondblclick={(e) => e.stopPropagation()} onclick={toggle} onkeydown={(e) => (e.key === "Enter" || e.key === " ") && toggle(e)}>{o.kids}<Icon name={o.open ? "down" : "right"} size={10} /></span>
         {/if}
         <span class="end">
-          {#if !sp}{@render status(rowEnd(p))}{/if}
+          {#if nm}<span class="nmt">{new Date(nm.at * 1000).toLocaleTimeString(loc(), { hour: "2-digit", minute: "2-digit" })}</span>
+          {:else if !sp}{@render status(rowEnd(p))}{/if}
           {#if card && o.key && !simple}<span class="key">{o.key}</span>{/if}
         </span>
         <span class="x" role="button" tabindex="-1" aria-label={tt("side.closeTab", { name })}
@@ -208,6 +210,7 @@
         {#if (w.host ?? "") === g.key}
           {@const liftWs = dragging?.kind === "ws" && dragging.wi === wi}
           {@const need = needCountIn(wi)}
+          {@const failed = w.collapsed ? w.tabs.filter((t) => noteMark(t.focus)?.kind === "failed").length : 0}
           <div class="wsg" class:target={dragging?.kind === "tab" && dragging.over.wi === wi && dragging.wi !== wi}>
             <!-- FR-44: click the title = expand/collapse; rename through right click or the palette -->
             <div class="ws" data-wi={wi} data-k="{w.id}:h" class:lift={liftWs}
@@ -231,6 +234,7 @@
                 <span class="wsend">
                   {#if w.collapsed && heavy(w) >= 20}<span class="hot"><Icon name="cpu" size={11} />{pc(heavy(w))}</span>{/if}
                   {#if need}<span class="need" title={tt("need.inWs", { n: need })}><Icon name="hand" size={11} />{need}</span>{/if}
+                  {#if failed}<span class="nfail">{tt("side.failedN", { n: failed })}</span>{/if}
                   <!-- FR-44: a folded workspace still shows who is in it and what they are doing -->
                   {#if w.collapsed && !simple}{#each w.tabs.slice(0, 4) as t (t.id)}{@const st = tabStatus(t)}<span class="mini-a" title={title(t)}><AgentBox agent={paneAgent(t.focus)} dot={paneAgent(t.focus) || st ? boxDot(t.focus, asDot(st)) : ""} off={paneCut(t.focus)} /></span>{/each}{#if w.tabs.length > 4}<span>+{w.tabs.length - 4}</span>{/if}{/if}
                   <!-- FR-52: new tab in THIS workspace; right click/Option = pick a profile -->
@@ -374,6 +378,22 @@
 <div class="sidegrip" style:left="{width - 3}px" onpointerdown={dragSide} role="separator" aria-orientation="vertical" aria-label={tt("side.width")}></div>
 
 <style>
+  /* FR-128 pen 189: an unseen done/failed sticks to the row */
+  .code.nm.done {
+    color: var(--tx-green);
+  }
+  .code.nm.failed,
+  .nfail {
+    color: var(--tx-red);
+  }
+  .nmt,
+  .nfail {
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .nmt {
+    color: var(--muted);
+  }
   .sidegrip {
     position: fixed;
     top: 0;
