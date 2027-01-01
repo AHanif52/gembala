@@ -3684,7 +3684,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let popups = $state<Popup[]>([]);
   let popId = 0;
   function pop(pane: number, kind: NoticeKind, msg?: string) {
-    const p = { id: ++popId, pane, kind, at: Date.now(), msg };
+    const p: Popup = { id: ++popId, pane, kind, at: Date.now(), msg, dur: kind === "done" ? lastWork[pane] : undefined };
     // new ones go under the stack, so the ones already there never slide under the cursor; two messages are two pop ups
     popups = [...popups.filter((x) => x.pane !== pane || x.kind !== kind || x.msg !== msg), p];
     if (!KINDS[kind].waits) setTimeout(() => (popups = popups.filter((x) => x.id !== p.id)), 5000);
@@ -3694,7 +3694,25 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const dropPop = (p: Popup) => (popups = popups.filter((x) => x.id !== p.id));
   /// never leave focus on a pop up: Enter in the terminal must not answer one
   const backToTerminal = () => void (tab && tiles[tab.focus]?.focus());
-  const popText = (p: Popup) => ((s) => s.charAt(0).toUpperCase() + s.slice(1))(kindText(p.kind, p.kind === "permission" || p.kind === "answer" ? (waitingReasonKey(meta[p.pane]?.reason ?? "") ?? "") : ""));
+  const popText = (p: Popup) =>
+    ((s) => s.charAt(0).toUpperCase() + s.slice(1))(
+      p.kind === "done" && (p.dur || p.files)
+        ? [tt("pop.done"), p.dur && p.dur >= 1000 ? ", " + ago(p.dur) : "", p.files ? ". " + tt("pop.files", { n: p.files }) : ""].join("")
+        : kindText(p.kind, p.kind === "permission" || p.kind === "answer" ? (waitingReasonKey(meta[p.pane]?.reason ?? "") ?? "") : ""),
+    );
+  // pen 193 "Selesai, 3 menit. 2 file berubah": a turn's work time from its statuses; its files once the FR-70 snapshot
+  // is kept (pane.turns, after the pop up showed); neither known = the plain word
+  const workFrom: Record<number, number> = {};
+  const lastWork: Record<number, number> = {};
+  function popFiles(pane: number) {
+    if (!popups.some((x) => x.pane === pane && x.kind === "done")) return;
+    call("git.turns", { pane })
+      .then((rows: { files?: number }[]) => {
+        const n = rows?.at(-1)?.files;
+        if (n) popups = popups.map((x) => (x.pane === pane && x.kind === "done" && x.files === undefined ? { ...x, files: n } : x));
+      })
+      .catch(() => {});
+  }
   const popMsg = (id?: string) => ((m) => (m?.body ? { from: m.from, to: m.to, body: m.body } : null))(id ? (msgData?.pending ?? []).find((m: any) => m.id === id) : undefined);
   /// a message that failed to go stays on screen with why, it never looks sent
   async function popSend(p: Popup, method: "msg.approve" | "msg.reject") {
@@ -3808,6 +3826,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (status === "blocked") blockedAt[pane] = statusAt[pane];
     if (status === "done" || status === "idle") quietAt[pane] = statusAt[pane];
     else delete quietAt[pane];
+    if (status === "working") workFrom[pane] ??= statusAt[pane];
+    else if (status === "done" || status === "idle") {
+      if (workFrom[pane] !== undefined) lastWork[pane] = statusAt[pane] - workFrom[pane];
+      delete workFrom[pane];
+    }
     delete ack[pane];
     if (status === "done" || status === "idle") {
       refreshGit(pane); // toolbar refreshed per turn (TECH 7a)
@@ -4039,6 +4062,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       }
       // FR-93: the daemon verified a limit signal from the agent's own hook; the pane's buttons wait for a mockup
       if (payload.event === "notes.changed") loadNotes(); // FR-128: either app noted or saw something
+      if (payload.event === "pane.turns") popFiles(payload.params?.pane); // pen 193: the finished turn's file count
       if (payload.event === "notify.mute") muteUntil = payload.params?.until ?? 0; // FR-128 "Diemin": holds pop ups too
       if (payload.event === "pane.limit") {
         syncHold(payload.params.pane, payload.params.limit ?? null, meta[payload.params.pane]?.loginStep ?? null);

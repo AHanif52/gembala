@@ -159,7 +159,8 @@ export function placeOf(o: { seen: boolean; visible: boolean; sidebar: boolean; 
 }
 
 /// FR-128 pen 191/193: one pop up; `msg` = the engine message id an approve pop up answers
-export type Popup = { id: number; pane: number; kind: NoticeKind; at: number; msg?: string };
+/// `dur` (ms) = how long the turn that just finished worked; `files` = files its FR-70 snapshot changed (pen 193)
+export type Popup = { id: number; pane: number; kind: NoticeKind; at: number; msg?: string; dur?: number; files?: number };
 
 /// a pane dialog as `pane.dialogs` gives it (FR-99)
 export type PopDialog = { password?: boolean; ask?: string; question?: string; options?: { key: string; label: string }[] };
