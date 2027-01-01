@@ -7,6 +7,9 @@
   import PaneView from "./PaneView.svelte";
   import { call, cancelPair, confirm, forget, net, open, pair, start, type Pane } from "./net.svelte";
   import { ago, clock, err, id as indo, t } from "./text";
+  import { setTheme, theme, type Theme } from "./theme";
+  import { answer } from "./answer";
+  import { quickOf } from "./quick";
   import { gbTotal, gbUsed, loadOf, mb, parts, upFor, type Load, type MachineStats } from "./mesin";
 
   // the hash is the route, so Android's back button (webview history) walks the screens
@@ -97,6 +100,10 @@
   const cpu = $derived(mine?.l.cpu == null ? "…" : `${Math.round(mine.l.cpu)}%`);
   const up = $derived(mine?.s.uptime == null ? null : upFor(mine.s.uptime * 1000));
   const lang = indo ? "id-ID" : "en";
+  // pen 166 "Tampilan"
+  let shade = $state<Theme>(theme());
+  let looking = $state(false);
+  const THEMES: [Theme, string][] = [["", "set.follow"], ["dark", "set.dark"], ["light", "set.light"]];
 
   // "Obrolan baru" (A168)
   let opts = $state<{ workspaces: { id: string; name: string }[]; agents: { id: string; name: string; permission: string }[] } | null>(null);
@@ -112,6 +119,20 @@
       if (!o.agents.some((a: any) => a.id === agent)) agent = o.agents[0]?.id ?? "";
     }).catch((e) => say(err(e)));
   });
+  // pen A131: a plain permission is answered on the card (quick.ts says which), behind the same lock as in the pane
+  let answering = $state(0);
+  async function quick(p: Pane, key: string) {
+    if (answering) return;
+    answering = p.id;
+    try {
+      say(t(`ask.${await answer(p, key, st?.machine ?? "")}`));
+    } catch (e) {
+      say(err(e));
+    } finally {
+      answering = 0;
+    }
+  }
+
   // pen 174: a pane asleep on a host wakes with the first message
   const sleeper = $derived(part[0] === "sleep" ? st?.panes.find((p) => p.status === "asleep" && p.key === part[1]) : undefined);
   async function wake() {
@@ -146,8 +167,8 @@
 {#snippet item(p: Pane, rss?: number)}
   <button class="row" onclick={() => go(p.status === "asleep" ? `sleep/${p.key}` : `pane/${p.id}/${p.agent ? "chat" : "term"}`)}>
     <span class="ag">{p.agent ? (ICON[p.agent] ?? "◇") : ">_"}</span>
-    <span class="grow"><span class="b cut block">{p.title}</span><span class="mute cut block">{p.status === "asleep" ? t("sleep.sub") : (p.last ?? p.name)}</span></span>
-    <span class="right {rank(p)}"><span class="block small"><span class="dot"></span>{t(`st.${p.status}`)}</span>{#if p.status !== "asleep"}<span class="mute block">{rss === undefined ? ago(p.at, now) : `${mb(rss)} MB`}</span>{/if}</span>
+    <span class="grow"><span class="b cut block">{p.title}</span><span class="mute cut block">{p.status === "asleep" ? t(p.agent ? "sleep.sub" : "sleep.shell") : (p.last ?? p.name)}</span></span>
+    <span class="right {rank(p)}"><span class="block small"><span class="dot"></span>{t(`st.${p.status}`)}</span>{#if p.status !== "asleep" || p.at}<span class="mute block">{rss === undefined || p.status === "asleep" ? ago(p.at, now) : `${mb(rss)} MB`}</span>{/if}</span>
   </button>
 {/snippet}
 
@@ -201,11 +222,11 @@
 {:else if sleeper}
   <div class="screen">
     <header class="head"><button class="icon" aria-label={t("back")} onclick={() => history.back()}><Icon n="back" /></button><div><b>{sleeper.title}</b><div class="mute"><span class="dot"></span>{t("st.asleep")}</div></div></header>
-    <div class="scroll"><div class="card pad mute">{t("sleep.card")}</div></div>
-    <form class="write" onsubmit={(e) => (e.preventDefault(), void wake())}>
+    <div class="scroll"><div class="card pad mute">{t(sleeper.agent ? "sleep.card" : "sleep.shell")}</div></div>
+    {#if sleeper.agent}<form class="write" onsubmit={(e) => (e.preventDefault(), void wake())}>
       <textarea class="field" rows="2" bind:value={first} placeholder={t("sleep.write")} aria-label={t("sleep.write")}></textarea>
       <button class="icon" aria-label={t("pane.send")} disabled={!net.up || starting || !st?.write || !first.trim()}><Icon n="up" /></button>
-    </form>
+    </form>{/if}
   </div>
 {:else if part[0] === "sleep" && net.up}
   <div class="screen"><header class="head"><button class="icon" aria-label={t("back")} onclick={() => go("", true)}><Icon n="back" /></button></header><div class="scroll mute">{t("pane.gone")}</div></div>
@@ -281,7 +302,10 @@
         <h2>{t("set.phone")}</h2>
         <div class="card">
           <div class="row"><span class="grow">{t("set.lock")}</span><span class="done">{t("set.always")}</span></div>
-          <div class="row"><span class="grow">{t("set.theme")}</span><span class="mute">{t("set.follow")}</span></div>
+          <button class="row" aria-expanded={looking} onclick={() => (looking = !looking)}><span class="grow">{t("set.theme")}</span><span class="mute">{t(THEMES.find((x) => x[0] === shade)![1])}</span></button>
+          {#if looking}
+            <div role="radiogroup" aria-label={t("set.theme")}>{#each THEMES as [k, label] (k)}<button class={["row", { sel: shade === k }]} role="radio" aria-checked={shade === k} onclick={() => (setTheme(k), (shade = k), (looking = false))}><span class="grow">{t(label)}</span>{#if shade === k}<Icon n="ok" />{/if}</button>{/each}</div>
+          {/if}
           <div class="row"><span class="grow">{t("set.version")}</span><span class="mute">{version}</span></div>
         </div>
         <p class="mute">{t("set.tg")}</p>
@@ -290,6 +314,8 @@
           <div class="card">{#each ["answer", "start", "type"] as k}<div class="row"><span class="grow">{t(`set.${k}`)}</span><span class={st.write ? "done" : "mute"}>{t(st.write ? "set.yes" : "set.no")}</span></div>{/each}</div>
           <p class="mute">{t("set.mac", { m: st.machine })}</p>
         {/if}
+        <h2>{t("set.conn")}</h2>
+        <div class="card"><button class="row" onclick={() => go("machines", true)}><span class="grow">{t("set.machines")}</span><span class="mute">{net.machines.length}</span></button></div>
         {#if cur}
           <button class="btn no" onclick={() => (sure ? forget(cur.id).then(() => go("", true)) : (sure = true))}>{sure ? t("set.dropsure") : t("set.drop", { m: cur.name })}</button>
           <p class="mute">{t("set.dropsub")}</p>
@@ -313,9 +339,17 @@
         <div class:dim={!net.up}>
           {#each need as p (p.id)}
             <div class="card need">
-              <div class="top"><span class="ag">{ICON[p.agent ?? ""] ?? "◇"}</span><span class="grow"><span class="b block cut">{p.title}</span><span class="mute">{[st?.names[p.ws], t(p.dialog?.question && !p.dialog.ask ? "home.asks" : "home.wants")].filter(Boolean).join(", ")}</span></span><span class="blocked small">{ago(p.at, now)}</span></div>
+              <button class="top" onclick={() => go(`pane/${p.id}/chat`)}><span class="ag">{ICON[p.agent ?? ""] ?? "◇"}</span><span class="grow"><span class="b block cut">{p.title}</span><span class="mute">{[st?.names[p.ws], t(p.dialog?.question && !p.dialog.ask ? "home.asks" : "home.wants")].filter(Boolean).join(", ")}</span></span><span class="blocked small">{ago(p.at, now)}</span></button>
               {#if p.dialog?.ask || p.dialog?.question}<div class="mono code">{p.dialog.ask || p.dialog.question}</div>{/if}
-              <button class="btn warn" onclick={() => go(`pane/${p.id}/chat`)}>{t("home.see")}</button>
+              {#if p.dialog?.why}<span class="mute">{t("ask.why")}: {p.dialog.why}</span>{/if}
+              {#if quickOf(p.dialog, !!st?.write)}
+                <div class="two">
+                  <button class="btn no" disabled={!!answering} onclick={() => quick(p, quickOf(p.dialog, true)!.no)}>{t("home.no")}</button>
+                  <button class="btn warn" disabled={!!answering} onclick={() => quick(p, quickOf(p.dialog, true)!.yes)}>{t("home.yes")}</button>
+                </div>
+              {:else}
+                <button class="btn warn" onclick={() => go(`pane/${p.id}/chat`)}>{t("home.see")}</button>
+              {/if}
             </div>
           {/each}
           {#each groups as g}
@@ -359,7 +393,8 @@
   .agt { background: var(--blue); }
   .sum { display: flex; justify-content: space-between; font-size: 13px; }
   .need { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; padding: 14px; border-color: var(--yellow-line); background: var(--yellow-bg); }
-  .top { display: flex; align-items: center; gap: 12px; }
+  .top { display: flex; align-items: center; gap: 12px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .code { padding: 10px 12px; border-radius: 10px; background: var(--term); font-size: 14px; }
   .sel { background: color-mix(in srgb, var(--pri) 18%, transparent); }
   .perm { margin-top: 16px; color: var(--mute); }
