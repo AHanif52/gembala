@@ -966,8 +966,10 @@ fn baris_terlalu_panjang_ditutup() {
     // an event (`update.changed`) may come first
     let v = std::iter::repeat_with(|| ui.recv()).find(|v| v.get("event").is_none()).unwrap();
     assert_eq!(v["error"]["code"], "line_too_long", "{v}");
-    let mut rest = String::new();
-    assert_eq!(ui.r.read_line(&mut rest).unwrap_or(0), 0, "koneksi harus ditutup");
+    // so may one between the error and the close: read to the end, only a connection left open fails (read timeout)
+    let mut rest = Vec::new();
+    let end = std::io::Read::read_to_end(&mut ui.r, &mut rest);
+    assert!(!matches!(&end, Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)), "koneksi harus ditutup");
 }
 
 /// FR-109: the Markdown panel saves the whole file in one request; a file over the old 64 KB line limit saves too
@@ -980,8 +982,9 @@ fn md_write_of_a_big_file_goes_through() {
     let file = dir.join("big.md");
     std::fs::write(&file, "old\n").unwrap();
     let pane = ui.call("pane.create", json!({"cwd": dir.display().to_string()}))["result"]["pane"].as_u64().unwrap();
-    let opened = ui.call("md.read", json!({"pane": pane, "path": "big.md"}));
-    assert!(opened["result"]["hash"].is_string(), "md.read: {opened}");
+    // a relative path follows the foreground process, and the shell's startup files can run one in another folder
+    let mut opened = Value::Null;
+    wait_until("md.read", || { opened = ui.call("md.read", json!({"pane": pane, "path": "big.md"})); opened["result"]["hash"].is_string() });
     let opened = opened["result"].clone();
     let text = "word ".repeat(40_000);
     let r = ui.call("md.write", json!({"pane": pane, "path": "big.md", "hash": opened["hash"], "text": text}));
@@ -4497,7 +4500,9 @@ fn fake_tailscale(tag: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     let (bin, cfg) = (dir.join("tailscale"), dir.join("serve.json"));
     let _ = std::fs::remove_file(&cfg);
+    // like the Mac app's binary: without this variable it isn't a CLI
     std::fs::write(&bin, format!(r#"#!/bin/sh
+[ "$TAILSCALE_BE_CLI" = 1 ] || {{ echo 'not a CLI'; exit 0; }}
 case "$1 $2" in
 "status --json") echo '{{"BackendState":"Running","Self":{{"DNSName":"mac.x.ts.net.","TailscaleIPs":["127.0.0.1"]}}}}' ;;
 "serve status") cat '{c}' 2>/dev/null || echo '{{}}' ;;
