@@ -2,6 +2,7 @@
   // Fase 1: workspace → tab → pohon split pane (FR-1, 37, 38, 43–46, 50, 52). Tata letak disimpan daemon (FR-45).
   import { onMount, tick, untrack } from "svelte";
   import Tile from "$lib/Tile.svelte";
+  import AgentBox from "$lib/AgentBox.svelte";
   import StructuredPane, { forget as forgetCc } from "$lib/StructuredPane.svelte";
   import { agentOpen } from "$lib/commandcode";
   import Settings from "$lib/Settings.svelte";
@@ -4234,9 +4235,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         {@const bar = !dead[pane] && ([...AGENTS, "custom"].includes(meta[pane]?.agent ?? "") || AGENTS.includes(meta[pane]?.busy ?? ""))}
         {@const split = panes(t.tree).length > 1}
         {@const head = !zoomed}
+        <!-- FR-129 (5), pen 199: three or more panes side by side = a one-line head -->
+        {@const slim = !zoomed && (compared ? gridTabs.length : panes(t.tree).length) >= 3}
         {@const g = meta[pane]?.git}
         <div
           class="tile"
+          class:slim
+          class:cur={split && !zoomed && pane === t.focus}
           class:dim={active && pane !== t.focus && panes(t.tree).length > 1}
           class:gfocus={compared && here && pane === t.focus}
           class:gwait={compared && helperBlocked(t) && pane === t.focus}
@@ -4272,8 +4277,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
             {#if head}
               <!-- FR-37: thin head, also when the tab has only one pane (Gembala.pen 02) -->
               {@const hs = stat(pane)}
+              {@const task = labels[pane] || meta[pane]?.busy || ""}
               <div class="head" class:on={split && pane === t.focus} onpointerdown={(e) => startPaneDrag(e, t, pane)} role="presentation">
-                <span class="hname">{#if stText(hs)}<span class="dot {hs}" aria-hidden="true"></span>{/if}{paneLabel(pane)}{labels[pane] || meta[pane]?.busy ? ` · ${labels[pane] || meta[pane]?.busy}` : ""}</span>
+                <!-- pen 199: agent mark, what it works on, and under it the pane and account (one line when slim) -->
+                <AgentBox agent={paneAgent(pane)} dot={paneAgent(pane) || stText(hs) ? boxDot(pane, asDot(hs)) : ""} big={!slim} />
+                <span class="hname"><b>{task || paneLabel(pane)}</b>{#if !slim}<small>{[task ? paneLabel(pane) : "", acctOf(pane)].filter(Boolean).join(", ")}</small>{/if}</span>
                 {#if stText(hs)}<span class="st {hs}">{paneStatusText(pane)}</span>{/if}
                 <!-- FR-27: token saver on for this pane (read, test log, artifacts are reduced) -->
                 {#if meta[pane]?.saver}<span class="hsaver" title={tt("pane.saverTip")}>{tt("pane.saver")}</span>{/if}
@@ -4302,11 +4310,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 {#if compared && t.id === gridOwner?.id}<span class="gtag">{simple ? tt("grid.ownerSimple") : tt("grid.owner")}</span>{/if}
                 {#if compared && helperBlocked(t) && pane === t.focus}<span class="gwaitl">{tt("grid.waiting")}</span>{/if}
                 <span class="grow"></span>
-                {#if !compared && !t.parent && pane === t.focus && helpersOf(t).length}<button class="hb jbtn" title="{tt("helper.jejerin")} {combo("tab.helper.compare")}" onclick={openJejerin}>▦ {tt("helper.jejerin")}</button>{/if}
+                {#if !compared && !t.parent && pane === t.focus && helpersOf(t).length}<button class="hb jbtn" title="{tt("helper.jejerin")} {combo("tab.helper.compare")}" onclick={openJejerin}>▦ <span class="ht">{tt("helper.jejerin")}</span></button>{/if}
                 <!-- FR-99 P2: the second door to the message box; the count = cards waiting in this pane -->
                 {#if cardsFor(pane).length}
                   <button class="hb msgbox" title={tt("msg.title")} onclick={() => openDrawer("msgs")}>
-                    {tt("msg.open")} <span class="n">{cardsFor(pane).length}</span>
+                    <span class="ht">{tt("msg.open")}</span> <span class="n">{cardsFor(pane).length}</span>
                   </button>
                 {/if}
                 {#if !compared}
@@ -6213,7 +6221,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     bottom: 26px;
   }
   .body.withhead {
-    top: 22px;
+    top: var(--head-h);
   }
   /* FR-59: input editor docked at the bottom of the pane; extra lines grow upward over the terminal */
   .body.withedit {
@@ -6363,7 +6371,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     pointer-events: none;
   }
   .start.withhead {
-    top: 22px;
+    top: var(--head-h);
   }
   /* pen 01: label + agent row + action row, left-aligned in the card's column */
   .scol {
@@ -6483,7 +6491,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .head {
     position: absolute;
     inset: 0 0 auto 0;
-    height: 22px;
+    height: var(--head-h);
     display: flex;
     align-items: center;
     gap: 8px;
@@ -6498,7 +6506,32 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     border-bottom-color: rgba(59, 130, 246, 0.6);
   }
   .hname {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    min-width: 0;
+    max-width: 50%; /* a long note beside it (held by a recipe, ssh) never pushes the name out */
     color: var(--fg);
+    line-height: 1.3;
+  }
+  .hname b {
+    overflow: hidden;
+    font-size: 12px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+  }
+  .hname small {
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 11px;
+    text-overflow: ellipsis;
+  }
+  /* FR-129 (5): one line; what doesn't fit is an icon, never cut text */
+  .slim .hname b {
+    font-size: 11px;
+  }
+  .slim :is(.hcwd, .hadd, .hsaver, .ht) {
+    display: none;
   }
   .hcwd {
     overflow: hidden;
@@ -6580,7 +6613,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     font: 12px system-ui, -apple-system, sans-serif;
   }
   .ended.withhead {
-    top: 28px;
+    top: calc(var(--head-h) + 6px);
   }
   .ended .mini {
     padding: 2px 8px;
@@ -7731,9 +7764,30 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     border-radius: 3px;
     font: 11px "SF Mono", Menlo, monospace;
   }
+  /* FR-129 (5), pen 199: each pane is a rounded box, 6 px apart (a 3 px clear border on every side), blue when focused in a split */
   .tile {
+    --head-h: 40px;
     position: absolute;
     box-sizing: border-box;
+    overflow: hidden;
+    border: 3px solid transparent;
+    border-radius: 11px;
+    background-clip: padding-box;
+  }
+  .tile.slim {
+    --head-h: 26px;
+  }
+  .tile::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 6;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    pointer-events: none;
+  }
+  .tile.cur::before {
+    border-color: var(--tx-blue);
   }
   /* dim with a thin overlay, not opacity: opacity forces a GPU layer the size of the pane */
   .tile.dim::after {
