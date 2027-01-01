@@ -790,18 +790,64 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /// FR-99 P4: "Brief workspace…" from the workspace menu: the brief alone, without opening a template
   let briefDlg = $state<{ wi: number; text: string } | null>(null);
   // FR-91 / FR-119 pen 93: hand this agent's work to another agent; the agent writes the summary itself (TECH 46.2)
-  let handDlg = $state<{ pane: number; to: string; err?: string } | null>(null);
+  /// TECH 80: a limited agent can't write its summary, so the user edits one drafted from what the daemon holds
+  type HandSum = { status: "partial" | "done" | "blocked"; goal: string; decisions: string; files: string; remaining: string; evidence: string; held: number };
+  let handDlg = $state<{ pane: number; to: string; err?: string; limit?: HandSum; busy?: boolean; opened?: { profile: string; pane: number } } | null>(null);
   const handTargets = $derived(
     handDlg
       ? [
-          ...rows.filter((r) => r.pane !== handDlg!.pane && r.agent !== "shell").map((r) => ({ to: r.name, label: labels[r.pane] || r.name, sub: agentName(meta[r.pane]?.profile) })),
-          ...(cfg?.values.profiles ?? []).filter((p) => p.agent !== "shell" && installed.includes(p.agent)).map((p) => ({ to: p.id, label: tt("hand.newOf", { name: p.name }), sub: tt("hand.opensNext") })),
+          ...rows.filter((r) => r.pane !== handDlg!.pane && r.agent !== "shell").map((r) => ({ to: r.name, label: labels[r.pane] || r.name, sub: agentName(meta[r.pane]?.profile), fresh: false })),
+          ...(cfg?.values.profiles ?? []).filter((p) => p.agent !== "shell" && installed.includes(p.agent)).map((p) => ({ to: p.id, label: tt("hand.newOf", { name: p.name }), sub: tt("hand.opensNext"), fresh: true })),
         ]
       : [],
   );
+  /// rows from the text itself (about 70 characters a line), so a long field shows without CSS field-sizing
+  const rowsOf = (t: string) => Math.min(5, Math.max(1, t.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 70)), 0)));
+  async function limitHand(pane: number) {
+    const b: any = await call("pane.limit_brief", { pane }).catch(() => null);
+    handDlg = { pane, to: "", limit: { status: "partial", goal: b?.goal ?? "", decisions: b?.last ?? "", files: (b?.files ?? []).join("\n"), remaining: "", evidence: "", held: b?.held ?? meta[pane]?.limit?.queued ?? 0 } };
+  }
+  async function sendLimitHand() {
+    const d = handDlg;
+    const s = d?.limit;
+    const pick = handTargets.find((x) => x.to === d?.to);
+    if (!d || !s || !pick || d.busy) return;
+    d.busy = true;
+    d.err = undefined;
+    const files = s.files.split("\n").map((x) => x.trim()).filter(Boolean).join(", ");
+    const brief = `Status: ${s.status}\nGoal: ${s.goal}\nDecisions: ${s.decisions}\nFiles: ${files}\nRemaining: ${s.remaining}\nEvidence: ${s.evidence}`;
+    let to: Record<string, unknown> = { to: pick.to };
+    // a pane this dialog already opened for the same profile is used again when the first move was refused, so a
+    // second Kirim never opens a second agent; only a gone one is replaced
+    const again = d.opened?.profile === pick.to && !dead[d.opened.pane] && meta[d.opened.pane] ? d.opened.pane : null;
+    if (again != null) to = { to_pane: again };
+    else if (pick.fresh) {
+      // "X baru": opened beside the limited pane, never a resume command typed into a shell; failing here moves nothing
+      const w = wss.find((x) => x.tabs.some((y) => panes(y.tree).includes(d.pane)));
+      const t = w?.tabs.find((x) => panes(x.tree).includes(d.pane));
+      const id = w ? await createPane({ profile: pick.to, from_pane: d.pane, workspace: w.id }).catch(() => null) : null;
+      if (id == null || !t) {
+        d.busy = false;
+        d.err = tt("hand.openFail");
+        return;
+      }
+      t.tree = split(t.tree, d.pane, "row", id);
+      d.opened = { profile: pick.to, pane: id };
+      to = { to_pane: id };
+    }
+    const r: any = await call("pane.limit_move", { pane: d.pane, ...to, brief }).catch((e) => ({ error: String(e) }));
+    d.busy = false;
+    // refused (the target closed meanwhile, say): the dialog and what the user typed stay, the queue is untouched
+    if (r?.error) d.err = errText(r.error);
+    else {
+      handDlg = null;
+      syncHold(d.pane, null, meta[d.pane]?.loginStep ?? null);
+    }
+  }
   function sendHandoff() {
     const d = handDlg;
     if (!d?.to) return;
+    if (d.limit) return void sendLimitHand();
     call("pane.handoff", { pane: d.pane, to: d.to }).then(
       () => (handDlg = null),
       (e) => handDlg && (handDlg.err = errText(String(e))),
@@ -902,17 +948,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   /// "bisa lagi 14.30" from the reset the agent reported (epoch seconds); none = the hold's own 5-hour cap
   const resetClock = (at: number | null) => (at ? new Date(at * 1000).toLocaleTimeString(i18n.lang === "en" ? "en-GB" : "id-ID", { hour: "2-digit", minute: "2-digit" }).replace(":", i18n.lang === "en" ? ":" : ".") : "");
-  /// other agent panes a held queue can move to
-  const moveTargets = (pane: number) =>
-    Object.keys(meta).map(Number).filter((p) => p !== pane && !dead[p] && AGENTS.includes(meta[p]?.agent)).map((p) => ({ name: meta[p].name, label: whoOf(meta[p].name) }));
-  let movePick = $state<Record<number, string>>({});
-  async function limitAct(pane: number, act: "retry" | "reset" | "move") {
+  async function limitAct(pane: number, act: "retry" | "reset") {
     const r =
       act === "retry"
         ? await call("pane.limit_retry", { pane }).catch((e) => ({ error: String(e) }))
-        : act === "reset"
-          ? await call("pane.limit_at_reset", { pane, on: !meta[pane]?.limit?.at_reset }).catch((e) => ({ error: String(e) }))
-          : await call("pane.limit_move", { pane, to: movePick[pane] ?? moveTargets(pane)[0]?.name }).catch((e) => ({ error: String(e) }));
+        : await call("pane.limit_at_reset", { pane, on: !meta[pane]?.limit?.at_reset }).catch((e) => ({ error: String(e) }));
     if (r?.error) say(errText(r.error));
     else if (act === "reset") syncHold(pane, r, meta[pane]?.loginStep ?? null);
     else syncHold(pane, null, meta[pane]?.loginStep ?? null);
@@ -4728,14 +4768,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                   <!-- no reset time from the agent = nothing to wait for, so no "send at reset" (user decision 15 Nov) -->
                   {#if lim.reset_at || lim.at_reset}<button class="lopt" class:on={lim.at_reset} onclick={() => limitAct(pane, "reset")}><b>⏱ {lim.at_reset ? tt("limit.atResetOn") : tt("limit.atReset")}</b><small>{lim.reset_at ? tt("limit.atResetSub", { at: resetClock(lim.reset_at) }) : ""}</small></button>{/if}
                   <button class="lopt" onclick={() => limitAct(pane, "retry")}><b>↻ {tt("limit.retry")}</b><small>{tt("limit.retrySub")}</small></button>
-                  {#if moveTargets(pane).length}
-                    <span class="lopt">
-                      <button class="lgo" onclick={() => limitAct(pane, "move")}><b>↪ {tt("limit.move")}</b></button>
-                      <select bind:value={movePick[pane]} aria-label={tt("limit.moveTo")}>
-                        {#each moveTargets(pane) as t (t.name)}<option value={t.name}>{t.label}</option>{/each}
-                      </select>
-                    </span>
-                  {/if}
+                  <!-- TECH 80: pen 93 dialog with a summary the user edits -->
+                  <button class="lopt" onclick={() => limitHand(pane)}><b>↪ {tt("limit.move")}</b></button>
                 </span>
               </div>
             {:else if stack.front?.kind === "login" && meta[pane]?.loginStep}
@@ -5173,22 +5207,39 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     {@const hp = handDlg.pane}
     {@const pick = handTargets.find((x) => x.to === handDlg?.to)}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-    <div class="confirm handdlg" role="dialog" aria-label={tt("hand.title", { to: pick?.label ?? "…" })} tabindex="-1" onkeydown={(e) => e.key === "Escape" && (handDlg = null)}>
-      <span class="thd"><b>{tt("hand.title", { to: pick?.label ?? "…" })}</b><button class="mini" onclick={() => (handDlg = null)} aria-label={tt("common.close")}>×</button></span>
+    {@const sum = handDlg.limit}
+    {@const title = tt(sum ? "hand.titleLimit" : "hand.title", { to: pick?.label ?? "…" })}
+    <div class="confirm handdlg" role="dialog" aria-label={title} tabindex="-1" onkeydown={(e) => e.key === "Escape" && (handDlg = null)}>
+      <span class="thd"><b>{title}</b><button class="mini" onclick={() => (handDlg = null)} aria-label={tt("common.close")}>×</button></span>
       <span class="m">{tt("hand.sub")}</span>
       <div class="hrow">
-        <span class="hbox"><span class="aico {paneAgent(hp)}">{GLYPH[paneAgent(hp)] ?? "›"}</span><span class="two"><b>{labels[hp] || meta[hp]?.name}</b><small>{agentName(meta[hp]?.profile)}</small></span></span>
+        <span class="hbox"><span class="aico {paneAgent(hp)}">{GLYPH[paneAgent(hp)] ?? "›"}</span><span class="two"><b>{labels[hp] || meta[hp]?.name}</b><small>{sum ? tt("hand.fromLimit", { agent: agentName(meta[hp]?.profile) }) : agentName(meta[hp]?.profile)}</small></span></span>
         <span aria-hidden="true">→</span>
         <select class="hbox" bind:value={handDlg.to} aria-label={tt("hand.to")}>
           <option value="" disabled>{tt("hand.pick")}</option>
           {#each handTargets as x (x.to)}<option value={x.to}>{x.label} · {x.sub}</option>{/each}
         </select>
       </div>
-      <span class="m">{tt("hand.how", { name: agentName(meta[hp]?.profile) })}</span>
+      {#if sum}
+        <!-- TECH 80 / pen 93: the limited agent can't write it, so the user reads and edits what Gembala drafted -->
+        <span class="hsumhd"><b>{tt("hand.sum")}</b><small>{tt("hand.sumBy")}</small></span>
+        <div class="hsum">
+          <label><span>{tt("hand.f.status")}</span>
+            <select class="st-{sum.status}" bind:value={sum.status}>
+              {#each ["partial", "done", "blocked"] as const as s (s)}<option value={s}>● {tt(`hand.st.${s}`)}</option>{/each}
+            </select></label>
+          {#each ["goal", "decisions", "files", "remaining", "evidence"] as const as f (f)}
+            <label><span>{tt(`hand.f.${f}`)}</span><textarea rows={rowsOf(sum[f])} bind:value={sum[f]} spellcheck="false"></textarea></label>
+          {/each}
+        </div>
+      {:else}
+        <span class="m">{tt("hand.how", { name: agentName(meta[hp]?.profile) })}</span>
+      {/if}
       {#if handDlg.err}<span class="err">{handDlg.err}</span>{/if}
       <span class="acts">
+        {#if sum?.held}<span class="hheld">{ttn("hand.held", sum.held)}</span>{/if}
         <button class="mini" onclick={() => (handDlg = null)}>{tt("common.cancel")}</button>
-        <button class="mini pri" disabled={!handDlg.to} onclick={sendHandoff}>{tt("hand.send", { to: pick?.label ?? "" })}</button>
+        <button class="mini pri" disabled={!pick || handDlg.busy} onclick={sendHandoff}>↪ {tt("hand.send", { to: pick?.label ?? "" })}</button>
       </span>
     </div>
   {/if}
@@ -6978,8 +7029,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .card.limit .lopt { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
   .card.limit .lopt.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--bg)); }
   .card.limit .lopt small { color: var(--muted); }
-  .card.limit .lgo { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
-  .card.limit .lopt select { max-width: 100%; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; }
   .card.login { border-color: var(--dot-amber); background: color-mix(in srgb, var(--tx-amber) 5%, var(--card)); }
   .card.login .chead { display: flex; align-items: center; gap: 8px; }
   .card.login > small { color: var(--muted); }
@@ -7258,7 +7307,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   .handdlg .hrow {
     display: grid;
-    grid-template-columns: 1fr auto 1fr;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     align-items: center;
     gap: 10px;
   }
@@ -7284,6 +7333,74 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .handdlg .two small {
     color: var(--muted);
   }
+  /* no target picked yet: Kirim must not look ready */
+  .handdlg .mini:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .handdlg .hsumhd {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+  }
+  .handdlg .hsumhd small,
+  .handdlg .hheld {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .handdlg .hheld {
+    margin-right: auto;
+  }
+  .handdlg .hsum {
+    display: flex;
+    flex-direction: column;
+    /* all six fields full still fit a 720 px window: the table scrolls, the buttons stay on screen */
+    max-height: max(160px, calc(100vh - 440px));
+    overflow-y: auto;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+  .handdlg .hsum label {
+    display: grid;
+    grid-template-columns: 118px 1fr;
+    align-items: start;
+    gap: 12px;
+    padding: 8px 12px;
+    border-top: 1px solid var(--line);
+  }
+  .handdlg .hsum label:first-child {
+    border-top: 0;
+  }
+  .handdlg .hsum label > span {
+    padding-top: 2px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .handdlg .hsum textarea,
+  .handdlg .hsum select {
+    width: 100%;
+    padding: 2px 0;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font: inherit;
+    resize: none;
+    field-sizing: content;
+    max-height: 7.5em;
+    overflow-y: auto;
+  }
+  .handdlg .hsum select {
+    width: auto;
+  }
+  .handdlg .hsum .st-partial {
+    color: var(--tx-amber);
+  }
+  .handdlg .hsum .st-done {
+    color: var(--tx-green);
+  }
+  .handdlg .hsum .st-blocked {
+    color: var(--tx-red);
+  }
   .briefdlg .bnote {
     padding: 8px 12px;
     border: 1px solid var(--line);
@@ -7297,7 +7414,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .briefdlg {
     width: min(560px, 92%);
   }
-  .tpldlg .thd {
+  .tpldlg .thd,
+  .handdlg .thd,
+  .briefdlg .thd {
     display: flex;
     justify-content: space-between;
     align-items: center;
