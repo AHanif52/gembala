@@ -4,6 +4,7 @@
   import Icon from "./Icon.svelte";
   import { files, type File } from "./diff";
   import { answer } from "./answer";
+  import { chosen, same, type Mark } from "./pick";
   import { call, net, watch, type Pane } from "./net.svelte";
   import { ago, clock, err, t } from "./text";
 
@@ -19,7 +20,9 @@
   let text = $state("");
   let why = $state("");
   let peek = $state(false); // the chat was opened from the permission screen
-  let pick = $state(""); // pen A173: a question's answer is picked first, then sent
+  // pen A173: a question's answer is picked (or written) first, then sent; both hold only for the dialog they were made on
+  let pick = $state("");
+  let mark = $state<Mark | null>(null);
   let busy = $state(false);
   let end = $state<HTMLElement>();
 
@@ -59,14 +62,20 @@
       busy = false;
     }
   }
-  const reply = (key: string) => run(async () => say(t(`ask.${await answer(pane, key, net.state?.machine ?? "")}`)));
+  const question = $derived(pane.dialog?.ask ? "" : (pane.dialog?.question ?? ""));
+  // a new dialog drops what was picked or written for the old one
+  $effect(() => {
+    if (mark && !same(mark, pane.seq, question)) untrack(() => ((mark = null), (pick = ""), (why = "")));
+  });
+  const reply = (key: string, seq = pane.seq) => run(async () => say(t(`ask.${await answer(pane, key, net.state?.machine ?? "", seq)}`)));
   /// "No, do this instead": the deny first; the words go only once the dialog is really gone (the daemon refuses before)
-  const refuse = () =>
+  const refuse = (seq = pane.seq) =>
     run(async () => {
-      const r = await answer(pane, "esc", net.state?.machine ?? "");
+      const words = why; // the new dialog's reset clears `why` before these are sent
+      const r = await answer(pane, "esc", net.state?.machine ?? "", seq);
       if (r !== "sent") return say(t(`ask.${r}`));
       for (let i = 0; i < 20 && pane.status === "blocked"; i++) await new Promise((f) => setTimeout(f, 300));
-      await call("send", { pane: pane.id, text: why });
+      await call("send", { pane: pane.id, text: words });
       why = "";
       say(t("ask.sent"));
     });
@@ -124,16 +133,25 @@
       {:else}
         {#if asks}
           {@const opts = d.options.filter((o) => o.key !== "esc")}
-          {@const mine = pick && opts.some((o) => o.key === pick) ? pick : (opts[0]?.key ?? "")}
-          <div class="card" role="radiogroup" aria-label={asks}>
-            {#each opts as o (o.key)}
-              <button class={["row", { sel: mine === o.key && !why.trim() }]} role="radio" aria-checked={mine === o.key && !why.trim()} onclick={() => ((pick = o.key), (why = ""))}><span class="grow">{o.label.replace(/^\d+\. /, "")}</span>{#if mine === o.key && !why.trim()}<Icon n="ok" />{/if}</button>
-            {/each}
-          </div>
-          {#if d.options.some((o) => o.key === "esc")}
-            <input class="field" bind:value={why} placeholder={t("ask.other")} aria-label={t("ask.other")} />
+          {@const mine = chosen(mark, pick, pane.seq, asks, opts.map((o) => o.key))}
+          {@const words = same(mark, pane.seq, asks) && why.trim()}
+          {#if opts.length}
+            <div class="card" role="radiogroup" aria-label={asks}>
+              {#each opts as o (o.key)}
+                <button class={["row", { sel: mine === o.key && !words }]} role="radio" aria-checked={mine === o.key && !words} onclick={() => ((mark = { seq: pane.seq, q: asks }), (pick = o.key), (why = ""))}><span class="grow">{o.label.replace(/^\d+\. /, "")}</span>{#if mine === o.key && !words}<Icon n="ok" />{/if}</button>
+              {/each}
+            </div>
           {/if}
-          <button class="btn pri" disabled={busy || (!mine && !why.trim())} onclick={() => (why.trim() ? refuse() : reply(mine))}>{t("ask.send")}</button>
+          {#if d.options.some((o) => o.key === "esc")}
+            {#if opts.length}
+              <input class="field" bind:value={why} oninput={() => (mark = { seq: pane.seq, q: asks })} placeholder={t("ask.other")} aria-label={t("ask.other")} />
+            {:else}
+              <button class="btn no" disabled={busy} onclick={() => reply("esc")}>{d.options.find((o) => o.key === "esc")!.label}</button>
+            {/if}
+          {/if}
+          {#if opts.length}
+            <button class="btn pri" disabled={busy || (!mine && !words)} onclick={() => mark && (words ? refuse(mark.seq) : reply(mine, mark.seq))}>{t("ask.send")}</button>
+          {/if}
         {:else}
           {#each d.options as o, i (o.key)}
             <button class="btn" class:warn={i === 0} class:no={o.key === "esc"} disabled={busy} onclick={() => reply(o.key)}>{o.label.replace(/^\d+\. /, "")}</button>
