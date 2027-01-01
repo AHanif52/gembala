@@ -1,6 +1,6 @@
 [package]
 name = "gembala-mobile"
-version = "0.1.19"
+version = "0.1.20"
 description = "Gembala Mobile (FR-123): a phone's window on a daemon"
 license = "MIT"
 edition = "2024"
