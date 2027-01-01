@@ -1851,8 +1851,13 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
                 return Err("bad_params");
             }
             // FR-91 x FR-93: the summary the user read and edited goes first, then what was held
-            if let Some(b) = p["brief"].as_str().map(str::trim).filter(|b| !b.is_empty()) {
-                let b = git::redact(&msg::sanitize(&b.chars().take(4000).collect::<String>())?);
+            let brief = p["brief"].as_str().map(str::trim).filter(|b| !b.is_empty());
+            // never cut what the user typed: too long = refused before anything moves, the dialog keeps it
+            if brief.is_some_and(|b| b.chars().count() > 4000) {
+                return Err("brief_too_long");
+            }
+            if let Some(b) = brief {
+                let b = git::redact(&msg::sanitize(b)?);
                 let from_name = from.name.lock().unwrap().clone();
                 queue_user(st, to_id, &to, format!("Continue the work of `{from_name}`, which hit its usage limit. Handover summary (checked by the user):\n{b}"))?;
             }
@@ -1883,7 +1888,11 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
                 let goal = eng.tasks.list.iter().filter(|t| t.owner_key == pane.key && t.done.is_none()).max_by_key(|t| t.at).map(|t| git::redact(&t.title));
                 (goal, eng.queue_len(id))
             };
-            let last = pane.last_msg.lock().unwrap().as_deref().map(git::redact);
+            // a draft line, not the whole answer: the summary as a whole must stay under 4,000 characters
+            let last = pane.last_msg.lock().unwrap().as_deref().map(|t| {
+                let t = git::redact(t);
+                if t.chars().count() > 600 { t.chars().take(600).collect::<String>() + "…" } else { t }
+            });
             let files = pane.cwd().map(|c| git::changed(&c)).unwrap_or_default();
             Ok(json!({"goal": goal, "files": files, "last": last, "held": held}))
         }

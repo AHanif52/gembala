@@ -4014,12 +4014,17 @@ fn fr93_limit_from_hook_holds_queue_until_retry() {
     // TECH 80: the handover draft holds what the daemon knows (the user's open task); the summary the user edited goes
     // first and redacted, then what was held. A target closed after the dialog opened moves nothing.
     assert!(ui.call("msg.send", json!({"to":held,"body":"MARK-GOAL task title","force":true})).get("result").is_some());
-    ch.call("hook", json!({"agent":"claude","status":"done","limit":"rate_limit"}));
+    ch.call("hook", json!({"agent":"claude","status":"done","limit":"rate_limit","last":"a".repeat(4000)}));
     let r = src.call("send", json!({"to":"held-1","body":"MARK-AFTER","queue":true}));
     assert_eq!(r["result"]["result"], "queued", "{r}");
     let b = ui.call("pane.limit_brief", json!({"pane":held}))["result"].clone();
     assert_eq!(b["held"], 1, "{b}");
     assert_eq!(b["goal"], "MARK-GOAL task title", "{b}");
+    // the agent's last answer is only a draft line, so a long one can't crowd out what the user types
+    assert_eq!(b["last"].as_str().unwrap().chars().count(), 601, "{b}");
+    // too long = refused whole, never cut, and nothing moves
+    let long = "b".repeat(4001);
+    assert_eq!(ui.call("pane.limit_move", json!({"pane":held,"to_pane":third,"brief":long}))["error"]["code"], "brief_too_long");
     let brief = "Goal: MARK-BRIEF\nKey: sk-ant-api03-abc";
     assert_eq!(ui.call("pane.limit_move", json!({"pane":held,"to_pane":9_999_999,"brief":brief}))["error"]["code"], "no_such_pane");
     assert_eq!(ui.call("pane.limit_move", json!({"pane":held,"to_pane":held,"brief":brief}))["error"]["code"], "bad_params");

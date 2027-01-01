@@ -792,7 +792,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   // FR-91 / FR-119 pen 93: hand this agent's work to another agent; the agent writes the summary itself (TECH 46.2)
   /// TECH 80: a limited agent can't write its summary, so the user edits one drafted from what the daemon holds
   type HandSum = { status: "partial" | "done" | "blocked"; goal: string; decisions: string; files: string; remaining: string; evidence: string; held: number };
-  let handDlg = $state<{ pane: number; to: string; err?: string; limit?: HandSum; busy?: boolean } | null>(null);
+  let handDlg = $state<{ pane: number; to: string; err?: string; limit?: HandSum; busy?: boolean; opened?: { profile: string; pane: number } } | null>(null);
   const handTargets = $derived(
     handDlg
       ? [
@@ -801,6 +801,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         ]
       : [],
   );
+  /// rows from the text itself (about 70 characters a line), so a long field shows without CSS field-sizing
+  const rowsOf = (t: string) => Math.min(5, Math.max(1, t.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 70)), 0)));
   async function limitHand(pane: number) {
     const b: any = await call("pane.limit_brief", { pane }).catch(() => null);
     handDlg = { pane, to: "", limit: { status: "partial", goal: b?.goal ?? "", decisions: b?.last ?? "", files: (b?.files ?? []).join("\n"), remaining: "", evidence: "", held: b?.held ?? meta[pane]?.limit?.queued ?? 0 } };
@@ -815,7 +817,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const files = s.files.split("\n").map((x) => x.trim()).filter(Boolean).join(", ");
     const brief = `Status: ${s.status}\nGoal: ${s.goal}\nDecisions: ${s.decisions}\nFiles: ${files}\nRemaining: ${s.remaining}\nEvidence: ${s.evidence}`;
     let to: Record<string, unknown> = { to: pick.to };
-    if (pick.fresh) {
+    // a pane this dialog already opened for the same profile is used again when the first move was refused, so a
+    // second Kirim never opens a second agent; only a gone one is replaced
+    const again = d.opened?.profile === pick.to && !dead[d.opened.pane] && meta[d.opened.pane] ? d.opened.pane : null;
+    if (again != null) to = { to_pane: again };
+    else if (pick.fresh) {
       // "X baru": opened beside the limited pane, never a resume command typed into a shell; failing here moves nothing
       const w = wss.find((x) => x.tabs.some((y) => panes(y.tree).includes(d.pane)));
       const t = w?.tabs.find((x) => panes(x.tree).includes(d.pane));
@@ -826,6 +832,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         return;
       }
       t.tree = split(t.tree, d.pane, "row", id);
+      d.opened = { profile: pick.to, pane: id };
       to = { to_pane: id };
     }
     const r: any = await call("pane.limit_move", { pane: d.pane, ...to, brief }).catch((e) => ({ error: String(e) }));
@@ -5222,7 +5229,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
               {#each ["partial", "done", "blocked"] as const as s (s)}<option value={s}>● {tt(`hand.st.${s}`)}</option>{/each}
             </select></label>
           {#each ["goal", "decisions", "files", "remaining", "evidence"] as const as f (f)}
-            <label><span>{tt(`hand.f.${f}`)}</span><textarea rows={f === "files" ? Math.min(4, Math.max(1, sum.files.split("\n").length)) : 1} bind:value={sum[f]} spellcheck="false"></textarea></label>
+            <label><span>{tt(`hand.f.${f}`)}</span><textarea rows={rowsOf(sum[f])} bind:value={sum[f]} spellcheck="false"></textarea></label>
           {/each}
         </div>
       {:else}
@@ -7342,9 +7349,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .handdlg .hsum {
     display: flex;
     flex-direction: column;
+    /* all six fields full still fit a 720 px window: the table scrolls, the buttons stay on screen */
+    max-height: max(160px, calc(100vh - 440px));
+    overflow-y: auto;
     border: 1px solid var(--line);
     border-radius: 10px;
-    overflow: hidden;
   }
   .handdlg .hsum label {
     display: grid;
@@ -7372,6 +7381,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     font: inherit;
     resize: none;
     field-sizing: content;
+    max-height: 7.5em;
+    overflow-y: auto;
   }
   .handdlg .hsum select {
     width: auto;

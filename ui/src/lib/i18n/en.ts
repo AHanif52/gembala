@@ -454,6 +454,7 @@ export default {
   "err.target_blocked": "The target needs permission; answer it in that pane",
   "err.target_busy": "The target is working; force send if you're sure",
   "err.too_large": "too large",
+  "err.brief_too_long": "the summary is too long (4,000 characters at most), shorten it",
   "err.unauthorized": "not authorized",
   "err.unknown_method": "the daemon doesn't know this action (older daemon?)",
   "err.version_mismatch": "daemon version doesn't match the app; restart Gembala",

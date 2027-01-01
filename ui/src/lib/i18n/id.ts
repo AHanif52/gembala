@@ -451,6 +451,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "err.target_blocked": "Target lagi butuh izin; jawab langsung di pane itu",
   "err.target_busy": "Target lagi kerja; kirim paksa kalau yakin",
   "err.too_large": "kebesaran",
+  "err.brief_too_long": "ringkasannya kepanjangan (maks 4.000 huruf), pendekin dulu",
   "err.unauthorized": "tidak diizinkan",
   "err.unknown_method": "daemon nggak kenal aksi ini (daemon lama?)",
   "err.version_mismatch": "versi daemon beda dengan app; buka ulang Gembala",
