@@ -1035,7 +1035,9 @@ fn status_dari_hook() {
     assert_eq!(e["params"]["status"], "blocked", "{e}");
     let info = &ui.call("pane.info", json!({"pane": pane}))["result"];
     assert_eq!(info["status"], "blocked");
-    assert_eq!(info["status_at"], e["params"]["status_at"]);
+    // whole seconds counted back from now, so two reads of the same moment can differ by one
+    let at = |v: &Value| v["status_at"].as_u64().unwrap();
+    assert!(at(info).abs_diff(at(&e["params"])) <= 1, "{info} {e}");
     // a process outside a pane can't change anyone's status
     let mut outsider = Cli::connect(&d, "pane.sock");
     assert_eq!(outsider.call("hello", json!({"proto": 1}))["error"]["code"], "not_a_pane");
