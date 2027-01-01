@@ -78,12 +78,14 @@
     was = net.machines.length;
   });
 
-  // pen 150, 167, 176: the machine's load, read every 3 s while a Mesin screen is open
+  // pen 150, 167, 176: the machine's load, read every 3 s while a Mesin screen is open; pen A131: every 10 s on the home
+  // screen, for the CPU under the title
   let stat = $state<{ m: string; s: MachineStats; l: Load } | null>(null);
   let statErr = $state("");
   $effect(() => {
     const m = net.cur;
-    if ((route !== "machines" && route !== "machine") || !net.up) return;
+    const home = route === "";
+    if ((!home && route !== "machines" && route !== "machine") || !net.up) return;
     let prev: MachineStats | null = null;
     let live = true;
     const read = () =>
@@ -92,8 +94,10 @@
         (e) => live && (statErr = e instanceof Error ? e.message : String(e)),
       );
     read();
-    const i = setInterval(read, 3000);
-    return () => ((live = false), clearInterval(i));
+    // CPU needs two readings: the second comes soon, not a whole interval later
+    const j = setTimeout(read, 1500);
+    const i = setInterval(read, home ? 10000 : 3000);
+    return () => ((live = false), clearTimeout(j), clearInterval(i));
   });
   const mine = $derived(stat?.m === net.cur ? stat : null);
   const ram = $derived(mine && parts(mine.l));
@@ -325,7 +329,7 @@
         {/if}
       {:else}
         <h1>{t("tab.agent")}</h1>
-        <div class="mute"><span class="dot" style:color={net.up ? "var(--green)" : "var(--red)"}></span>{cur?.name}{net.up ? "" : `, ${t("m.off")}`}</div>
+        <div class="mute"><span class="dot" style:color={net.up ? "var(--green)" : "var(--red)"}></span>{cur?.name}{net.up ? (mine?.l.cpu != null ? `, CPU ${cpu}` : "") : `, ${t("m.off")}`}</div>
         {#if !net.up && (net.retry || net.fatal)}
           <div class="card pad stack gap">
             <b>{t("off.title", { m: cur?.name ?? "" })}</b>
