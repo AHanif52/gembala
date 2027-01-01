@@ -64,7 +64,9 @@ export async function ready(ms = 8000) {
 
 export function watch(pane: number) {
   watched = pane;
-  if (net.screen.pane !== pane) net.screen = { pane, text: "" };
+  // leaving a pane (0) keeps its last screen: the daemon sends a screen only when it changed, so an idle
+  // pane opened again would otherwise stay blank
+  if (pane && net.screen.pane !== pane) net.screen = { pane, text: "" };
   if (net.up) void call("watch", { pane }).catch(() => {});
 }
 

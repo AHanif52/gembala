@@ -5,6 +5,7 @@
   import { files, type File } from "./diff";
   import { answer } from "./answer";
   import { chosen, same, type Mark } from "./pick";
+  import { closeOnBack } from "./back";
   import { call, net, watch, type Pane } from "./net.svelte";
   import { ago, clock, err, t } from "./text";
 
@@ -35,7 +36,11 @@
   $effect(() => {
     void [pane.id, pane.status, pane.at, net.up, view];
     if (!net.up) return;
-    if (view === "chat") call("chat", { pane: pane.id }).then((r) => (rows = r)).catch(() => {});
+    if (view === "chat") {
+      call("chat", { pane: pane.id }).then((r) => (rows = r)).catch(() => {});
+      // pen A133: the files the last turn touched, as a card that opens Perubahan
+      call("turns", { pane: pane.id }).then((r) => (turns = r.filter((x: Turn) => x.files))).catch(() => (turns = []));
+    }
     if (view === "diff") {
       call("diff", { pane: pane.id }).then((r) => (diff = { repo: r.repo, files: files(r.diff ?? ""), fresh: r.untracked ?? [], cut: !!r.truncated })).catch((e) => say(err(e)));
       call("turns", { pane: pane.id }).then((r) => (turns = r.filter((x: Turn) => x.files))).catch(() => (turns = []));
@@ -62,6 +67,11 @@
       busy = false;
     }
   }
+  // Android back: the restore sheet first, then the chat peeked at from a permission
+  $effect(() => {
+    if (back) return closeOnBack(() => (back = null));
+    if (peek) return closeOnBack(() => (peek = false));
+  });
   const question = $derived(pane.dialog?.ask ? "" : (pane.dialog?.question ?? ""));
   // a new dialog drops what was picked or written for the old one
   $effect(() => {
@@ -114,8 +124,8 @@
   </header>
 
   {#if asking}
-    {@const d = pane.dialog}
-    {@const asks = d?.ask ? "" : (d?.question ?? "")}
+    {const d = $derived(pane.dialog)}
+    {const asks = $derived(d?.ask ? "" : (d?.question ?? ""))}
     <div class="scroll stack">
       <div class="card term ask">
         <div class="mute">{asks ? pane.name : t("ask.run")}</div>
@@ -135,9 +145,9 @@
         <div class="card note">{d?.password ? t("err.password") : t("ask.mac")}</div>
       {:else}
         {#if asks}
-          {@const opts = d.options.filter((o) => o.key !== "esc")}
-          {@const mine = chosen(mark, pick, pane.seq, asks, opts.map((o) => o.key))}
-          {@const words = same(mark, pane.seq, asks) && why.trim()}
+          {const opts = $derived(d.options.filter((o) => o.key !== "esc"))}
+          {const mine = $derived(chosen(mark, pick, pane.seq, asks, opts.map((o) => o.key)))}
+          {const words = $derived(same(mark, pane.seq, asks) && why.trim())}
           {#if opts.length}
             <div class="card picks" role="radiogroup" aria-label={asks}>
               {#each opts as o (o.key)}
@@ -157,7 +167,7 @@
           {/if}
         {:else}
           {#each d.options as o, i (o.key)}
-            <button class="btn" class:warn={i === 0} class:no={o.key === "esc"} disabled={busy} onclick={() => reply(o.key)}>{o.label.replace(/^\d+\. /, "")}</button>
+            <button class={["btn", { warn: i === 0, no: o.key === "esc" }]} disabled={busy} onclick={() => reply(o.key)}>{o.label.replace(/^\d+\. /, "")}</button>
           {/each}
         {/if}
         {#if !asks && d.options.some((o) => o.key === "esc")}
@@ -171,7 +181,7 @@
     {#if !shell}
       <div class="tabs" role="tablist">
         {#each ["chat", "term", "diff"] as k}
-          <button role="tab" aria-selected={view === k} class:on={view === k} onclick={() => ontab(k)}>{t(`pane.${k}`)}</button>
+          <button role="tab" aria-selected={view === k} class={{ on: view === k }} onclick={() => ontab(k)}>{t(`pane.${k}`)}</button>
         {/each}
       </div>
     {/if}
@@ -183,6 +193,13 @@
         {:else}
           <p class="mute">{t("pane.empty")}</p>
         {/each}
+        {#if turns.length}
+          {const r = $derived(turns.reduce((a, b) => (b.start > a.start ? b : a)))}
+          <button class="card row" onclick={() => ontab("diff")}>
+            <span class="grow"><div>{t("diff.files", { n: r.files })}</div><div class="mute cut sub">{clock(r.start)} · {r.summary || r.title}</div></span>
+            <span class="mono"><span class="done">+{r.add}</span> <span class="del">-{r.del}</span></span><Icon n="go" />
+          </button>
+        {/if}
         {#if pane.status === "working"}<div class="working">{pane.last || t("st.working")}…</div>{/if}
         <div bind:this={end}></div>
       </div>
@@ -252,7 +269,7 @@
 </div>
 
 {#if back}
-  {@const b = back}
+  {const b = $derived(back)}
   <div class="veil" role="presentation" onclick={(e) => e.target === e.currentTarget && (back = null)}>
     <div class="sheet stack" role="dialog" aria-modal="true" aria-label={t("back.title", { t: clock(b.turn.start) })}>
       <b>{t("back.title", { t: clock(b.turn.start) })}</b>
@@ -284,6 +301,7 @@
   .sel { background: color-mix(in srgb, var(--pri) 18%, transparent); }
   /* many choices scroll inside the card, so the question above stays on screen */
   .picks { max-height: 40vh; overflow-y: auto; }
+  .sub { font-size: 13px; }
   .row.small { min-height: 44px; font-size: 13px; overflow-wrap: anywhere; }
   .note { padding: 12px 14px; color: var(--mute); font-size: 14px; }
   .edge { margin: 8px 16px; }

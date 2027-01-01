@@ -4850,6 +4850,77 @@ fn fr123_phone_wakes_a_host_pane() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// FR-124 (4), pen 146: Settings > Tailscale asks with `ping` and gets path + latency per online device from
+/// `tailscale ping`; a device that never answers costs at most the 3 s deadline, one that is off is not pinged, and
+/// without `ping` (the add-a-machine list, the Mobile page) nothing is pinged at all.
+#[test]
+fn fr124_tailscale_check_pings_only_when_asked() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("gbl-{}-ping-ts", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (bin, log) = (dir.join("tailscale"), dir.join("pinged"));
+    let _ = std::fs::remove_file(&log);
+    let peer = |n: &str, ip: &str, on: bool| format!(r#""{n}":{{"DNSName":"{n}.x.ts.net.","OS":"linux","Online":{on},"TailscaleIPs":["{ip}"]}}"#);
+    let status = format!(r#"{{"BackendState":"Running","Self":{{"DNSName":"mac.x.ts.net.","TailscaleIPs":["100.64.0.1"]}},"Peer":{{{},{},{},{}}}}}"#,
+        peer("devbox", "100.64.0.2", true), peer("vps", "100.64.0.3", true), peer("hang", "100.64.0.4", true), peer("nas", "100.64.0.5", false));
+    std::fs::write(&bin, format!(r#"#!/bin/sh
+[ "$TAILSCALE_BE_CLI" = 1 ] || {{ echo 'not a CLI'; exit 0; }}
+case "$1" in
+status) echo '{status}' ;;
+ping) eval "ip=\${{$#}}"; echo "$ip" >> '{log}'
+  case "$ip" in
+  100.64.0.2) echo "pong from devbox ($ip) via 1.2.3.4:41641 in 18ms" ;;
+  100.64.0.3) echo "pong from vps ($ip) via DERP(sin) in 121.6ms"; echo "direct connection not established"; exit 1 ;;
+  *) exec sleep 30 ;;
+  esac ;;
+*) echo '{{}}' ;;
+esac
+"#, log = log.display())).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let d = start_env("tsping", 3600, &[("GEMBALA_TAILSCALE", &bin)]);
+    let mut ui = Cli::ui(&d);
+    // short reads: the windows below are timed, a 10 s read would overrun them
+    ui.w.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    // every `tailscale.changed` within `secs`, with when it came
+    let changed = |ui: &mut Cli, params: Value, secs: u64| {
+        ui.events.clear();
+        ui.call("tailscale.check", params);
+        let t0 = Instant::now();
+        let mut got = vec![];
+        while t0.elapsed() < Duration::from_secs(secs) {
+            for v in ui.events.drain(..) {
+                if v["event"] == "tailscale.changed" { got.push((v["params"].clone(), t0.elapsed())); }
+            }
+            let v = ui.recv();
+            if !v.is_null() { ui.events.push(v); }
+        }
+        got
+    };
+    let by = |v: &Value, n: &str| v["peers"].as_array().unwrap().iter().find(|p| p["name"] == n).unwrap().clone();
+
+    let got = changed(&mut ui, json!({}), 2);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(by(&got[0].0, "devbox")["ms"].is_null() && !log.exists(), "pinged without being asked: {got:?}");
+
+    // the status first, at once; the latency as a second event, bounded by the silent device
+    let got = changed(&mut ui, json!({"ping": true}), 6);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(got[0].1 < Duration::from_secs(2) && by(&got[0].0, "devbox")["ms"].is_null(), "{got:?}");
+    let (v, took) = &got[1];
+    assert_eq!((by(v, "devbox")["path"].as_str(), by(v, "devbox")["ms"].as_u64()), (Some("direct"), Some(18)), "{v}");
+    assert_eq!((by(v, "vps")["path"].as_str(), by(v, "vps")["ms"].as_u64()), (Some("relay"), Some(122)), "{v}");
+    assert!(by(v, "hang")["ms"].is_null() && by(v, "nas")["ms"].is_null(), "{v}");
+    assert!(*took < Duration::from_secs(5), "a silent device held the page for {took:?}");
+    let pinged = std::fs::read_to_string(&log).unwrap();
+    assert!(!pinged.contains("100.64.0.5"), "an offline device was pinged: {pinged}");
+
+    // a newer check while the pings run: the old latency never lands on top of the newer status
+    ui.call("tailscale.check", json!({"ping": true}));
+    let got = changed(&mut ui, json!({}), 5);
+    assert!(got.iter().all(|(v, _)| by(v, "devbox")["ms"].is_null()), "an old ping covered a newer status: {got:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn pair_phone(ui: &mut Cli, private: &[u8]) -> (gembala_link::Invite, Phone) {
     ui.call("mobile.invite", json!({}));
     let v = mobile_until(ui, "invite", |v| !v["invite"].is_null());

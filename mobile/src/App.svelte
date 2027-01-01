@@ -10,6 +10,7 @@
   import { setTheme, theme, type Theme } from "./theme";
   import { answer } from "./answer";
   import { quickOf } from "./quick";
+  import { closeOnBack } from "./back";
   import { gbTotal, gbUsed, loadOf, mb, parts, upFor, type Load, type MachineStats } from "./mesin";
 
   // the hash is the route, so Android's back button (webview history) walks the screens
@@ -109,6 +110,9 @@
   // pen 166 "Tampilan"
   let shade = $state<Theme>(theme());
   let looking = $state(false);
+  $effect(() => {
+    if (looking) return closeOnBack(() => (looking = false));
+  });
   const THEMES: [Theme, string][] = [["", "set.follow"], ["dark", "set.dark"], ["light", "set.light"]];
 
   // "Obrolan baru" (A168)
@@ -242,9 +246,9 @@
     <div class="scroll">
       {#if opts}
         <h2>{t("new.ws")}</h2>
-        <div class="card" role="radiogroup" aria-label={t("new.ws")}>{#each opts.workspaces as w (w.id)}<button class="row" role="radio" aria-checked={ws === w.id} class:sel={ws === w.id} onclick={() => (ws = w.id)}><span class="grow">{w.name}</span>{#if ws === w.id}<Icon n="ok" />{/if}</button>{/each}</div>
+        <div class="card" role="radiogroup" aria-label={t("new.ws")}>{#each opts.workspaces as w (w.id)}<button class={["row", { sel: ws === w.id }]} role="radio" aria-checked={ws === w.id} onclick={() => (ws = w.id)}><span class="grow">{w.name}</span>{#if ws === w.id}<Icon n="ok" />{/if}</button>{/each}</div>
         <h2>{t("new.agent")}</h2>
-        <div class="card" role="radiogroup" aria-label={t("new.agent")}>{#each opts.agents as a (a.id)}<button class="row" role="radio" aria-checked={agent === a.id} class:sel={agent === a.id} onclick={() => (agent = a.id)}><span class="ag">{ICON[a.id] ?? "◇"}</span><span class="grow">{a.name}</span>{#if agent === a.id}<Icon n="ok" />{/if}</button>{:else}<div class="row mute">{t("new.none")}</div>{/each}</div>
+        <div class="card" role="radiogroup" aria-label={t("new.agent")}>{#each opts.agents as a (a.id)}<button class={["row", { sel: agent === a.id }]} role="radio" aria-checked={agent === a.id} onclick={() => (agent = a.id)}><span class="ag">{ICON[a.id] ?? "◇"}</span><span class="grow">{a.name}</span>{#if agent === a.id}<Icon n="ok" />{/if}</button>{:else}<div class="row mute">{t("new.none")}</div>{/each}</div>
         {#if agent}<div class="card perm"><div class="row"><Icon n="lock" /><span class="grow">{t("new.perm", { p: opts.agents.find((a) => a.id === agent)?.permission || "default" })}<span class="mute block">{t("new.permsub")}</span></span></div></div>{/if}
       {/if}
     </div>
@@ -345,7 +349,7 @@
           <div class="bar">{#each ORDER as k}{#each { length: count(k) }}<i class={k}></i>{/each}{/each}</div>
           <div class="sum"><span class="blocked">{t("home.need", { n: count("blocked") })}</span><span class="working">{t("home.work", { n: count("working") })}</span><span class="done">{t("home.done", { n: count("done") })}</span><span class="mute">{t("home.idle", { n: count("idle") })}</span></div>
         {/if}
-        <div class:dim={!net.up}>
+        <div class={{ dim: !net.up }}>
           {#each need as p (p.id)}
             <div class="card need">
               <button class="top" onclick={() => go(`pane/${p.id}/chat`)}><span class="ag">{ICON[p.agent ?? ""] ?? "◇"}</span><span class="grow"><span class="b block cut">{p.title}</span><span class="mute">{[st?.names[p.ws], t(p.dialog?.question && !p.dialog.ask ? "home.asks" : "home.wants")].filter(Boolean).join(", ")}</span></span><span class="blocked small">{ago(p.at, now)}</span></button>
@@ -366,13 +370,15 @@
             <div class="card">{#each g.panes as p (p.id ?? p.key)}{@render item(p)}{/each}</div>
           {/each}
           {#if net.up && st && !st.panes.length}<p class="mute">{t("home.none", { m: cur?.name ?? "" })}</p>{/if}
+          <!-- room under the list, so "Obrolan baru" never covers the last row -->
+          {#if net.up && st?.write}<div class="under-fab"></div>{/if}
         </div>
       {/if}
     </div>
     {#if route === "" && net.up && st?.write}<button class="fab" onclick={() => go("new")}><Icon n="plus" />{t("home.new")}</button>{/if}
     <nav>
       {#each [["", "agent"], ["machines", "machine"], ["settings", "set"]] as [r, k]}
-        <button class:on={route === r} aria-current={route === r ? "page" : undefined} onclick={() => go(r, true)}><span><Icon n={k} /></span>{t(`tab.${k}`)}</button>
+        <button class={{ on: route === r }} aria-current={route === r ? "page" : undefined} onclick={() => go(r, true)}><span><Icon n={k} /></span>{t(`tab.${k}`)}</button>
       {/each}
     </nav>
   </div>
@@ -420,6 +426,7 @@
   nav span { display: grid; place-items: center; width: 60px; height: 30px; border-radius: 15px; }
   nav .on { color: var(--fg); font-weight: 600; }
   nav .on span { background: color-mix(in srgb, var(--pri) 30%, transparent); color: var(--blue); }
+  .under-fab { height: 80px; }
   .fab { position: fixed; right: 16px; bottom: calc(92px + env(safe-area-inset-bottom)); display: flex; align-items: center; gap: 10px; height: 56px; padding: 0 20px; border-radius: 16px; background: var(--pri); color: #fff; font-weight: 600; box-shadow: 0 4px 16px #0006; }
   .aim { align-items: center; justify-content: center; gap: 20px; padding: 24px; }
   .aim p { padding: 8px 14px; border-radius: 10px; background: #000a; color: #fff; }

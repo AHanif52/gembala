@@ -1,7 +1,7 @@
 <script lang="ts">
   // Settings > Gembala Mobile and Tailscale (Gembala.pen 129, 146, 147; FR-123, FR-124). Both read the same two states
   // from the daemon, so they are one component with two pages. Everything here is the UI channel's: a phone can't do it.
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { call } from "./daemon";
@@ -14,7 +14,7 @@
 
   type Phone = { id: string; name: string; since: number; seen: number; online: boolean };
   type Door = { on: boolean; open: boolean; busy: boolean; write: boolean; port: number; error: string | null; phones: Phone[]; invite: { url: string; qr: string[]; secs: number } | null; pending: { name: string; words: string[]; mac: boolean; phone: boolean } | null };
-  type Peer = { name: string; os: string; online: boolean; path: "" | "direct" | "relay" };
+  type Peer = { name: string; os: string; online: boolean; path: "" | "direct" | "relay"; ms?: number };
   type Ts = { state: "missing" | "stopped" | "login" | "on"; name?: string; ip?: string; user?: string; serve?: boolean; peers?: Peer[] };
 
   let door = $state<Door | null>(null);
@@ -46,12 +46,19 @@
       if (host === on) err = errText(String(e));
     }
   }
-  const check = () => act("tailscale.check");
+  // FR-124 (4): latency per device only on the Tailscale page, each time it is looked at
+  const check = () => act("tailscale.check", page === "tailscale" ? { ping: true } : {});
   /// a host is Linux: no Tailscale window to open there
   const mac = $derived(isMac && !on);
   const day = (s: number) => new Date(s * 1000).toLocaleDateString(loc(), { day: "numeric", month: "short", year: "numeric" });
   /** one path for the whole code: a run of dark modules per row */
   const qr = (rows: string[]) => rows.flatMap((r, y) => [...r.matchAll(/1+/g)].map((m) => `M${m.index} ${y}h${m[0].length}v1h-${m[0].length}z`)).join("");
+
+  // on open, and again when Gembala Mobile switches to the Tailscale page (same component): that one pings
+  $effect(() => {
+    void page;
+    untrack(() => void check());
+  });
 
   // a host that went away: back to this Mac
   $effect(() => {
@@ -77,7 +84,6 @@
       if (payload.event === "tailscale.changed") ts = payload.params;
     });
     void act("mobile.status");
-    void check();
     const tick = setInterval(() => (now = Date.now()), 1000);
     return () => {
       clearInterval(tick);
@@ -214,7 +220,7 @@
         {#each ts.peers as p}
           <div class="row" class:off={!p.online}>
             <span>{p.name}<small>{phoneOs(p.os) ? t("set.ts.phone") : p.os}</small></span>
-            <span class="state">{!p.online ? t("set.ts.offline") : p.path ? t(`set.ts.${p.path}`) : t("set.ts.online")}</span>
+            <span class="state">{!p.online ? t("set.ts.offline") : p.path ? t(`set.ts.${p.path}`) + (p.ms != null ? `, ${p.ms} ms` : "") : t("set.ts.online")}</span>
           </div>
         {/each}
       </section>
