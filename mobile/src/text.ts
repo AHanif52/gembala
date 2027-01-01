@@ -106,6 +106,7 @@ const T: Record<string, [string, string]> = {
   "new.perm": ["Mode izin: {p}", "Permission mode: {p}"],
   "new.permsub": ["Ikut setelan di komputer", "Follows the computer's setting"],
   "new.what": ["Mau dikerjain apa?", "What should it do?"],
+  "new.nows": ["Belum ada workspace di mesin ini. Bikin dulu dari aplikasi desktop.", "No workspaces on this machine yet. Make one in the desktop app."],
   "new.none": ["Nggak ada agent yang kepasang di sana.", "No agents are installed there."],
   "m.now": ["nyambung, {n} ms", "connected, {n} ms"],
   "m.off": ["putus", "disconnected"],
