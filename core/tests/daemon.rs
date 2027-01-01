@@ -4642,6 +4642,9 @@ fn fr123_phone_pairs_answers_and_is_revoked() {
     assert_eq!(p.call("start", json!({"ws": "w1", "agent": "sh", "text": "halo"}))["error"], "no_such_profile");
     ui.call("mobile.write", json!({"on": false}));
     assert_eq!(p.call("start", json!({"ws": "w1", "agent": "codex", "text": "halo"}))["error"], "view_only");
+    // reading the machine's load is not a write: a view-only phone gets it too
+    let s = p.call("stats", json!({}))["result"].clone();
+    assert!(s["ram"]["total"].as_u64().unwrap_or(0) > 0 && s["panes"].is_array(), "{s}");
 
     // revoked: the open connection ends now and the key is worth nothing
     let id = ui.call("mobile.status", json!({}))["result"]["phones"][0]["id"].clone();
