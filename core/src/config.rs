@@ -89,9 +89,9 @@ const NOTIFY: &[(&str, Kind)] = &[
 ];
 /// FR-80: Telegram bot; token and bound chat live in telegram.json, not here (SEC-36)
 const TELEGRAM: &[(&str, Kind)] = &[("away_idle_mins", Int(1, 120, 5)), ("snippet", Bool(true)), ("snippet_off", Names), ("lines", Int(1, 30, 30))];
-/// TECH 76.9: the one-time approval of Gembala's Codex hooks: their hashes from Codex, and the `gembala` they call (another
-/// path = another hash, so it's asked again)
-const CODEX: &[(&str, Kind)] = &[("hooks_trusted", Names), ("hooks_exe", Str(""))];
+/// TECH 76.9: the one-time approval of Gembala's Codex hooks: their hashes from Codex, the `gembala` they call (another
+/// path = another hash, so it's asked again), and when (unix seconds, shown in Settings)
+const CODEX: &[(&str, Kind)] = &[("hooks_trusted", Names), ("hooks_exe", Str("")), ("hooks_at", Int(0, i64::MAX, 0))];
 /// FR-82: check GitHub for a newer release (the only network use besides the Telegram bot)
 const UPDATE: &[(&str, Kind)] = &[("check", Bool(true))];
 /// FR-74: Pengaturan › Harness. Defaults for recipes that leave a value out (SEC-30 caps still apply) and the harness

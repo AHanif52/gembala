@@ -187,14 +187,17 @@
   let form = $state<Form | null>(null);
   // TECH 76.9 (pen 187): Gembala's Codex hooks, allowed once for every Codex pane (Chat and Terminal)
   let codexHooks = $state("");
+  let codexAt = $state(0);
   let codexErr = $state("");
   $effect(() => {
-    if (form?.agent === "codex") call("codex.hooks", {}).then((r: { state: string }) => (codexHooks = r.state), () => {});
+    if (form?.agent === "codex") call("codex.hooks", {}).then((r: { state: string; at: number }) => ((codexHooks = r.state), (codexAt = r.at)), () => {});
   });
   async function setCodexHooks(on: boolean) {
     codexErr = "";
     try {
-      codexHooks = (await call("codex.hooks", { on })).state;
+      const r = await call("codex.hooks", { on });
+      codexHooks = r.state;
+      codexAt = r.at;
     } catch (e) {
       codexErr = errText(e);
     }
@@ -891,19 +894,21 @@
 {/snippet}
 
 {#snippet codexChat()}
+  {@const on = codexHooks === "on"}
   <h4>Gembala Chat</h4>
   <section>
     <div class="row">
-      <span class="grow">{t("set.prof.codexHooks")}<small>{t("set.prof.codexHooksSub")}</small></span>
-      {#if codexHooks === "on"}
+      <span class="grow">{t("set.prof.codexHooks")}<small>{on ? t("set.prof.codexHooksSub", { date: new Date(codexAt * 1000).toLocaleDateString(loc(), { day: "numeric", month: "short" }) }) : t("set.prof.codexHooksSubOff")}</small></span>
+      {#if on}
         <span class="ok">✓ {t("set.prof.codexHooksOn")}</span>
         <button class="mini danger" onclick={() => setCodexHooks(false)}>{t("set.prof.codexHooksOff")}</button>
       {:else if codexHooks}
+        <span class="m">{t("set.prof.codexHooksOffState")}</span>
         <button class="mini pri" onclick={() => setCodexHooks(true)}>{t("chat.codexAllow")}</button>
       {/if}
     </div>
   </section>
-  <p class="note">{codexErr || t("set.prof.codexHooksNote")}</p>
+  <p class="note">{codexErr || t(codexHooks === "on" ? "set.prof.codexHooksNote" : "set.prof.codexHooksNoteOff")}</p>
 {/snippet}
 
 {#snippet caps(text: string)}
