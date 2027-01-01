@@ -212,3 +212,43 @@ jobs:
       - name: Remove keystore
         if: always() && steps.key.outputs.ok == 'true'
         run: rm -f "$RUNNER_TEMP/upload.jks" mobile/src-tauri/gen/android/keystore.properties
+  linux-deb:
+    # FR-98 stage 6 (Linux part): the desktop app as .deb for both architectures, built like ci.yml's bundle job.
+    # Off until the owner sets the repository variable RELEASE_LINUX_DESKTOP to true: when to ship Linux is theirs
+    # (PLAN-LINUX-WINDOWS.md section 7). Runs after the release exists, so the macOS release never waits on it.
+    if: vars.RELEASE_LINUX_DESKTOP == 'true'
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-22.04-arm] # 22.04: glibc old enough for newer distros
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: write # upload to this repository's release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev libxdo-dev libssl-dev file
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Build
+        working-directory: ui
+        run: npm ci --ignore-scripts && npm run tauri build -- --bundles deb
+      - name: Check .deb contents
+        run: scripts/deb-check.sh contents target/release/bundle/deb/*.deb
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd target/release/bundle/deb
+          for f in *.deb; do sha256sum "$f" > "$f.sha256"; done
+          have=$(gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          for f in *.deb *.deb.sha256; do
+            printf '%s\n' "$have" | grep -qxF "$f" || gh release upload "$GITHUB_REF_NAME" "$f" -R "$GITHUB_REPOSITORY"
+          done
