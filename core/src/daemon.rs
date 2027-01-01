@@ -288,6 +288,8 @@ struct Sub {
 static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
 
 struct State {
+    /// this state's own Arc, for paths that hold only `&State` and must start a structured run (TECH 76.8)
+    me: std::sync::Weak<State>,
     panes: Mutex<HashMap<u64, Arc<Pane>>>,
     /// Held (read) from a terminal pane's spawn until it is in `panes`. Taken before `panes`, never while holding it.
     starting: RwLock<()>,
@@ -419,7 +421,10 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
     if ui_name.is_none() {
         eprintln!("kanal UI: tanpa Landlock scope (kernel < 6.12); lewat socket ber-path + rahasia");
     }
-    let st = Arc::new(State {
+    let boot = new_secret()?[..16].to_string();
+    let exe = std::env::current_exe()?.to_string_lossy().into_owned();
+    let st = Arc::new_cyclic(|me| State {
+        me: me.clone(),
         panes: Mutex::default(),
         starting: RwLock::default(),
         next: AtomicU64::new(1),
@@ -436,11 +441,11 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
         accounts: Mutex::default(),
         addons: Mutex::default(),
         agents: Mutex::new(Value::Null),
-        boot: new_secret()?[..16].to_string(),
+        boot,
         agy_sessions: Mutex::new(structured::SessionCatalog::load(config::path().with_file_name("agy-sessions.json"))),
         omp_titles: Mutex::default(),
         hooks: profile::Hooks {
-            exe: std::env::current_exe()?.to_string_lossy().into_owned(),
+            exe,
             dir: config::path().with_file_name("hooks"),
         },
         engine: Mutex::default(),
@@ -2887,7 +2892,10 @@ fn model_effort(p: &Value) -> Result<(&str, &str), &'static str> {
 
 /// Decision facts are re-read every time (SEC-28). `counted` = rate already counted on receipt.
 fn facts_for<'a>(st: &State, m: &bus::Msg, to: &'a Pane, from_ws: &str, want_queue: bool, approved: bool, counted: bool) -> Result<msg::Facts<'a>, &'static str> {
-    let terminal = to.messaging()?;
+    // TECH 76.8: a structured pane takes messages too; its state comes from its run, not a screen
+    let terminal = to.terminal().ok();
+    let structured = structured::msg_state(to);
+    if terminal.is_none() && structured.is_none() { return Err("unsupported_kind"); }
     if m.is_reply && to.agent_name().is_none() { return Err("target_shell"); }
     // SEC-5 exceptions to "confirm" (BRD 11 Nov 2026): the harness to a pane it drives (the recipe was approved, SEC-27),
     // and an owner to the helper it opened through an approved card (FR-75). Rate, hop, deny and pause still apply.
@@ -2907,10 +2915,16 @@ fn facts_for<'a>(st: &State, m: &bus::Msg, to: &'a Pane, from_ws: &str, want_que
     let mut eng = st.engine.lock().unwrap();
     let typing = to.typed_at.lock().unwrap().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(3));
     Ok(msg::Facts {
-        target_status: match *to.status.lock().unwrap() { _ if limit_active(to) => "working", "" => "unknown", "blocked" if m.is_reply => "working", status => status },
-        stable_for: to.status_at.lock().unwrap().elapsed(),
+        target_status: match *to.status.lock().unwrap() { _ if let Some((s, _)) = structured => s, _ if limit_active(to) => "working", "" => "unknown", "blocked" if m.is_reply => "working", status => status },
+        // a structured run's state is exact (no screen settling), so it counts as settled at once
+        stable_for: if structured.is_some() { msg::STABLE } else { to.status_at.lock().unwrap().elapsed() },
         // SEC-5: skip-permission flags from the profile are set when the pane is created; one typed in the pane is read from the process arguments
-        policy: msg::effective_policy(*to.policy.lock().unwrap(), &pty::busy(&terminal.master, terminal.sid).map(|(pid, _)| pty::args_of(pid)).unwrap_or_default()),
+        // TECH 76.8: a structured pane on wide access (yolo) counts as skipping permissions: the user confirms
+        policy: match (terminal, structured) {
+            (Some(t), _) => msg::effective_policy(*to.policy.lock().unwrap(), &pty::busy(&t.master, t.sid).map(|(pid, _)| pty::args_of(pid)).unwrap_or_default()),
+            (None, Some((_, true))) if *to.policy.lock().unwrap() == msg::Policy::Auto => msg::Policy::Confirm,
+            _ => *to.policy.lock().unwrap(),
+        },
         same_workspace: m.is_reply || *to.workspace.lock().unwrap() == from_ws,
         paused: eng.paused,
         muted: eng.muted.contains(&m.to),
@@ -3079,7 +3093,7 @@ fn try_send(st: &State, m: bus::Msg, want_queue: bool, approved: bool) -> Value 
     let Some(to) = to else {
         return reject(st, &m, "target_gone");
     };
-    if to.messaging().is_err() { return reject(st, &m, "unsupported_kind"); }
+    if to.messaging().is_err() && structured::msg_state(&to).is_none() { return reject(st, &m, "unsupported_kind"); }
     let facts = match facts_for(st, &m, &to, &from_ws, want_queue, approved, approved) {
         Ok(facts) => facts,
         Err(reason) => return reject(st, &m, reason),
@@ -3162,7 +3176,7 @@ fn send_now(st: &State, q: bus::Queued) -> Value {
 
 /// SEC-7/8: origin label + bracketed paste + one Enter, written to the target PTY.
 fn deliver(st: &State, m: &bus::Msg, to: &Pane) -> bool {
-    let Ok(terminal) = to.terminal() else { record(st, "rejected", m, Some("unsupported_kind")); return false };
+    let Ok(terminal) = to.terminal() else { return structured_deliver(st, m) };
     // FR-90: a message the delivery loop is typing now is on disk as "maybe arrived" before the first byte goes out
     if st.engine.lock().unwrap().limbo.is_some() {
         outbox_save(st);
@@ -3202,6 +3216,34 @@ fn deliver(st: &State, m: &bus::Msg, to: &Pane) -> bool {
         record(st, "rejected", m, Some("io"));
         false
     }
+}
+
+/// TECH 76.8: a message to a structured pane starts one run with the labeled text. The label carries no id: the agent
+/// has no `gembala reply` there, its final answer goes back by itself (`structured_done`). `requestId` = the message id,
+/// so a retry is the same run, and the run's end knows which message it answers.
+fn structured_deliver(st: &State, m: &bus::Msg) -> bool {
+    let from = if m.tag.edited { format!("{} · edited by user", m.from_name) } else { m.from_name.clone() };
+    let label = if m.tag.kind == bus::Kind::Note { "note from" } else { "from" };
+    let prompt = format!("[Gembala · {label} {from}]\n{}", m.body);
+    let r = st.me.upgrade().ok_or("io").and_then(|arc| structured::run(&arc, &json!({"pane": m.to, "requestId": m.id, "prompt": prompt})));
+    record(st, if r.is_ok() { "sent" } else { "rejected" }, m, r.as_ref().err().copied());
+    r.is_ok()
+}
+
+/// TECH 76.8: the end of a structured run answers the message that started it, and only that one (OpenBot
+/// `relayAgentResult`, no guessing the newest request like `auto_reply`): its final text as the pane's reply, or, when the
+/// run ended without one, an answer from Gembala like `close_answer` (the sender's `wait --reply` ends either way).
+/// A run the user started (`requestId` not an open request) answers nobody.
+fn structured_done(st: &State, id: u64, request: Option<String>, done: bool) {
+    let (Some(req), Some(st)) = (request, st.me.upgrade()) else { return };
+    let Some(m) = st.engine.lock().unwrap().open_requests(id, Duration::from_secs(86_400)).into_iter().find(|m| m.id == req).cloned() else { return };
+    let Some(pane) = st.panes.lock().unwrap().get(&id).cloned() else { return };
+    let answer: String = structured::last_answer(&pane).chars().take(4000).collect();
+    if done && !answer.trim().is_empty() && pane_method(&st, id, "reply", &json!({"msg_id": req, "body": answer})).is_ok() {
+        return;
+    }
+    close_answer(&st, &m, format!("{} ended without an answer (the run failed or was cancelled)", m.to_name));
+    group_end(&st, &req, "no_answer");
 }
 
 fn unix_now() -> i64 {
@@ -3394,7 +3436,7 @@ fn deliver_loop(st: Arc<State>) {
             // FR-125: on a host any message can be the one that woke its pane, so all of them wait
             let opening = (q.approved || st.headless) && (to.helper_of.lock().unwrap().is_some() || to.started.elapsed() < Duration::from_secs(120));
             let up = to.started.elapsed();
-            let ready = to.hooked.load(Ordering::Relaxed) || up >= HELPER_MAX || (up >= HELPER_GRACE && to.last_out.lock().unwrap().elapsed() >= HELPER_QUIET);
+            let ready = to.hooked.load(Ordering::Relaxed) || to.terminal().is_err() || up >= HELPER_MAX || (up >= HELPER_GRACE && to.last_out.lock().unwrap().elapsed() >= HELPER_QUIET);
             if opening && !ready {
                 requeue(q);
                 continue;
@@ -3519,7 +3561,9 @@ impl Drop for ReplyWait<'_> {
 }
 
 fn pane_method_connected(st: &Arc<State>, me: u64, method: &str, p: &Value, connection: Option<&UnixStream>) -> Res {
-    st.panes.lock().unwrap().get(&me).ok_or("not_a_pane")?.messaging()?;
+    // TECH 76.8: a structured pane never reaches the pane channel (no token); the daemon replies for it at the end of a run
+    let pane = st.panes.lock().unwrap().get(&me).cloned().ok_or("not_a_pane")?;
+    if !(method == "reply" && structured::msg_state(&pane).is_some()) { pane.messaging()?; }
     let my_name = st.panes.lock().unwrap().get(&me).map(|x| x.name.lock().unwrap().clone()).ok_or("not_a_pane")?;
     let my_ws = st.workspace_of(me);
     // SEC-21: read/wait only within the same workspace; shell panes only when the user allows it
@@ -3603,7 +3647,7 @@ fn pane_method_connected(st: &Arc<State>, me: u64, method: &str, p: &Value, conn
                 }
             };
             let Some((to_id, to)) = found else { return ask_open(st, me, &my_name, &my_ws, name, p) };
-            to.messaging()?;
+            if structured::msg_state(&to).is_none() { to.messaging()?; }
             if to_id == me {
                 return Err("bad_params");
             }

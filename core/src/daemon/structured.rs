@@ -362,6 +362,36 @@ pub(super) fn attach(st: &State, p: &Value, conn: u64, tx: &SyncSender<String>, 
     Ok(json!({"epoch":st.boot, "snapshot":d.snapshot, "throughSeq":d.seq, "gap":gap, "events":replay}))
 }
 
+/// TECH 76.8: what a message decides on: `working` while a run goes, else the pane's last state (a fresh pane = idle),
+/// and whether access is wide (yolo). `None` = not a structured pane.
+pub(super) fn msg_state(pane: &super::Pane) -> Option<(&'static str, bool)> {
+    let cc = backend(pane).ok()?;
+    if cc.closed.load(Ordering::Acquire) { return None; }
+    let busy = cc.data.lock().unwrap().active;
+    let wide = cc.access.lock().unwrap().mode == "yolo";
+    let s = *pane.status.lock().unwrap();
+    Some((if busy { "working" } else if matches!(s, "done" | "idle") { s } else { "idle" }, wide))
+}
+
+/// TECH 76.8: the last run's answer: the agent's text after the last prompt, redacted like the phone's chat
+pub(super) fn last_answer(pane: &super::Pane) -> String {
+    let Ok(Value::Array(rows)) = chat(pane) else { return String::new() };
+    let start = rows.iter().rposition(|r| r["who"] == "me").map_or(0, |i| i + 1);
+    rows[start..].iter().filter(|r| r["who"] == "agent").filter_map(|r| r["text"].as_str()).collect::<Vec<_>>().join("\n\n")
+}
+
+/// the pane's status through the daemon's `set_status` (pane.status event, Telegram, phone); never with `data` locked, since
+/// Telegram's done card reads the conversation. agy starts with no status (`make_pane`), which `set_status` would skip.
+fn set_status(st: &State, id: u64, pane: &super::Pane, status: &'static str) {
+    { let mut s = pane.status.lock().unwrap(); if s.is_empty() { *s = "idle"; } }
+    super::set_status(st, id, pane, status, None);
+}
+
+/// the request id of the run that just ended (a message id when a message started it)
+fn ended_request(d: &Data) -> Option<String> {
+    d.requests.iter().find(|(_, run)| *run == d.run_id).map(|(req, _)| req.clone())
+}
+
 /// FR-123: the conversation as plain rows for the phone: each run's prompt, then the agent's text and tool names
 pub(super) fn chat(pane: &super::Pane) -> Res {
     let d = backend(pane)?.data.lock().unwrap();
@@ -488,7 +518,7 @@ pub(super) fn run(st: &Arc<State>, p: &Value) -> Res {
     d.requests.push_back((request.into(), run_id.clone()));
     d.emit(&st.boot, id, "state", json!({"state":"working", "access": access_state(yolo, plan)}));
     drop(d);
-    *pane.status.lock().unwrap() = "working";
+    set_status(st, id, &pane, "working");
     let state = st.clone(); let running = pane.clone();
     *worker = Some(thread::spawn(move || pump(&state, id, &running, child)));
     Ok(json!({"runId":run_id}))
@@ -622,7 +652,7 @@ fn run_omp(st: &Arc<State>, id: u64, pane: &Arc<super::Pane>, request: &str, pro
         json!({"state":"working", "access":mode}),
     );
     drop(d);
-    *pane.status.lock().unwrap() = "working";
+    set_status(st, id, pane, "working");
     tx.send(OmpCommand::Run {
         run_id: run_id.clone(),
         prompt: prompt.into(),
@@ -957,8 +987,10 @@ fn omp_pump(
                                         "state",
                                         json!({"state":state, "exitCode":exit_code}),
                                     );
-                                    *pane.status.lock().unwrap() =
-                                        if state == "done" { "done" } else { "idle" };
+                                    let request = ended_request(&d);
+                                    drop(d);
+                                    set_status(&st, id, &pane, if state == "done" { "done" } else { "idle" });
+                                    super::structured_done(&st, id, request, state == "done");
                                     let key = format!("g{}", line_id + 1);
                                     let _ = omp_command(
                                         &mut child,
@@ -1027,7 +1059,10 @@ fn omp_pump(
             "state",
             json!({"state":state,"exitCode":null}),
         );
-        *pane.status.lock().unwrap() = "idle";
+        let request = ended_request(&d);
+        drop(d);
+        set_status(&st, id, &pane, "idle");
+        super::structured_done(&st, id, request, false);
     }
 }
 
@@ -1626,7 +1661,10 @@ fn pump(st: &State, id: u64, pane: &super::Pane, mut child: Child) {
     d.active = false;
     cc.pid.store(0, Ordering::Release);
     d.emit(&st.boot, id, "state", json!({"state":state,"exitCode":code}));
-    *pane.status.lock().unwrap() = if state == "done" { "done" } else { "idle" };
+    let request = ended_request(&d);
+    drop(d);
+    set_status(st, id, pane, if state == "done" { "done" } else { "idle" });
+    super::structured_done(st, id, request, state == "done");
 }
 
 #[cfg(test)]
@@ -1634,7 +1672,8 @@ mod tests {
     use super::*;
 
     fn state() -> Arc<State> {
-        Arc::new(State {
+        Arc::new_cyclic(|me| State {
+            me: me.clone(),
             panes: Mutex::default(), starting: Default::default(), next: AtomicU64::new(1), secret: None, headless: false, pairs: Mutex::default(), ui_req: None,
             pane_sock: String::new(), ui_clients: AtomicUsize::new(0), ui_txs: Mutex::default(),
             ui_next: AtomicU64::new(1), config: Mutex::new(Value::Null),
@@ -1798,11 +1837,14 @@ mod tests {
     fn telegram_remote_and_harness_capability_guards() {
         let st = state(); let (id, pane) = pane(&st);
         assert_eq!(pane.terminal().err(), Some("wrong_kind"));
-        assert_eq!(telegram::checked_target(Some((id, pane.clone())), "no_pane").err(), Some("unsupported_kind"));
+        // TECH 76.8: the phone and the harness reach a structured pane; its own pane channel stays closed
+        assert!(telegram::checked_target(Some((id, pane.clone())), "no_pane").is_ok());
         assert_eq!(pane_method(&st, id, "send", &json!({})).unwrap_err(), "unsupported_kind");
-        assert_eq!(runner::method(&st, "harness.start", &json!({"from_pane":id})).unwrap_err(), "unsupported_kind");
+        assert_ne!(runner::method(&st, "harness.preflight", &json!({"from_pane":id})).err(), Some("unsupported_kind"));
+        assert_eq!(runner::method(&st, "harness.start", &json!({"pane":id})).unwrap_err(), "unsupported_kind");
         let m = bus::Msg { id:"test".into(), from:0, from_name:"remote".into(), to:id, to_name:"commandcode-1".into(), body:"do not execute".into(), reply_to:None, hop:0, is_reply: false, at:std::time::SystemTime::now(), tag: Default::default() };
-        assert_eq!(try_send(&st, m, true, true)["reason"], "unsupported_kind");
+        // TECH 76.8: structured panes take messages now; the usual rules still apply first (other workspace = refused)
+        assert_eq!(try_send(&st, m, true, true)["reason"], "acl_denied");
         assert!(backend(&pane).unwrap().data.lock().unwrap().requests.is_empty());
     }
 
