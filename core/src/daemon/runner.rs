@@ -986,9 +986,7 @@ fn pane_cwd(st: &State, p: &Value) -> Option<PathBuf> {
     if let Some(c) = p["cwd"].as_str().filter(|c| c.starts_with('/')) {
         return Some(PathBuf::from(c));
     }
-    let f = st.pane(&json!({"pane": p["from_pane"]})).ok()?;
-    let pid = pty::busy(&f.terminal().ok()?.master, f.terminal().ok()?.sid).map_or(f.terminal().ok()?.sid, |(pid, _)| pid);
-    pty::cwd_of(pid).or_else(|| pty::cwd_of(f.terminal().ok()?.sid))
+    st.pane(&json!({"pane": p["from_pane"]})).ok()?.cwd()
 }
 
 fn item(check: &str, ok: bool, blocking: bool, detail: impl ToString) -> Value {
@@ -1038,7 +1036,9 @@ pub fn preflight(st: &State, p: &Value) -> Result<(Vec<Value>, Option<recipe::Re
 pub fn method(st: &Arc<State>, m: &str, p: &Value) -> Res {
     for field in ["pane", "from_pane"] {
         if let Some(id) = p[field].as_u64() {
-            st.pane(&json!({"pane":id}))?.messaging()?;
+            let pane = st.pane(&json!({"pane":id}))?;
+            // TECH 76.8: a run can start from a structured pane (its folder); stage panes stay terminal ones
+            if !(field == "from_pane" && super::structured::msg_state(&pane).is_some()) { pane.messaging()?; }
         }
     }
     match m {

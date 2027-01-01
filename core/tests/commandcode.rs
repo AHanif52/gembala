@@ -50,6 +50,9 @@ elif p.startswith('exit:'):
     code = int(p.split(':')[1])
     result('max_turns' if code == 8 else 'error')
     sys.exit(code)
+elif p.endswith('\nfail'):
+    result('error')
+    sys.exit(1)
 elif p == 'mismatch':
     result()
     sys.exit(3)
@@ -246,7 +249,8 @@ fn terminal_operations_and_untrusted_flags_are_rejected() {
         assert_eq!(c.call(method, params)["error"]["code"], "wrong_kind", "{method}");
     }
     assert_eq!(c.call("cc.run", json!({"pane":pane,"requestId":"flags","prompt":"x","yolo":true}))["error"]["code"], "bad_params");
-    assert_eq!(c.call("harness.preflight", json!({"from_pane":pane}))["error"]["code"], "unsupported_kind");
+    // TECH 76.8: a harness run can start from a structured pane's folder
+    assert_ne!(c.call("harness.preflight", json!({"from_pane":pane}))["error"]["code"], "unsupported_kind");
     assert!(!d.dir.join("pid").exists());
     for prompt in ["--yolo", "--tools-all", "$(touch injected)"] {
         assert!(c.run(pane, prompt, prompt)["result"]["runId"].is_string());
@@ -257,6 +261,26 @@ fn terminal_operations_and_untrusted_flags_are_rejected() {
     }
     assert!(!d.dir.join("injected").exists());
     // A terminal pane authenticates via token on the pane channel; cc.* stays UI-only.
+    let (terminal, mut remote) = remote(&d, &mut c);
+    // TECH 76.8: a message starts a run; the run's final answer comes back as the reply to that message
+    let sent = remote.call("send", json!({"to":"commandcode-1","body":"tolong cek"}));
+    assert_eq!(sent["result"]["result"], "accepted", "{sent}");
+    let id = sent["result"]["id"].as_str().unwrap().to_string();
+    let reply = remote.call("wait", json!({"reply":id, "timeout_ms":10_000}));
+    assert_eq!(reply["result"]["reply"]["body"], "Halo 🌱", "{reply}");
+    let args: Vec<String> = serde_json::from_str(&std::fs::read_to_string(d.dir.join("argv.json")).unwrap()).unwrap();
+    assert!(args.iter().any(|a| a.starts_with("--print=[Gembala · from ") && a.ends_with("]\ntolong cek")), "{args:?}");
+    for method in ["read", "wait"] {
+        assert_eq!(remote.call(method, json!({"target":"commandcode-1"}))["error"]["code"], "unsupported_kind", "{method}");
+    }
+    for method in ["cc.create","cc.run","cc.attach","cc.detach","cc.cancel","cc.sessions","cc.resume","cc.access"] {
+        assert_eq!(remote.call(method, json!({"pane":pane}))["error"]["code"], "not_allowed", "{method}");
+    }
+    c.call("pane.close", json!({"pane":terminal}));
+}
+
+/// a shell pane in workspace "test" on the pane channel, authenticated with its own token
+fn remote(d: &Daemon, c: &mut Client) -> (Value, Client) {
     let terminal = c.call("pane.create", json!({"profile":"shell", "cmd":"printf '%s' \"$GEMBALA_TOKEN\" > remote-token; sleep 60", "cwd":d.dir, "workspace":"test"}))["result"]["pane"].clone();
     let start = Instant::now();
     let token = loop {
@@ -265,14 +289,55 @@ fn terminal_operations_and_untrusted_flags_are_rejected() {
         std::thread::sleep(Duration::from_millis(10));
     };
     let socket = UnixStream::connect(d.dir.join("pane.sock")).unwrap();
-    socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    socket.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     let mut remote = Client { r:BufReader::new(socket.try_clone().unwrap()), w:socket, id:0, events:Vec::new() };
     assert!(remote.call("hello", json!({"proto":1,"token":token}))["result"].is_object());
-    for method in ["send", "read", "wait"] {
-        assert_eq!(remote.call(method, json!({"to":"commandcode-1","target":"commandcode-1","body":"x"}))["error"]["code"], "unsupported_kind", "{method}");
+    (terminal, remote)
+}
+
+fn wait_pid_file(d: &Daemon) {
+    let start = Instant::now();
+    while !d.dir.join("pid").exists() { assert!(start.elapsed() < Duration::from_secs(5)); std::thread::sleep(Duration::from_millis(10)); }
+}
+
+#[test]
+fn messages_wait_for_the_run_and_each_answers_its_own_request() {
+    let d = start("msgq"); let mut c = Client::ui(&d); let pane = c.create(&d);
+    let (terminal, mut remote) = remote(&d, &mut c);
+    // busy with the user's own run: a message waits (never steers), the user's run answers nobody
+    let run = c.run(pane, "user", "slow")["result"]["runId"].clone();
+    wait_pid_file(&d);
+    let first = remote.call("send", json!({"to":"commandcode-1","body":"satu","queue":true}));
+    assert_eq!(first["result"]["result"], "queued", "{first}");
+    let second = remote.call("send", json!({"to":"commandcode-1","body":"dua","queue":true}));
+    assert_eq!(second["result"]["result"], "queued", "{second}");
+    c.call("cc.cancel", json!({"pane":pane,"runId":run}));
+    for sent in [&first, &second] {
+        let id = sent["result"]["id"].as_str().unwrap();
+        let reply = remote.call("wait", json!({"reply":id, "timeout_ms":15_000}));
+        assert_eq!(reply["result"]["reply"]["body"], "Halo 🌱", "{reply}");
     }
-    for method in ["cc.create","cc.run","cc.attach","cc.detach","cc.cancel","cc.sessions","cc.resume","cc.access"] {
-        assert_eq!(remote.call(method, json!({"pane":pane}))["error"]["code"], "not_allowed", "{method}");
+    // a run that fails answers with a note from Gembala, not a reply from the agent
+    let failed = remote.call("send", json!({"to":"commandcode-1","body":"fail"}));
+    let note = remote.call("wait", json!({"reply":failed["result"]["id"], "timeout_ms":15_000}));
+    assert_eq!(note["result"]["reply"]["from"], "gembala", "{note}");
+    let snapshot = c.finish(pane)["snapshot"].clone();
+    let prompts: Vec<&str> = snapshot["runs"].as_array().unwrap().iter().filter_map(|r| r["prompt"].as_str()).collect();
+    assert_eq!(prompts[1..], ["[Gembala · from shell-1]\nsatu", "[Gembala · from shell-1]\ndua", "[Gembala · from shell-1]\nfail"], "{snapshot}");
+    // closed while a message waits: refused once, typed nowhere
+    std::fs::remove_file(d.dir.join("pid")).unwrap();
+    c.run(pane, "user2", "slow");
+    wait_pid_file(&d);
+    let late = remote.call("send", json!({"to":"commandcode-1","body":"tiga","queue":true}));
+    assert_eq!(late["result"]["result"], "queued", "{late}");
+    assert_eq!(c.call("msg.list", json!({}))["result"]["queued"][0]["body"], "tiga");
+    assert!(c.call("pane.close", json!({"pane":pane}))["result"].is_object());
+    let gone = remote.call("wait", json!({"reply":late["result"]["id"], "timeout_ms":15_000, "while_working":true}));
+    assert_eq!(gone["result"]["gone"], true, "{gone}");
+    let start = Instant::now();
+    while !c.call("msg.list", json!({}))["result"]["queued"].as_array().unwrap().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(5), "queued message outlived its pane");
+        std::thread::sleep(Duration::from_millis(50));
     }
     c.call("pane.close", json!({"pane":terminal}));
 }
