@@ -343,6 +343,21 @@ fn messages_wait_for_the_run_and_each_answers_its_own_request() {
 }
 
 #[test]
+fn a_message_whose_run_cannot_start_is_answered() {
+    let d = start("msgfail"); let mut c = Client::ui(&d);
+    let sub = d.dir.join("gone");
+    std::fs::create_dir(&sub).unwrap();
+    assert_eq!(c.call("cc.create", json!({"workspace":"test", "cwd":sub, "profile":"commandcode"}))["result"]["name"], "commandcode-1");
+    let (terminal, mut remote) = remote(&d, &mut c);
+    std::fs::remove_dir(&sub).unwrap();
+    let sent = remote.call("send", json!({"to":"commandcode-1","body":"halo"}));
+    let answer = remote.call("wait", json!({"reply":sent["result"]["id"], "timeout_ms":5_000}));
+    assert_eq!(answer["result"]["reply"]["from"], "gembala", "{answer}");
+    assert!(answer["result"]["reply"]["body"].as_str().unwrap().contains("could not start a run: bad_dir"), "{answer}");
+    c.call("pane.close", json!({"pane":terminal}));
+}
+
+#[test]
 fn ring_eviction_preserves_reduced_snapshot() {
     let d = start("ring"); let mut c = Client::ui(&d); let pane = c.create(&d);
     c.run(pane, "large", "ring");

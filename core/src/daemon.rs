@@ -3162,7 +3162,11 @@ fn send_now(st: &State, q: bus::Queued) -> Value {
         f.stable_for = msg::STABLE;
     }
     match msg::decide(&f) {
-        msg::Decision::Send if deliver(st, &q.msg, &to) => json!({"result": "delivered", "id": q.msg.id}),
+        // TECH 76.8: a structured pane that turned busy meanwhile put it back in the queue itself
+        msg::Decision::Send if deliver(st, &q.msg, &to) => {
+            let again = st.engine.lock().unwrap().queues.get(&id).is_some_and(|x| x.iter().any(|x| x.msg.id == q.msg.id));
+            json!({"result": if again { "queued" } else { "delivered" }, "id": q.msg.id})
+        }
         msg::Decision::Send => json!({"result": "stored", "reason": "io", "id": q.msg.id}),
         msg::Decision::Queue => back(q, "target_busy"),
         msg::Decision::Confirm => {
@@ -3225,9 +3229,22 @@ fn structured_deliver(st: &State, m: &bus::Msg) -> bool {
     let from = if m.tag.edited { format!("{} · edited by user", m.from_name) } else { m.from_name.clone() };
     let label = if m.tag.kind == bus::Kind::Note { "note from" } else { "from" };
     let prompt = format!("[Gembala · {label} {from}]\n{}", m.body);
-    let r = st.me.upgrade().ok_or("io").and_then(|arc| structured::run(&arc, &json!({"pane": m.to, "requestId": m.id, "prompt": prompt})));
-    record(st, if r.is_ok() { "sent" } else { "rejected" }, m, r.as_ref().err().copied());
-    r.is_ok()
+    match st.me.upgrade().ok_or("io").and_then(|arc| structured::run(&arc, &json!({"pane": m.to, "requestId": m.id, "prompt": prompt}))) {
+        Ok(_) => { record(st, "sent", m, None); true }
+        // the user started a run between the decision and here: back to the head of the queue, like `target_busy`. It
+        // got here through `decide`, so a confirm (if any) is already behind it
+        Err("busy") => {
+            st.engine.lock().unwrap().queues.entry(m.to).or_default().push_front(bus::Queued { msg: m.clone(), since: std::time::Instant::now(), approved: true });
+            record(st, "queued", m, None);
+            true
+        }
+        // the run can't start (spawn_failed, bad_dir, io): the request ends here, so the sender's `wait --reply` does too
+        Err(e) => {
+            if !m.is_reply { close_answer(st, m, format!("{} could not start a run: {e}", m.to_name)); }
+            record(st, "rejected", m, Some(e));
+            false
+        }
+    }
 }
 
 /// TECH 76.8: the end of a structured run answers the message that started it, and only that one (OpenBot

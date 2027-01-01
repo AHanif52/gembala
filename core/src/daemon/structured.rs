@@ -1849,6 +1849,17 @@ mod tests {
     }
 
     #[test]
+    fn a_message_that_meets_a_run_the_user_just_started_goes_back_to_the_queue() {
+        let st = state(); let (id, pane) = pane(&st);
+        backend(&pane).unwrap().data.lock().unwrap().active = true;
+        let m = bus::Msg { id:"race".into(), from:0, from_name:"remote".into(), to:id, to_name:"commandcode-1".into(), body:"x".into(), reply_to:None, hop:0, is_reply: false, at:std::time::SystemTime::now(), tag: Default::default() };
+        assert!(super::super::deliver(&st, &m, &pane));
+        let eng = st.engine.lock().unwrap();
+        let q = eng.queues.get(&id).unwrap();
+        assert!(q.len() == 1 && q[0].msg.id == "race" && q[0].approved);
+    }
+
+    #[test]
     fn unsafe_profile_and_invalid_directory_fail_before_spawn() {
         let st = state();
         let p = json!({"workspace":"test", "cwd":std::env::temp_dir(), "profile":"commandcode"});
