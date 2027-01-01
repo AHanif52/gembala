@@ -23,8 +23,9 @@
     ontelegram: () => void;
     ontheme: () => void;
     onsettings: () => void;
+    compact?: boolean; // FR-129 Ringkas (pen 197): one ring and its percent, no theme button
   };
-  let { rows, installed, accounts, active, simple, tg, unseen, bell, dark, showHint, resetHints, onbell, ontelegram, ontheme, onsettings, narrow = false }: FootProps & { narrow?: boolean } = $props();
+  let { rows, installed, accounts, active, simple, tg, unseen, bell, dark, showHint, resetHints, onbell, ontelegram, ontheme, onsettings, narrow = false, compact = false }: FootProps & { narrow?: boolean } = $props();
 
   const HINT_KEY = "gembala.hint.usage";
   let hint = $state((() => { try { return localStorage.getItem(HINT_KEY) !== "done"; } catch { return true; } })());
@@ -47,7 +48,7 @@
     previous = ordered.map((r) => r.key);
     return ordered;
   });
-  const shown = $derived(rings.slice(0, simple || narrow ? 1 : rings.length > 3 && tg?.name && tg.state !== "off" ? 2 : 3));
+  const shown = $derived(rings.slice(0, simple || narrow || compact ? 1 : rings.length > 3 && tg?.name && tg.state !== "off" ? 2 : 3));
   const hidden = $derived(rings.slice(shown.length));
   const selected = $derived(hovered || pinned);
   const selectedRing = $derived(rings.find((r) => r.key === selected));
@@ -95,10 +96,10 @@
         {#if badge(ring)}<span class="login">{badge(ring)}</span>{/if}
       </span>
       {#if simple && !narrow && used(ring) !== null}<span class="pct">{t("side.quota", { n: used(ring)! })}</span>
-      {:else if !narrow && !hidden.length && used(ring) !== null}<span class="pct" class:near={ring.tone === "yellow"} class:out={ring.tone === "red"}>{used(ring)}%</span>{/if}
+      {:else if !narrow && (compact || !hidden.length) && used(ring) !== null}<span class="pct" class:near={ring.tone === "yellow"} class:out={ring.tone === "red"}>{used(ring)}%</span>{/if}
     </button>
   {/each}
-  {#if hidden.length && !simple && !narrow}
+  {#if hidden.length && !simple && !narrow && !compact}
     <button class="more" aria-label={t("usage.more", { n: hidden.length })} aria-expanded={selected === "more"}
       onpointerenter={() => show("more")} onpointerleave={leave} onclick={() => (pinned = pinned === "more" ? "" : "more")}>+{hidden.length}</button>
   {/if}
@@ -107,7 +108,7 @@
     <button class="btn" class:good={tg.state === "on"} class:warn={tg.state !== "on"} title={tg.state === "on" ? t("side.tgOn", { bot: tg.bot || "bot" }) : t("side.tgOff")} aria-label={t("set.nav.telegram")} onclick={ontelegram}><Icon name="phone" size={14} /></button>
   {/if}
   <button class="btn bellbtn" class:on={bell} title={t("bell.title")} aria-label={unseen ? t("bell.ariaUnseen", { n: unseen }) : t("bell.title")} aria-expanded={bell} onclick={onbell}><Icon name="bell" size={14} />{#if unseen}<b>{unseen}</b>{/if}</button>
-  <button class="btn" title={t(dark ? "side.toLight" : "side.toDark")} aria-label={t(dark ? "side.toLight" : "side.toDark")} onclick={ontheme}><Icon name={dark ? "sun" : "moon"} size={14} /></button>
+  {#if !compact}<button class="btn" title={t(dark ? "side.toLight" : "side.toDark")} aria-label={t(dark ? "side.toLight" : "side.toDark")} onclick={ontheme}><Icon name={dark ? "sun" : "moon"} size={14} /></button>{/if}
   <button class="btn" title={t("side.settingsTip", { key: keyText("Cmd+,") })} aria-label={t("set.title")} onclick={onsettings}><Icon name="gear" size={14} /></button>
 </nav>
 

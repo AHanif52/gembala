@@ -9,7 +9,7 @@
 import changelog from "../../../CHANGELOG.md?raw";
 import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew";
   import Sidebar from "$lib/Sidebar.svelte";
-  import { AGENTS, GLYPH, type Tab, type Ws } from "$lib/sidebar";
+  import { AGENTS, GLYPH, belowOf, muteEnd, muted, shown, sideOf, type SideShow, type SideSize, type Tab, type Ws } from "$lib/sidebar";
   import { loadOf, sum, type Load, type Stats, type Use } from "$lib/load";
   import LoadCard from "$lib/LoadCard.svelte";
   import SideRail from "$lib/SideRail.svelte";
@@ -329,9 +329,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let sidebar = $state(true);
   const SIDE_MIN = 240;
   let sideW = $state(280); // FR-52: sidebar width, saved in the layout
+  // FR-129 (TECH 78.2): Lengkap or Ringkas (folded stays `sidebar`), what the rows show, and the "needs you" filter (not saved)
+  let sideSize = $state<SideSize>("full");
+  let sideShow = $state<SideShow>({ load: true, model: true, quota: true });
+  let needOnly = $state(false);
   let pal = $state<{ q: string; sel: number; keys: [string, string, string][] } | null>(null); // FR-39 palet
   /// `line` = insertion line (screen coordinates) where it drops
-  let dragging = $state<{ kind: "tab" | "ws"; wi: number; ti: number; over: { wi: number; ti: number }; line: { top: number; left: number; width: number } } | null>(null);
+  let dragging = $state<{ kind: "tab" | "ws"; wi: number; ti: number; over: { wi: number; ti: number; pin?: boolean }; line: { top: number; left: number; width: number } } | null>(null);
   /// FR-37: drag a pane head; `zone` = highlight box (screen coordinates) + target label
   // pen 10R: `src` = the dragged pane's box, dimmed with "<name> lagi dipindah" and the hint line under the grid
   let paneDrag = $state<{ zone: { left: number; top: number; width: number; height: number; label: string; bad?: boolean } | null; src?: { left: number; top: number; width: number; height: number; name: string; hint: { left: number; top: number; width: number } } } | null>(null);
@@ -467,7 +471,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   // FR-101 item 1: a hand-split tab lists its agents and busy shells; a helper hangs under the pane that opened it
   const splitOf = (t: Tab) => (t.parent ? null : splitRows(panes(t.tree), (p) => !!paneAgent(p), (p) => !!meta[p]?.busy || meta[p]?.status === "blocked"));
   const helperRows = (w: Ws) =>
-    subtabRows(w.tabs, (t) => t.id === tab?.id, (t, p) => (simple ? 0 : (meta[p ?? t.focus]?.subagents ?? 0)), splitOf);
+    subtabRows(shown(w.tabs), (t) => t.id === tab?.id, (t, p) => (simple ? 0 : (meta[p ?? t.focus]?.subagents ?? 0)), splitOf);
   // FR-101 (4): only tabs on screen hold an xterm; every other tab is detached (the daemon keeps its panes and history),
   // so opening a tab re-attaches it from the daemon snapshot — scroll position and selection start fresh (TECH 24).
   // Phase 2: message drawer, manual send, message engine data from the daemon
@@ -1443,7 +1447,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     return home(m?.cwd) === "~" ? "~" : base(m?.cwd) || "~";
   };
   /// Global tab order for ⌘1–⌘9
-  const order = $derived(wss.flatMap((w, wi) => w.tabs.flatMap((t, ti) => t.parent ? [] : [{ wi, ti, t }])));
+  // FR-129 (3): visible order (pinned first), the array keeps its order
+  const order = $derived(wss.flatMap((w, wi) => shown(w.tabs).flatMap((t) => t.parent ? [] : [{ wi, ti: w.tabs.indexOf(t), t }])));
 
   async function createPane(opts: Record<string, unknown> = {}): Promise<number> {
     const profile = (opts.profile as string) ?? "shell";
@@ -2312,19 +2317,33 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const others = wss.map((w, j) => [w.name, () => moveTab(wi, wss[wi].tabs.indexOf(t), j, w.tabs.length)] as MItem).filter((_, j) => j !== wi);
     const [keys] = await invoke<[[string, string, string][], string[]]>("shortcuts").catch(() => [[], []] as [[string, string, string][], string[]]);
     const closeKey = t === tab && panes(t.tree).length === 1 ? keys.find(([id]) => id === "pane.proc.close")?.[2] : "";
+    // FR-129 (3), pen 198: what you do to an agent first, the tab's own things after
+    const need = needList.find((r) => r.pane !== null && panes(t.tree).includes(r.pane));
+    const files = meta[t.focus]?.git?.files ?? 0;
+    const quiet = muted(t, Date.now());
+    const below = belowOf(wss[wi].tabs, t);
+    const mute = (kind: "hour" | "morning" | "on"): MItem => [tt(`side.mute.${kind}`), () => (t.mute = muteEnd(kind, Date.now()))];
     popup(e, [
+      [tt("side.t.answer"), () => need && goNeed(need), !!need, undefined, { icon: "hand", key: combo("pane.attention.next") }],
+      [tt("side.t.beside"), () => tab && movePaneToTab(t, t.focus, tab), !!tab && t !== tab && !t.parent && !wss[wi].tabs.some((x) => x.parent === t.id), undefined, { icon: "split" }],
+      [tt("side.t.sendTo", { name: title(t) }), () => (compose = { to: t.focus, body: "", force: false, error: "" }), true, undefined, { icon: "send" }],
+      [tt("side.t.changes"), () => ((at = { ws: wi, tab: ti }), showChanges(t.focus)), !!meta[t.focus]?.git, undefined, { icon: "diff", key: files ? tt("side.t.files", { n: files }) : "" }],
+      ...(t.parent ? [] : [[tt(t.pinned ? "side.t.unpin" : "side.t.pin"), () => (t.pinned = t.pinned ? undefined : true), true, undefined, { icon: "pin" }] as MItem]),
+      "-",
       [tt("menu.rename"), () => (editing = { kind: "tab", id: t.id, value: title(t) }), true, undefined, { icon: "rename" }],
       [tt("menu.color"), colorMenu(t.color, (c) => (t.color = c)), true, undefined, { icon: "color", title: tt("menu.tabColor"), hint: tt("menu.tabColorHint") }],
-      [tt("chip.send"), () => (compose = { to: targets[0]?.pane ?? null, body: "", force: false, error: "" }), true, undefined, { icon: "send" }],
-      // FR-125: only a host pane sleeps, and not in the middle of a turn
-      ...(hostOf(t.focus) && !dead[t.focus] ? [[tt("menu.sleep"), () => sleepPane(t.focus), !paneCut(t.focus) && !["working", "blocked"].includes(meta[t.focus]?.status ?? "")] as MItem] : []),
-      [tt("menu.closeTab"), () => closeTabs(wi, [t]), true, undefined, { icon: "close", key: closeKey ? pretty(closeKey) : "" }],
-      [tt("menu.closeOthers"), () => closeTabs(wi, wss[wi].tabs.filter((x) => x !== t)), wss[wi].tabs.length > 1],
-      [tt("menu.closeBelow"), () => closeTabs(wi, wss[wi].tabs.slice(ti + 1)), ti < wss[wi].tabs.length - 1],
-      "-",
       [tt("menu.moveToWs"), others.length ? others : () => {}, others.length > 0, undefined, { icon: "move" }],
+      quiet
+        ? [tt("side.mute.off"), () => (t.mute = undefined), true, undefined, { icon: "bell" }]
+        : [tt("side.mute"), [mute("hour"), mute("morning"), mute("on")], true, undefined, { icon: "bellOff", title: tt("side.mute"), hint: tt("side.mute.hint") }],
       [tt("menu.copyFolder"), () => copy(meta[t.focus]?.cwd), true, undefined, { icon: "copy" }],
       [tt("act.worktree"), () => ((at = { ws: wi, tab: ti }), openWorktree(wi))],
+      // FR-125: only a host pane sleeps, and not in the middle of a turn
+      ...(hostOf(t.focus) && !dead[t.focus] ? [[tt("menu.sleep"), () => sleepPane(t.focus), !paneCut(t.focus) && !["working", "blocked"].includes(meta[t.focus]?.status ?? "")] as MItem] : []),
+      "-",
+      [tt("menu.closeTab"), () => closeTabs(wi, [t]), true, undefined, { icon: "close", key: closeKey ? pretty(closeKey) : "" }],
+      [tt("menu.closeOthers"), () => closeTabs(wi, wss[wi].tabs.filter((x) => x !== t)), wss[wi].tabs.length > 1],
+      [tt("menu.closeBelow"), () => closeTabs(wi, below), below.length > 0],
       ...(meta[t.focus]?.git?.branch?.startsWith("gembala/") ? [[tt("menu.closeWorktree"), () => removeWorktree(wi, t), true, undefined, { danger: true }] as MItem] : []),
     ]);
   }
@@ -2344,6 +2363,29 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       pickable.length
         ? [tt("act.pickSession"), pickable.map((p) => [p.label, () => newTab(p.id, wi, p.account, { pick: true })] as MItem)]
         : [tt("act.pickSession"), () => {}, false],
+    ]);
+  }
+
+  /// FR-129 (2), pen 196: right click on the empty part of the sidebar
+  function sideMenu(e: MouseEvent) {
+    e.preventDefault();
+    const size = (label: string, tile: string, on: boolean, go: () => void): MItem => [label, go, true, undefined, { tile, on }];
+    const show = (label: string, k: keyof SideShow): MItem => [label, () => (sideShow = { ...sideShow, [k]: !sideShow[k] }), true, undefined, { check: sideShow[k] }];
+    popup(e, [
+      [tt("side.m.size"), () => {}, false, undefined, { head: true, key: combo("tab.sidebar") }],
+      size(tt("side.m.full"), "full", sidebar && sideSize === "full", () => ((sideSize = "full"), (sidebar = true))),
+      size(tt("side.m.compact"), "compact", sidebar && sideSize === "compact", () => ((sideSize = "compact"), (sidebar = true))),
+      size(tt("side.m.fold"), "fold", !sidebar, () => (sidebar = false)),
+      "-",
+      [tt("side.m.show"), () => {}, false, undefined, { head: true }],
+      show(tt("side.m.load"), "load"),
+      show(tt("side.m.model"), "model"),
+      show(tt("side.m.quota"), "quota"),
+      "-",
+      [tt("side.m.needOnly"), () => (needOnly = !needOnly), true, undefined, { icon: "hand", on: needOnly }],
+      [tt("side.m.foldAll"), () => wss.forEach((w) => (w.collapsed = true)), wss.some((w) => !w.collapsed), undefined, { icon: "collapse" }],
+      "-",
+      [tt("side.m.newWs"), () => void addWorkspace(), true, undefined, { icon: "plus" }],
     ]);
   }
 
@@ -2442,7 +2484,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       }
       ghost.style.transform = `translate(${m.clientX - x0}px, ${m.clientY - y0}px)`;
       const y = m.clientY;
-      let over: { wi: number; ti: number };
+      let over: { wi: number; ti: number; pin?: boolean };
       let top: number;
       let box: DOMRect; // kartu workspace tujuan: lebar garis sisip
       if (kind === "ws") {
@@ -2462,7 +2504,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         const head = el.dataset.ti === undefined;
         // workspace head (also collapsed, or "+ Tab" of an empty workspace) = drops at that workspace's first position
         const after = head || y > (rs[k].top + rs[k].bottom) / 2;
-        over = { wi: +el.dataset.wi!, ti: head ? 0 : +el.dataset.ti! + +after };
+        // FR-129: dropped among pinned tabs = pinned, among the rest = not (a workspace head = the top of the list)
+        const tw = wss[+el.dataset.wi!];
+        const pin = !!(head ? shown(tw.tabs)[0] : tw.tabs[+el.dataset.ti!])?.pinned;
+        over = { wi: +el.dataset.wi!, ti: head ? 0 : +el.dataset.ti! + +after, pin };
         top = after ? rs[k].bottom : rs[k].top - 2;
         box = el.parentElement!.getBoundingClientRect();
       }
@@ -2499,6 +2544,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         if (to !== d.wi) keepAt(() => wss.splice(to, 0, ...wss.splice(d.wi, 1)));
       } else {
         const to = d.over.ti - +(d.over.wi === d.wi && d.over.ti > d.ti);
+        const t = wss[d.wi].tabs[d.ti];
+        if (!t.parent) t.pinned = d.over.pin || undefined;
         if (d.over.wi !== d.wi || to !== d.ti) moveTab(d.wi, d.ti, d.over.wi, to);
       }
     };
@@ -2994,6 +3041,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
             grid: Array.isArray(t.grid) ? t.grid.filter((x: unknown) => typeof x === "string") : undefined,
             gridRows: t.gridRows === true ? true : undefined,
             gridRatio: t.gridRatio ? gridRatio(t.gridRatio) : undefined,
+            pinned: t.pinned === true && typeof t.parent !== "string" ? true : undefined,
+            mute: t.mute === -1 || (Number.isFinite(t.mute) && t.mute > Date.now()) ? t.mute : undefined,
           })),
       }));
     for (const w of out) for (const t of w.tabs) if (t.parent && !w.tabs.some((x) => x.id === t.parent && !x.parent)) t.parent = undefined;
@@ -3054,6 +3103,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       at = wss[a.ws]?.tabs[a.tab] ? { ws: a.ws, tab: a.tab } : { ws: 0, tab: 0 };
       if (saved.folded === true) sidebar = false;
       if (typeof saved.side === "number") sideW = Math.min(480, Math.max(SIDE_MIN, saved.side));
+      ({ size: sideSize, show: sideShow } = sideOf(saved));
       if (typeof saved.panel === "number") panelW = Math.min(1600, Math.max(320, saved.panel));
       connectHosts();
       return;
@@ -3516,6 +3566,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   function notice(pane: number | undefined, kind: NoticeKind, o: { detail?: string; force?: boolean; bell?: boolean; run?: string } = {}) {
     const m = pane === undefined ? undefined : meta[pane];
     if (m && pane !== undefined && o.bell !== false) note(pane, kind, o.detail);
+    // FR-129 (3): Diemin = this app only (Telegram and the phone still get it from the daemon)
+    const qt = pane === undefined ? undefined : tabOf(pane);
+    if (qt && muted(wss.flatMap((w) => w.tabs).find((x) => x.id === (qt.parent ?? qt.id)) ?? qt, Date.now())) return;
     if (seen || (!o.force && !enabled(kind, notify))) return;
     if (m && cfg?.values.profiles.find((p) => p.id === m.profile)?.notify === false && !o.force) return;
     const t = pane === undefined ? undefined : tabOf(pane);
@@ -3671,7 +3724,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let savedKey = "";
   $effect(() => {
     const panes = Object.entries(meta).map(([id, { waitingShell, reason, ...pane }]) => [id, pane] as const);
-    const layout = { version: 1, boot, at, side: sideW, folded: !sidebar, panel: panelW, hosts, hosts_start: hostsStart, workspaces: wss, panes: Object.fromEntries(panes) };
+    const layout = { version: 1, boot, at, side: sideW, side_size: sideSize, side_show: sideShow, folded: !sidebar, panel: panelW, hosts, hosts_start: hostsStart, workspaces: wss, panes: Object.fromEntries(panes) };
     if (!wss.length || !boot) return;
     const key = JSON.stringify({ ...layout, panes: panes.map(([id, { busy, shell, status, since, git, limit, limitAt, loginStep, subagents, ended, model, effort, ctx, ...p }]) => [id, p]) });
     if (key === savedKey) return;
@@ -3973,6 +4026,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (hostOld(name) && (!hostUpd[name] || hostUpd[name].err)) hostUpdAsk = name;
     },
     newTask: () => (newTask = true),
+    sideMenu,
     openFlow: (wi: number) => {
       const same = at.ws === wi;
       if (!same) at = { ws: wi, tab: 0 };
@@ -3983,15 +4037,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const dark = $derived((ui.theme === "system" ? (systemLight ? "light" : "dark") : ui.theme) === "dark");
   /// FR-102/FR-119: the foot of the sidebar
   const sideFoot = $derived({
-    rows: usageRows, installed, accounts: cfg?.values.accounts ?? [], active: usageActive, simple, tg, unseen, bell, dark,
+    rows: sideShow.quota ? usageRows : [], installed, accounts: cfg?.values.accounts ?? [], active: usageActive, simple, tg, unseen, bell, dark, compact: sidebar && sideSize === "compact",
     showHint: !confirm && !picker && !askMode && !linkAsk && !settingsOpen && meta[tab?.focus ?? 0]?.status !== "blocked", resetHints: hintReset,
     onbell: () => (bell = !bell),
     ontelegram: () => ((settingsSec = "telegram"), (settingsOpen = true)),
     ontheme: () => void call("config.set", { section: "ui", key: "theme", value: dark ? "light" : "dark" }).catch(() => {}),
     onsettings: () => (settingsOpen = true),
   });
-  /// where the panes start: right of the sidebar, or of the narrow rail it folds into
-  const left = $derived(sidebar ? sideW : 48);
+  /// where the panes start: right of the sidebar, or of the narrow rail it folds into. Ringkas has one width (pen 197).
+  const sideWidth = $derived(sideSize === "compact" ? 212 : sideW);
+  const left = $derived(sidebar ? sideWidth : 48);
 </script>
 
 {#snippet icon(name: string)}
@@ -4040,7 +4095,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 {#if sidebar}
   <Sidebar bind:wss bind:editing bind:updOpen bind:hostEdit {at} {meta} {hosts} {hostGroups} {hostState} {hostTry} {hostUpd} {runs} {needList} {order} {rtabs} {showKey}
     {previews} showPreview={!!ui.sidebar_preview} {labels} {loads} {loadOpen} {dragging} {latestHelper} {helperTip} asking={!!(confirm || picker || askMode || linkAsk)}
-    mdPane={mdPanel && mdDirty ? mdPanel.pane : null} {simple} full={fullscreen} {now} {upd} {updNew} {appVer} width={sideW} foot={sideFoot} fn={sideFn} />
+    mdPane={mdPanel && mdDirty ? mdPanel.pane : null} {simple} full={fullscreen} {now} {upd} {updNew} {appVer} width={sideWidth} foot={sideFoot} fn={sideFn}
+    compact={sideSize === "compact"} show={sideShow} bind:needOnly />
   {#if loadOpen !== null && loads[loadOpen]}
     {@const l = loads[loadOpen]}
     <LoadCard name={loadOpen ? labelOf(loadOpen) : tt("host.thisMac")} load={l} trail={trails[loadOpen] ?? []} own={loadOpen ? l.daemon : sum([l.daemon, appUse])}
