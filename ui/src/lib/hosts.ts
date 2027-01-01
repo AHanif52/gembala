@@ -303,3 +303,18 @@ export function ramLine(s: Pick<HostStats, "ram">): { used: string; total: strin
   const used = Math.max(0, gb(s.ram.total - s.ram.available));
   return { used: used < 10 ? used.toFixed(1) : String(Math.round(used)), total: String(total) };
 }
+
+/// FR-124 (3), pen 148 (TECH 74.6): a machine in the user's tailnet, as `tailscale.check` lists it
+export type TsPeer = { name: string; os: string; ip: string | null; online: boolean; seen?: string | null; dns?: string | null };
+
+/// the ssh user typed under "Masuk sebagai": empty = ssh's own default
+export const tsUserOk = (u: string) => u === "" || (!u.startsWith("-") && !/[\s@\x00-\x1f\x7f]/.test(u));
+
+/// ssh goes to the tailnet IP: it answers without MagicDNS
+export const tsTarget = (ip: string, user: string) => (user ? `${user}@${ip}` : ip);
+
+/// tailnet machines not added yet; only Linux online can be picked (host daemon is Linux only, FR-125)
+export function tsRows(peers: TsPeer[], known: string[]) {
+  const have = new Set(known.map((k) => k.split("@").pop()));
+  return peers.filter((p) => p.ip && !have.has(p.ip)).map((p) => ({ ...p, linux: p.os === "linux", pick: p.os === "linux" && p.online }));
+}

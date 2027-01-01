@@ -1,9 +1,11 @@
 <script lang="ts">
   // FR-114 / SEC-44: Add a machine (Gembala.pen 87 = Gembala isn't there yet, 183 = it is).
   import { invoke } from "@tauri-apps/api/core";
+  import { listen } from "@tauri-apps/api/event";
   import { onMount } from "svelte";
-  import { evaluateHostFlow, hostNameOk, installCmd, LINGER_CMD, sshTarget, type HostCheck, type SshHost } from "./hosts";
-  import { errText, i18n, t } from "./i18n/state.svelte";
+  import { call } from "./daemon";
+  import { evaluateHostFlow, hostNameOk, installCmd, LINGER_CMD, sshTarget, tsRows, tsTarget, tsUserOk, type HostCheck, type SshHost, type TsPeer } from "./hosts";
+  import { errText, i18n, loc, t } from "./i18n/state.svelte";
 
   let {
     appVer,
@@ -64,6 +66,49 @@
     pairError = "";
     copied = "";
     installErr = "";
+  }
+
+  // FR-124 (3), pen 148 (TECH 74.6): machines in the user's tailnet, still reached over the user's own ssh
+  let tab = $state<"ts" | "ssh">("ssh");
+  let touched = false; // the user picked a tab: a late Tailscale answer doesn't switch it
+  let tsPeers = $state<TsPeer[]>([]);
+  let peer = $state<TsPeer | null>(null);
+  let tsUser = $state("");
+  const rows = $derived(tsRows(tsPeers, known));
+  const ran = $derived(checking || pairing || installing || !!check || !!checkError);
+  const reload = () => call("tailscale.check").catch(() => {});
+  onMount(() => {
+    const off = listen<any>("daemon", ({ payload }) => {
+      if (payload.event !== "tailscale.changed" || (payload.host && payload.host !== "local")) return;
+      const v = payload.params;
+      tsPeers = v?.state === "on" ? (v.peers ?? []) : [];
+      if (peer && !rows.some((r) => r.pick && r.ip === peer!.ip)) peer = null;
+      peer ??= rows.find((r) => r.pick) ?? null;
+      if (!touched && !trimmed && peer) tab = "ts";
+    });
+    void reload();
+    return () => void off.then((f) => f());
+  });
+  function pickTab(t: "ts" | "ssh") {
+    touched = true;
+    if (t === tab) return;
+    tab = t;
+    name = "";
+    label = "";
+    resetState();
+  }
+  function tsConnect() {
+    if (!peer?.ip || !tsUserOk(tsUser.trim()) || busy) return;
+    name = tsTarget(peer.ip, tsUser.trim());
+    label = peer.name;
+    void runCheck();
+  }
+  function since(iso?: string | null): string {
+    const ms = iso ? Date.parse(iso) : NaN;
+    if (!(ms > 0)) return "";
+    const f = new Intl.RelativeTimeFormat(loc(), { numeric: "auto" });
+    const m = (ms - Date.now()) / 60000;
+    return Math.abs(m) < 60 ? f.format(Math.round(m), "minute") : Math.abs(m) < 1440 ? f.format(Math.round(m / 60), "hour") : f.format(Math.round(m / 1440), "day");
   }
 
   async function copyCmd(cmd: string) {
@@ -167,6 +212,10 @@
     folder: "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z",
     shield: "M20 13c0 5-3.5 7.5-8 9-4.5-1.5-8-4-8-9V6c3 0 5.500-1.200 8-3.500 2.500 2.300 5 3.500 8 3.500zM9 12l2 2 4-4",
     copy: "M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2zM4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2",
+    radio: `${ring}M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6`,
+    dash: "M7 12h10",
+    laptop: "M4 5h16v10H4zM2 19h20",
+    reload: "M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6",
     key: "M2 16.500a5.500 5.500 0 1 0 11 0a5.500 5.500 0 1 0-11 0M11.400 12.600 21 3M16 8l3 3",
   };
 
@@ -178,6 +227,7 @@
       e.preventDefault();
       if ((e.target as HTMLElement).tagName === "BUTTON") return void (e.target as HTMLElement).click();
       if (view.canAdd) finish();
+      else if (tab === "ts" && !ran) tsConnect();
       else runCheck();
     }
   }
@@ -275,6 +325,35 @@
     <button class="x" aria-label={t("common.close")} onclick={onClose}>{@render ico("x")}</button>
   </div>
 
+  {#if rows.length}
+    <div class="tabs">
+      <div class="seg" role="tablist">
+        <button role="tab" aria-selected={tab === "ts"} class:on={tab === "ts"} disabled={busy} onclick={() => pickTab("ts")}>{t("host.tab.ts")}</button>
+        <button role="tab" aria-selected={tab === "ssh"} class:on={tab === "ssh"} disabled={busy} onclick={() => pickTab("ssh")}>{t("host.tab.ssh")}</button>
+      </div>
+      {#if tab === "ts"}<button class="lnk" disabled={busy} onclick={reload}>{@render ico("reload")}{t("host.ts.reload")}</button>{/if}
+    </div>
+  {/if}
+
+  {#if tab === "ts" && rows.length}
+    <div class="list ts" role="listbox" aria-label={t("host.ts.list")}>
+      {#each rows as r (r.ip)}
+        {@const sel = peer?.ip === r.ip}
+        <button role="option" aria-selected={sel} class:sel class:dim={!r.pick} disabled={!r.pick || busy} onclick={() => ((peer = r), (name = ""), resetState())}>
+          <span class="rd">{@render ico(!r.pick ? "dash" : sel ? "radio" : "idle")}</span>
+          {@render ico(r.linux ? "server" : "laptop")}
+          <span class="who"><b>{r.name}</b><small>{!r.linux ? r.os : r.online ? "Linux" : since(r.seen) ? t("host.ts.lastSeen", { os: "Linux", when: since(r.seen) }) : "Linux"}</small></span>
+          {#if !r.linux}<span class="st">{t("host.ts.unsupported")}</span>
+          {:else}<span class="st" class:up={r.online}><i></i>{t(r.online ? "host.ts.on" : "host.ts.off")}</span>{/if}
+        </button>
+      {/each}
+    </div>
+    <div class="line">
+      <label for="ts-user">{t("host.ts.user")}</label>
+      <input id="ts-user" class="usr" bind:value={tsUser} disabled={busy} oninput={resetState} placeholder="user" spellcheck="false" autocapitalize="off" />
+      <span class="hint" class:bad={!tsUserOk(tsUser.trim())}>{tsUserOk(tsUser.trim()) ? t("host.ts.keys") : t("host.ts.userBad")}</span>
+    </div>
+  {:else}
   <div class="find">
     {@render ico("search")}
     <!-- svelte-ignore a11y_autofocus -->
@@ -292,7 +371,9 @@
     </div>
   {/if}
   <label class="line">{t("host.label")}<input bind:value={label} maxlength="40" placeholder={trimmed} spellcheck="false" /></label>
+  {/if}
 
+  {#if tab === "ssh" || !rows.length || ran}
   <ul class="list steps">
     {#each view.steps as s (s.id)}
       {@const ask = s.id === "gembala" && view.card === "install"}
@@ -306,16 +387,23 @@
       </li>
     {/each}
   </ul>
+  {/if}
 
   {#if view.card === "paired"}<p class="note">{@render ico("info")}{t("host.card.paired", { host: trimmed })}</p>{/if}
 
   <div class="foot">
+    {#if tab === "ts" && rows.length && !ran}
+      <span class="note"></span>
+      <button class="mini" onclick={onClose}>{t("common.cancel")}</button>
+      <button class="mini go" disabled={!peer || !tsUserOk(tsUser.trim())} onclick={tsConnect}>{t("host.ts.connect", { host: peer?.name ?? "" })}</button>
+    {:else}
     <p class="note">{@render ico("key")}{t("host.keys")}</p>
     <button class="mini" onclick={onClose}>{t("common.cancel")}</button>
     {#if view.canAdd || checking || pairing}
       <button class="mini go" disabled={!view.canAdd} onclick={finish}>{t("host.add")}</button>
     {:else if view.card !== "install" || check?.install !== "" || copied}
       <button class="mini go" disabled={!valid || busy} onclick={runCheck}>{t(view.canRetry ? "host.checkAgain" : "host.check")}</button>
+    {/if}
     {/if}
   </div>
 </div>
@@ -512,6 +600,114 @@
   }
   .pick .sel .i {
     color: var(--tx-blue);
+  }
+  .tabs {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .seg {
+    display: flex;
+    gap: 2px;
+    padding: 3px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--bg);
+  }
+  .seg button {
+    padding: 6px 12px;
+    border: 0;
+    border-radius: 7px;
+    background: none;
+    color: var(--muted);
+    font: 500 13px system-ui, -apple-system, sans-serif;
+    cursor: pointer;
+  }
+  .seg button.on {
+    background: var(--fg);
+    color: var(--bg);
+  }
+  .lnk {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    border: 0;
+    background: none;
+    color: var(--muted);
+    font: inherit;
+    cursor: pointer;
+  }
+  .ts button {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 10px 14px;
+    border-width: 0;
+    background: none;
+    color: var(--fg);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .ts button.sel {
+    background: color-mix(in srgb, var(--fg) 6%, transparent);
+  }
+  .ts button.dim {
+    cursor: default;
+  }
+  .ts .rd,
+  .ts .i {
+    display: flex;
+    color: var(--muted);
+  }
+  .ts .sel .rd {
+    color: var(--fg);
+  }
+  .who {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .who b {
+    font-weight: 600;
+  }
+  .who small,
+  .st {
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+  .st {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .st i {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--muted);
+  }
+  .st.up {
+    color: var(--tx-green);
+  }
+  .st.up i {
+    background: var(--tx-green);
+  }
+  .usr {
+    flex: none;
+    width: 180px;
+  }
+  .hint {
+    flex: 1;
+    color: var(--muted);
+    text-align: right;
+  }
+  .hint.bad {
+    color: var(--tx-red);
   }
   .steps li {
     padding: 10px 14px;
