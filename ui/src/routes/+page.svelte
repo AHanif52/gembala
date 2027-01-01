@@ -3733,7 +3733,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     popups = [...popups.filter((x) => x.pane !== pane || x.kind !== kind || x.msg !== msg), p];
   }
   /// pop ups the cursor, focus or a running Ulangi holds (Popups), and when each hold ended: done/failed go by popGone
-  let popHeld = $state<number[]>([]);
+  // plain, not $state: Popups' effect calls holdPops, which reads and writes it (as state that effect would re-run itself)
+  let popHeld: number[] = [];
   const popFree: Record<number, number> = {};
   function holdPops(ids: number[]) {
     for (const id of popHeld) if (!ids.includes(id)) popFree[id] = Date.now();
