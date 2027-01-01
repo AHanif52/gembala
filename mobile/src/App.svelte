@@ -2,10 +2,12 @@
   import { onMount } from "svelte";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { cancel, Format, requestPermissions, scan } from "@tauri-apps/plugin-barcode-scanner";
+  import { version } from "../package.json"; // the app version (ci.yml keeps it equal to tauri.conf.json); no IPC permission
   import Icon from "./Icon.svelte";
   import PaneView from "./PaneView.svelte";
   import { call, cancelPair, confirm, forget, net, open, pair, start, type Pane } from "./net.svelte";
-  import { ago, clock, err, t } from "./text";
+  import { ago, clock, err, id as indo, t } from "./text";
+  import { gbTotal, gbUsed, loadOf, mb, parts, upFor, type Load, type MachineStats } from "./mesin";
 
   // the hash is the route, so Android's back button (webview history) walks the screens
   let route = $state(location.hash.slice(1));
@@ -73,6 +75,29 @@
     was = net.machines.length;
   });
 
+  // pen 150, 167, 176: the machine's load, read every 3 s while a Mesin screen is open
+  let stat = $state<{ m: string; s: MachineStats; l: Load } | null>(null);
+  let statErr = $state("");
+  $effect(() => {
+    const m = net.cur;
+    if ((route !== "machines" && route !== "machine") || !net.up) return;
+    let prev: MachineStats | null = null;
+    let live = true;
+    const read = () =>
+      call("stats").then(
+        (s: MachineStats) => live && ((stat = { m, s, l: loadOf(prev, s) }), (prev = s), (statErr = "")),
+        (e) => live && (statErr = e instanceof Error ? e.message : String(e)),
+      );
+    read();
+    const i = setInterval(read, 3000);
+    return () => ((live = false), clearInterval(i));
+  });
+  const mine = $derived(stat?.m === net.cur ? stat : null);
+  const ram = $derived(mine && parts(mine.l));
+  const cpu = $derived(mine?.l.cpu == null ? "…" : `${Math.round(mine.l.cpu)}%`);
+  const up = $derived(mine?.s.uptime == null ? null : upFor(mine.s.uptime * 1000));
+  const lang = indo ? "id-ID" : "en";
+
   // "Obrolan baru" (A168)
   let opts = $state<{ workspaces: { id: string; name: string }[]; agents: { id: string; name: string; permission: string }[] } | null>(null);
   let ws = $state("");
@@ -103,11 +128,11 @@
   const ICON: Record<string, string> = { claude: "✳", codex: "◎", omp: "π", opencode: "▣", gemini: "✦", agy: "△", commandcode: "⌘" };
 </script>
 
-{#snippet item(p: Pane)}
+{#snippet item(p: Pane, rss?: number)}
   <button class="row" onclick={() => go(`pane/${p.id}/${p.agent ? "chat" : "term"}`)}>
     <span class="ag">{p.agent ? (ICON[p.agent] ?? "◇") : ">_"}</span>
     <span class="grow"><span class="b cut block">{p.title}</span><span class="mute cut block">{p.last ?? p.name}</span></span>
-    <span class="right {rank(p)}"><span class="block small"><span class="dot"></span>{t(`st.${p.status}`)}</span><span class="mute block">{ago(p.at, now)}</span></span>
+    <span class="right {rank(p)}"><span class="block small"><span class="dot"></span>{t(`st.${p.status}`)}</span><span class="mute block">{rss === undefined ? ago(p.at, now) : `${mb(rss)} MB`}</span></span>
   </button>
 {/snippet}
 
@@ -175,6 +200,33 @@
       <button class="icon" aria-label={t("pane.send")} disabled={!net.up || starting || !ws || !agent || !first.trim()}><Icon n="up" /></button>
     </form>
   </div>
+{:else if route === "machine" && cur}
+  <div class="screen">
+    <header class="head"><button class="icon" aria-label={t("back")} onclick={() => history.back()}><Icon n="back" /></button><div><b>{cur.name}</b><div class="mute"><span class="dot" style:color={net.up ? "var(--green)" : "var(--red)"}></span>{net.up ? t("m.now", { n: net.ms }) : t("m.off")}</div></div></header>
+    <div class="scroll">
+      {#if statErr === "not_allowed"}
+        <p class="mute">{t("m.old")}</p>
+      {:else if mine && ram}
+        <div class="card pad">
+          <b>{t("m.ram", { u: gbUsed(ram.used, lang), t: gbTotal(ram.total) })}</b>
+          <div class="ram"><i class="sys" style:flex-grow={ram.system}></i><i class="gem" style:flex-grow={ram.gembala}></i><i class="agt" style:flex-grow={ram.agents}></i><i style:flex-grow={Math.max(0, ram.total - ram.used)}></i></div>
+          <div class="legend mute small"><span><i class="sys"></i>{t("m.system", { n: mb(ram.system) })}</span><span><i class="gem"></i>{t("m.gembala", { n: mb(ram.gembala) })}</span><span><i class="agt"></i>{t("m.agent", { n: mb(ram.agents) })}</span></div>
+        </div>
+        <h2>{t("tab.agent")}</h2>
+        <div class="card">
+          {#each (st?.panes ?? []).filter((p) => p.agent) as p (p.id)}{@render item(p, mine.l.panes[p.id]?.rss)}{:else}<div class="row mute">{t("home.none", { m: cur.name })}</div>{/each}
+        </div>
+        {#if mine.s.asleep}<p class="mute small">{t("m.asleep", { n: mine.s.asleep })}</p>{/if}
+        <div class="card">
+          {#if mine.s.disk}<div class="row"><span class="grow">{t("m.disk")}</span><span class="mute">{t("m.of", { u: gbUsed(mine.s.disk.total - mine.s.disk.available, lang), t: gbTotal(mine.s.disk.total) })}</span></div>{/if}
+          <div class="row"><span class="grow">CPU</span><span class="mute">{cpu}</span></div>
+          {#if up}<div class="row"><span class="grow">{t("m.up")}</span><span class="mute">{t(`m.up.${up.unit}`, { n: up.n })}</span></div>{/if}
+        </div>
+      {:else if statErr}
+        <p class="mute">{err(statErr)}</p>
+      {/if}
+    </div>
+  </div>
 {:else if net.ready}
   <div class="screen">
     <div class="scroll">
@@ -189,10 +241,11 @@
         <h1>{t("tab.machine")}</h1>
         <div class="stack gap">
           {#each net.machines as m (m.id)}
-            <button class="card row" onclick={() => (void open(m.id), go("", true))}>
+            <button class="card row" onclick={() => (m.id === net.cur && net.up ? go("machine") : (void open(m.id), go("", true)))}>
               <Icon n="machine" />
-              <span class="grow"><b>{m.name}</b><span class="mute block">{m.id !== net.cur ? t("m.tap") : net.up ? t("m.now", { n: net.ms }) : t("m.off")}</span></span>
-              {#if m.id === net.cur && st}<span class="mute">{t("m.agents", { n: st.panes.filter((p) => p.agent).length })}</span>{/if}
+              <span class="grow"><b>{m.name}</b><span class="mute block">{m.id !== net.cur ? t("m.tap") : net.up ? t("m.now", { n: net.ms }) : t("m.off")}</span>
+                {#if m.id === net.cur && st && mine}<span class="mute block small">{t("m.agents", { n: st.panes.filter((p) => p.agent).length })}, {need.length} {t("m.need")}, CPU {cpu}</span>{/if}</span>
+              {#if m.id === net.cur && st && !mine}<span class="mute">{t("m.agents", { n: st.panes.filter((p) => p.agent).length })}</span>{/if}
             </button>
           {/each}
           <button class="btn" onclick={() => ((net.pairErr = ""), go("add"))}>{t("m.add")}</button>
@@ -203,6 +256,7 @@
         <div class="card">
           <div class="row"><span class="grow">{t("set.lock")}</span><span class="done">{t("set.always")}</span></div>
           <div class="row"><span class="grow">{t("set.theme")}</span><span class="mute">{t("set.follow")}</span></div>
+          <div class="row"><span class="grow">{t("set.version")}</span><span class="mute">{version}</span></div>
         </div>
         <p class="mute">{t("set.tg")}</p>
         {#if st}
@@ -270,6 +324,13 @@
   .words span { padding: 12px; border-radius: 12px; background: var(--chip); font-size: 18px; font-weight: 600; text-align: center; }
   .bar { display: flex; gap: 4px; margin: 14px 0 6px; }
   .bar i { flex: 1; height: 8px; border-radius: 4px; background: currentColor; }
+  .ram { display: flex; gap: 2px; height: 10px; margin: 12px 0 8px; border-radius: 5px; overflow: hidden; background: var(--chip); }
+  .ram i { flex: 0 0 0; min-width: 0; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+  .legend i { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 2px; }
+  .sys { background: var(--mute); }
+  .gem { background: #f97316; }
+  .agt { background: var(--blue); }
   .sum { display: flex; justify-content: space-between; font-size: 13px; }
   .need { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; padding: 14px; border-color: var(--yellow-line); background: var(--yellow-bg); }
   .top { display: flex; align-items: center; gap: 12px; }

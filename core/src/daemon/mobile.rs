@@ -635,6 +635,8 @@ fn request(st: &Arc<State>, phone: &str, m: &str, p: &Value) -> Res {
         "turn_diff" => return ui("git.turn_diff", json!({"pane": id, "i": p["i"]})),
         "turn_preview" => return ui("git.turn_preview", json!({"pane": id, "i": p["i"]})),
         "options" => return options(st),
+        // FR-123 (pen 150, 167): RAM, disk, CPU counters and each pane's RAM, the same read the app's System page uses
+        "stats" => return ui("host.stats", json!({})),
         "send" | "key" | "answer" | "turn_restore" | "start" => {}
         _ => return Err("not_allowed"),
     }

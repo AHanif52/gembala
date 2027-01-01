@@ -960,6 +960,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (p == null) return name;
     return [agentName(meta[p]?.profile), labels[p]].filter(Boolean).join(" · ") || name;
   }
+  /// fills `installed` when the app opens; "Check again" on an open card forces a new look. No rows = detection ran out of
+  /// time (a busy Mac), so it's asked again by itself
+  const findInstalled = (refresh = false) =>
+    call("agents.detect", { refresh }).then((a: Agent[]) => {
+      if (a.length) installed = a.filter((x) => x.installed).map((x) => x.agent);
+      else setTimeout(findInstalled, 10_000);
+    }).catch(() => {});
   /// FR-75: an agent that isn't installed is never offered ("Buka dan kirim"), only refused (mockup section 3)
   const installedAgent = (profile: string) => {
     const agent = cfg?.values.profiles.find((p) => p.id === profile)?.agent ?? "";
@@ -3990,7 +3997,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         loadCombos();
         // FR-59: bahan autocomplete
         homePath = (await homeDir().catch(() => "")).replace(/\/$/, "");
-        call("agents.detect", {}).then((a: Agent[]) => (installed = a.filter((x) => x.installed).map((x) => x.agent))).catch(() => {});
+        findInstalled();
         invoke<string[]>("shell_history").then((h) => (zhist = h)).catch(() => {});
         await restore();
         restored = true;
@@ -4814,7 +4821,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 {/if}
                 <span class="acts">
                   {#if installedAgent(o.profile)}<button class="mini" onclick={() => call("open.reject", { id: o.id }).then(refreshMsgs)}>{tt("msg.reject")}</button>
-                  {:else}<span class="sub">{tt("open.notInstalled", { name: openWho(o) })}</span>{/if}
+                  {:else}<span class="sub">{tt("open.notInstalled", { name: openWho(o) })}</span>
+                    <button class="mini" onclick={() => findInstalled(true)}>{tt("wel.recheck")}</button>{/if}
                   {#if installedAgent(o.profile)}<button class="mini pri" onclick={() => approveOpen(o)}>{simple ? tt("open.goSimple") : tt("open.go")}</button>{/if}
                 </span>
               </div>

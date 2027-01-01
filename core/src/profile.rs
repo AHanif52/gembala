@@ -1168,7 +1168,12 @@ pub(crate) fn user_path() -> Option<String> {
 
 /// FR-28: find agents through the login shell (same PATH as a normal terminal), 10-second limit. The `--version` probes
 /// run side by side: Node agents take 2-4 s each to start (Gemini CLI too), one after another they passed the limit.
+/// Null = passed the limit (a busy machine while panes restore): unknown, not "nothing installed".
 pub fn detect() -> Value {
+    detect_within(Duration::from_secs(10))
+}
+
+fn detect_within(limit: Duration) -> Value {
     let names: Vec<&str> = AGENTS.iter().map(|a| a.0).collect();
     let script = format!(
         "{}d=$(mktemp -d); for a in {}; do ( p=$(command -v \"$a\") && printf '%s\\t%s\\t%s\\n' \"$a\" \"$p\" \"$(\"$a\" --version 2>/dev/null | head -1)\" > \"$d/$a\" ) & done; wait; cat \"$d\"/* 2>/dev/null; rm -rf \"$d\"",
@@ -1181,7 +1186,7 @@ pub fn detect() -> Value {
     if let Some(home) = std::env::var_os("HOME") {
         c.current_dir(home);
     }
-    let found = run_with_timeout(c, Duration::from_secs(10)).unwrap_or_default();
+    let Some(found) = run_with_timeout(c, limit) else { return Value::Null };
     let rows = AGENTS
         .iter()
         .map(|(agent, name, _, _, tested)| {
@@ -1250,6 +1255,11 @@ pub fn run_with_input(mut c: Command, input: Option<&[u8]>, limit: Duration) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detection_out_of_time_is_unknown_not_missing() {
+        assert!(detect_within(Duration::ZERO).is_null());
+    }
 
     fn parse(text: &str) -> (Vec<Profile>, Vec<String>) {
         let doc: toml_edit::DocumentMut = text.parse().unwrap();

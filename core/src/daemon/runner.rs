@@ -118,11 +118,7 @@ impl Live {
 }
 
 fn installed(st: &State) -> Vec<String> {
-    if st.agents.lock().unwrap().is_null() {
-        let found = profile::detect();
-        *st.agents.lock().unwrap() = found;
-    }
-    let found = st.agents.lock().unwrap().clone();
+    let found = detected(st, false);
     let mut out: Vec<String> = found.as_array().map(|a| a.iter().filter(|r| r["installed"] == true).filter_map(|r| r["agent"].as_str().map(String::from)).collect()).unwrap_or_default();
     // a profile that names its own executable by absolute path counts too (a wrapper script, a build outside PATH)
     for p in st.profiles.lock().unwrap().iter() {
