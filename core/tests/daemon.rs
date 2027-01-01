@@ -328,6 +328,14 @@ fn ui_show_reaches_the_other_app() {
     }
     assert_eq!(chat.call("ui.show", json!({"pane": pane, "app": "web"}))["error"]["code"], "bad_params");
     assert!(chat.call("ui.show", json!({"pane": 999_999, "app": "terminal"}))["error"]["code"].is_string());
+    // a pane Chat opened is handed to Terminal
+    assert_eq!(chat.call("ui.adopt", json!({"pane": pane, "workspace": "w1", "meta": {"agent": "omp"}}))["result"]["others"], 1);
+    let t0 = Instant::now();
+    while !term.events.iter().any(|e| e["event"] == "ui.adopt" && e["params"]["pane"] == pane && e["params"]["meta"]["agent"] == "omp") {
+        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", term.events);
+        term.call("pane.list", json!({}));
+    }
+    assert_eq!(chat.call("ui.adopt", json!({"pane": pane, "workspace": "w1"}))["error"]["code"], "bad_params");
     // Terminal saving its layout tells Chat to reload it
     assert!(term.call("layout.save", json!({"layout": {"workspaces": []}}))["result"].is_object());
     let t0 = Instant::now();

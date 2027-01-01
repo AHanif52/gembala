@@ -1904,6 +1904,16 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
             let n = p["lines"].as_u64().unwrap_or(8).clamp(1, 20) as usize;
             Ok(json!({"text": scrub(st, &pane.terminal()?.view.lock().unwrap().0.tail(n))}))
         }
+        "ui.adopt" => {
+            // FR-121 (TECH 76.3 b1): Gembala Chat opened this pane; Terminal gives it a tab (its layout is the saved one).
+            // `meta` is the opening UI's record of the pane, passed through like the phone's `mobile.opened`
+            st.pane(p)?;
+            if !p["workspace"].is_string() || !p["meta"].is_object() {
+                return Err("bad_params");
+            }
+            ui_pane_event(st, "ui.adopt", json!({"pane": p["pane"], "workspace": p["workspace"], "meta": p["meta"]}));
+            Ok(json!({"others": st.ui_clients.load(Ordering::Relaxed).saturating_sub(1)}))
+        }
         "ui.show" => {
             // FR-121 (TECH 76.3 stage a): Gembala Chat asks the other app to bring a pane forward; `others` = how many other
             // UIs are connected, 0 = the app has to be started first

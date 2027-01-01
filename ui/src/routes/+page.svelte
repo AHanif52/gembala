@@ -44,10 +44,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     dividers, neighbor, nudge, panes, place, rects, remove, replace, setRatio, split, swap, valid,
     type Arrow, type Dir, type Divider, type Node,
   } from "$lib/layout";
-  // FR-121 (TECH 76.3 a): Gembala Chat shows Terminal's panes and never opens, closes or kills one itself (its layout isn't
-  // saved, so a pane it made would have no tab anywhere); shortcuts, menus and sidebar buttons all end up here
+  // FR-121 (TECH 76.3): Gembala Chat never closes or kills a pane (Terminal owns the layout); a pane it opens is handed
+  // to Terminal (`adoptInTerminal`). Shortcuts, menus and sidebar buttons all end up here
   let chatApp = $state(false);
-  const TERMINAL_ONLY = ["pane.create", "pane.close", "pane.kill", "cc.create"];
+  const TERMINAL_ONLY = ["pane.close", "pane.kill"];
   const call: typeof daemonCall = (method, params, host) =>
     chatApp && TERMINAL_ONLY.includes(method) ? Promise.reject("terminal_only") : daemonCall(method, params, host);
   import { safeResume, suggestion } from "$lib/resume";
@@ -306,18 +306,22 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   // (tabs and splits belong to Terminal) and shows one agent's conversation instead of the terminal grid
   const appKind = invoke<string>("app_kind").catch(() => "terminal");
   let chatNote = $state("");
-  async function showInTerminal(pane: number) {
+  /// FR-121: `ask` is a ui.* call answering `others`; when Terminal isn't running, start the bundle this Chat lives in and
+  /// ask again once it has connected (up to ~10 s)
+  async function withTerminal(ask: () => Promise<any>) {
     chatNote = "";
-    const show = () => call("ui.show", { pane, app: "terminal" }).then((r) => r?.others > 0, () => false);
-    if (await show()) return;
-    // Terminal isn't running: start the bundle this Chat lives in, then ask again once it has connected (up to ~10 s)
+    const once = () => ask().then((r) => r?.others > 0, () => false);
+    if (await once()) return;
     if (await invoke("open_terminal").then(() => true, () => false))
       for (let i = 0; i < 20; i++) {
         await new Promise((r) => setTimeout(r, 500));
-        if (await show()) return;
+        if (await once()) return;
       }
     chatNote = tt("chat.termClosed");
   }
+  const showInTerminal = (pane: number) => withTerminal(() => call("ui.show", { pane, app: "terminal" }));
+  /// TECH 76.3 b1: a pane opened in Chat gets its tab in Terminal's layout (Chat saves none); Chat shows it meanwhile
+  const adoptInTerminal = (pane: number, workspace: string) => withTerminal(() => call("ui.adopt", { pane, workspace, meta: $state.snapshot(meta[pane]) }));
   function saveSeenVersion(version: string) {
     seenVersion = version;
     try { localStorage.setItem(SEEN_VERSION, version); } catch {}
@@ -1751,12 +1755,20 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const id = await createPane({ profile, from_pane: from, cwd: from === undefined ? w.root : undefined, workspace: w.id, account, ...extra });
     rememberAgent(w.id, profile);
     w.tabs.push({ id: uid(), title: "", tree: { pane: id }, focus: id });
+    if (chatApp) void adoptInTerminal(id, w.id);
     at = { ws: wi, tab: w.tabs.length - 1 };
     zoomed = false;
     return id;
   }
 
   /// FR-123 (8): an agent started from the phone gets a tab in its workspace; the tab you're looking at stays in front
+  /// TECH 76.3 b1: a pane Gembala Chat opened; like the phone's, but with Chat's record of it (structured or not)
+  function chatAdopt(p: { pane: number; workspace: string; meta: Meta }) {
+    const w = wss.find((x) => x.id === p.workspace) ?? wss[0];
+    if (!w || !p.meta) return;
+    meta[p.pane] = { ...meta[p.pane], ...p.meta };
+    if (!wss.some((x) => x.tabs.some((t) => panes(t.tree).includes(p.pane)))) w.tabs.push({ id: uid(), title: "", tree: { pane: p.pane }, focus: p.pane });
+  }
   function phoneTab(p: { pane: number; workspace: string; agent: string; name: string; hist?: string; session?: string; account?: string }) {
     const w = wss.find((x) => x.id === p.workspace);
     if (!w || w.tabs.some((x) => panes(x.tree).includes(p.pane))) return;
@@ -2068,7 +2080,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   function pick(i: number) {
     const p = picker?.items[i];
     picker = null;
-    if (p) newTab(p.id === "shell" ? undefined : p.id, at.ws, p.account);
+    // TECH 76.3 b1: in Chat an agent that has a structured view opens as a conversation (Terminal's switch is for Terminal)
+    const talk = chatApp && ["commandcode", "agy", "omp"].includes(p?.agent ?? "");
+    if (p) newTab(p.id === "shell" ? undefined : p.id, at.ws, p.account, talk ? { kind: "commandcode" } : {});
   }
 
   /// FR-61: Login button = a new pane with that account + a hint card; Gembala types nothing into the terminal
@@ -2103,7 +2117,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     last = { id, at: performance.now() };
     const [, group, arg] = id.split(".");
     // FR-121: no new, split, moved or killed panes from Chat (see TERMINAL_ONLY)
-    if (chatApp && /^(tab\.new|task\.new|pane\.(split|swap|resize|move|proc))/.test(id)) return;
+    if (chatApp && /^(task\.new|pane\.(split|swap|resize|move|proc))/.test(id)) return;
     const cur = order.findIndex((o) => o.wi === at.ws && o.ti === at.tab);
     if (id === "msg.drawer") return void openDrawer("msgs");
     if (id === "msg.tasks") return void openDrawer("tasks");
@@ -3067,8 +3081,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       for (const m of Object.values(meta)) if (m.ended) m.ended = { resume: safeResume(m.ended.resume) };
       // FR-45: dead panes are replaced by new shells right away (negative id first so it doesn't clash with new run ids)
       if (!chatApp) for (const d of Object.keys(dead).map(Number)) await restart(d, true);
-      // live panes not in the layout (e.g. the layout failed to save) still show
+      // live panes not in the layout (e.g. the layout failed to save, or Chat opened one while Terminal was closed) still show
       for (const p of alive) wss[0].tabs.push({ id: uid(), title: "", tree: { pane: p }, focus: p });
+      await orphanMeta(alive);
       const a = saved.at ?? {};
       at = wss[a.ws]?.tabs[a.tab] ? { ws: a.ws, tab: a.tab } : { ws: 0, tab: 0 };
       if (saved.folded === true) sidebar = false;
@@ -3081,10 +3096,18 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const ids = [...alive];
     if (ids.length) for (const p of ids) wss[0].tabs.push({ id: uid(), title: "", tree: { pane: p }, focus: p });
     else if (!chatApp) await newTab(undefined, 0);
+    await orphanMeta(ids);
     at = { ws: 0, tab: 0 };
     freshInstall = true; // FR-103: this is the "new install" the welcome card below belongs to
     connectHosts(); // a layout without a workspace can still name hosts
     welcome = await call("agents.detect", {}).catch(() => []);
+  }
+  /// a structured pane with no record here still opens as a conversation, not an empty terminal
+  async function orphanMeta(ps: Iterable<number>) {
+    for (const p of ps) {
+      const i = await call("pane.info", { pane: p }).catch(() => null);
+      if (i?.kind && !meta[p]) meta[p] = { profile: i.agent, cwd: i.cwd ?? null, agent: i.agent, name: i.pane_name ?? "", kind: "commandcode" };
+    }
   }
   function connectHosts() {
     for (const h of hosts) h.off || !hostsStart ? (hostState[h.name] = "off") : void connectHost(h);
@@ -3870,6 +3893,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         getCurrentWindow().unminimize().then(() => getCurrentWindow().show()).then(() => getCurrentWindow().setFocus()).catch(() => {});
       }
       if (payload.event === "layout.saved" && chatApp) void chatSync();
+      if (payload.event === "ui.adopt" && !chatApp) chatAdopt(payload.params);
       if (payload.event === "pane.exit" && !tiles[payload.params.pane]) onexit(payload.params.pane);
       // the daemon drops a gone pane's open/close cards before this event: reload them, or the card stays on screen
       if (payload.event === "pane.exit") refreshMsgs();
