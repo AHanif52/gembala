@@ -131,3 +131,84 @@ jobs:
           for f in out/*; do
             printf '%s\n' "$have" | grep -qxF "${f##*/}" || gh release upload "$GITHUB_REF_NAME" "$f" -R "$GITHUB_REPOSITORY"
           done
+  android:
+    # TECH 74.7: the Gembala Mobile APK, signed with the owner's upload key. Secrets ANDROID_KEY_BASE64 (the .jks in
+    # base64), ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD; repository variable ANDROID_CERT_SHA256 (its certificate's SHA-256,
+    # not a secret). Without the key this job only says so and passes. It runs after the release exists, so the desktop
+    # release never waits on it or fails because of it.
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write # upload to this repository's release
+    steps:
+      - name: Signing key
+        id: key
+        env:
+          KEY: ${{ secrets.ANDROID_KEY_BASE64 }}
+        run: |
+          if [ -n "$KEY" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No ANDROID_KEY_BASE64 secret: this release has no APK (TECH 74.7)"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.key.outputs.ok == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.key.outputs.ok == 'true'
+        with:
+          node-version: 24
+      - name: Toolchain
+        if: steps.key.outputs.ok == 'true'
+        run: |
+          # same NDK as local builds; AGP 9 needs JDK 17 or newer
+          rustup target add aarch64-linux-android
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" > /dev/null
+          echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+      - name: Keystore
+        if: steps.key.outputs.ok == 'true'
+        env:
+          KEY: ${{ secrets.ANDROID_KEY_BASE64 }}
+          ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          umask 077
+          printf %s "$KEY" | base64 --decode > "$RUNNER_TEMP/upload.jks"
+          esc() { printf %s "$1" | sed 's/\\/\\\\/g'; } # a .properties value: only the backslash needs escaping here
+          printf 'keyAlias=%s\npassword=%s\nstoreFile=%s\n' "$(esc "$ALIAS")" "$(esc "$PASSWORD")" "$RUNNER_TEMP/upload.jks" \
+            > mobile/src-tauri/gen/android/keystore.properties
+      - name: Build
+        if: steps.key.outputs.ok == 'true'
+        working-directory: mobile
+        run: |
+          v=$(node -p "require('./package.json').version")
+          [ "$GITHUB_REF_NAME" = "v$v" ] || { echo "tag $GITHUB_REF_NAME != v$v in mobile/package.json"; exit 1; }
+          npm ci --ignore-scripts
+          npx tauri android build --apk --target aarch64
+      - name: Check and upload
+        if: steps.key.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CERT: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          # an unsigned build is named *-release-unsigned.apk and is never picked
+          apk=$(find mobile/src-tauri/gen/android/app/build/outputs/apk -name '*-release.apk')
+          [ "$(printf '%s\n' "$apk" | grep -c .)" = 1 ] || { echo "expected one signed release APK, got: $apk"; exit 1; }
+          bt=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)
+          got=$("$ANDROID_HOME/build-tools/$bt/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          want=$(printf %s "$CERT" | tr -d ': ' | tr A-F a-f)
+          # a wrong key must never be published: phones could not update to it
+          [ -n "$want" ] && [ "$got" = "$want" ] || { echo "APK certificate '$got' != ANDROID_CERT_SHA256 '$want'"; exit 1; }
+          out="gembala-mobile-${GITHUB_REF_NAME#v}-arm64.apk"
+          cp "$apk" "$out"
+          sha256sum "$out" > "$out.sha256"
+          have=$(gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          for f in "$out" "$out.sha256"; do
+            printf '%s\n' "$have" | grep -qxF "$f" || gh release upload "$GITHUB_REF_NAME" "$f" -R "$GITHUB_REPOSITORY"
+          done
+      - name: Remove keystore
+        if: always() && steps.key.outputs.ok == 'true'
+        run: rm -f "$RUNNER_TEMP/upload.jks" mobile/src-tauri/gen/android/keystore.properties
