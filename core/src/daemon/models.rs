@@ -267,7 +267,12 @@ mod tests {
 
     fn script(tag: &str, body: &str) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!("gbl-models-{}-{tag}", std::process::id()));
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        // Linux: a fork in another test thread can hold this process's write fd, so exec fails with ETXTBSY (as in
+        // usage.rs); `cp` writes the file that runs, so no such fd exists here
+        let src = path.with_extension("src");
+        std::fs::write(&src, format!("#!/bin/sh\n{body}\n")).unwrap();
+        assert!(Command::new("cp").arg(&src).arg(&path).status().unwrap().success());
+        std::fs::remove_file(&src).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
     }
