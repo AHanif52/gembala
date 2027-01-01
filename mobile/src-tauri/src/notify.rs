@@ -77,7 +77,9 @@ fn watch(app: &AppHandle, m: &Value, cfg: &Value, me: u64) -> Option<()> {
     let port = m["port"].as_u64().and_then(|p| u16::try_from(p).ok())?;
     let (mut l, mut s) = dial(app, m["host"].as_str()?, port, &key).ok()?;
     l.tx.send(&mut s, &json!({"method": "hello", "params": {"proto": 1, "lang": cfg["lang"], "only": "notices", "notify": cfg["kinds"]}}).to_string()).ok()?;
-    s.set_read_timeout(Some(PING)).ok()?;
+    // wakes twice a minute to see a settings change (turned off = quiet within 30 s), pings every 4 minutes
+    s.set_read_timeout(Some(Duration::from_secs(30))).ok()?;
+    let mut pinged = std::time::Instant::now();
     let machine = m["name"].as_str().unwrap_or_default();
     let tag = m["id"].as_str().unwrap_or_default();
     while GEN.load(Ordering::SeqCst) == me {
@@ -85,7 +87,10 @@ fn watch(app: &AppHandle, m: &Value, cfg: &Value, me: u64) -> Option<()> {
             Ok(t) => serde_json::from_str(&t).ok()?,
             // quiet for a while: say we are still here
             Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
-                l.tx.send(&mut s, &json!({"id": 0, "method": "ping"}).to_string()).ok()?;
+                if pinged.elapsed() >= PING {
+                    l.tx.send(&mut s, &json!({"id": 0, "method": "ping"}).to_string()).ok()?;
+                    pinged = std::time::Instant::now();
+                }
                 continue;
             }
             Err(_) => return Some(()),
