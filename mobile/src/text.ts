@@ -179,6 +179,8 @@ const T: Record<string, [string, string]> = {
   "err.no_session": ["Obrolannya nggak ketemu, jadi nggak bisa dibangunin dari HP.", "Its chat wasn't found, so it can't be woken from the phone."],
   "err.no_such_pane": ["Pane-nya udah ditutup.", "That pane was closed."],
   "err.max_panes": ["Jumlah pane di komputer udah mentok.", "The computer has reached its pane limit."],
+  "err.app_old": ["Gembala di komputer lebih baru dari app ini. Update app HP-nya.", "Gembala on the computer is newer than this app. Update the phone app."],
+  "err.machine_old": ["App ini lebih baru dari Gembala di komputer. Update Gembala di sana.", "This app is newer than Gembala on the computer. Update Gembala there."],
   "err.version_mismatch": ["Versi app ini sama Gembala di komputer beda. Update dua-duanya.", "This app and Gembala on the computer differ. Update both."],
   "err.no_keystore": ["Penyimpan kunci HP ini nggak bisa dipakai.", "This phone's key store can't be used."],
   "err.key_lost": ["Kunci HP ini ilang. Hapus data app, lalu sambungin ulang.", "This phone's key is gone. Clear the app's data and connect again."],
