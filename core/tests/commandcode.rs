@@ -430,6 +430,9 @@ fn sessions_listing_is_scoped_to_the_pane_folder() {
     write_session(&d.dir, "mine.jsonl", "fixture-session", &cwd, 3);
     write_session(&d.dir, "other.jsonl", "other-session", Path::new("/somewhere/else"), 3);
     write_session(&d.dir, "old.jsonl", "old-session", &cwd, 2);
+    // the list is newest first in whole seconds: without this, a second passing between the two writes swaps them
+    std::fs::File::options().write(true).open(d.dir.join(".commandcode/projects/demo/old.jsonl")).unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(60)).unwrap();
     std::fs::write(d.dir.join(".commandcode/projects/demo/mine.prompts.jsonl"), "{}").unwrap();
     let outside = std::env::temp_dir().join(format!("gbl-cc-outside-{}", std::process::id()));
     std::fs::write(&outside, include_str!("fixtures/commandcode/session-v3.jsonl")).unwrap();
