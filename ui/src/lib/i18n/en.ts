@@ -1692,6 +1692,7 @@ export default {
   "wsdel.busy.one": "{n} pane in workspace {name} is still running something. Delete and stop it?",
   "wsdel.busy.other": "{n} panes in workspace {name} are still running something. Delete and stop them?",
   "chatClose.item": "Close conversation",
+  "chatClose.itemHost": "Close conversation (on {host}: close it from Terminal)",
   "chatClose.itemOff": "Close conversation (open Terminal first)",
   "chatClose.aria": "Confirm closing the conversation",
   "chatClose.title": "Close the conversation {name}?",

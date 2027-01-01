@@ -1677,6 +1677,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "wsdel.busy.one": "{n} pane di workspace {name} masih menjalankan proses. Hapus dan hentikan?",
   "wsdel.busy.other": "{n} pane di workspace {name} masih menjalankan proses. Hapus dan hentikan?",
   "chatClose.item": "Tutup obrolan",
+  "chatClose.itemHost": "Tutup obrolan (di {host}: tutup dari Terminal)",
   "chatClose.itemOff": "Tutup obrolan (buka Terminal dulu)",
   "chatClose.aria": "Konfirmasi tutup obrolan",
   "chatClose.title": "Tutup obrolan {name}?",

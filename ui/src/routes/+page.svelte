@@ -2497,6 +2497,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const [keys] = await invoke<[[string, string, string][], string[]]>("shortcuts").catch(() => [[], []] as [[string, string, string][], string[]]);
     const closeKey = t === tab && panes(t.tree).length === 1 ? keys.find(([id]) => id === "pane.proc.close")?.[2] : "";
     if (chatApp) terminalOn = await call("daemon.info").then((i) => (i?.apps ?? []).includes("terminal"), () => false);
+    const shut = chatCloseOf(wi, t);
     // FR-129 (3), pen 198: what you do to an agent first, the tab's own things after
     const need = needList.find((r) => r.pane !== null && panes(t.tree).includes(r.pane));
     const files = meta[t.focus]?.git?.files ?? 0;
@@ -2524,7 +2525,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       ...(chatApp
         ? ([
             "-",
-            [terminalOn ? tt("chatClose.item") : tt("chatClose.itemOff"), () => closeChat(wi, t), terminalOn, undefined, { icon: "close", key: t === tab && closeKey ? pretty(closeKey) : "" }],
+            [shut.host ? tt("chatClose.itemHost", { host: shut.host }) : terminalOn ? tt("chatClose.item") : tt("chatClose.itemOff"), () => closeChat(wi, t), terminalOn && !shut.host, undefined, { icon: "close", key: t === tab && closeKey ? pretty(closeKey) : "" }],
           ] as (MItem | "-")[])
         : ([
             "-",
@@ -2545,7 +2546,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const all = [...panes(t.tree).filter((p) => live(p) && chatPane(p)), ...helpers];
     // Chat keeps no record of a shell it hides: a shell counts while it hasn't exited
     const shells = [t, ...kids].flatMap((x) => panes(x.tree)).filter((p) => !dead[p] && !chatPane(p)).length;
-    return { wi, tab: t.id, name: title(t), all, helpers, shells, busy: all.filter((p) => ["working", "blocked"].includes(meta[p]?.status ?? "")) };
+    // a VPS pane's id only routes by `pane` (daemon_call), so a list would reach this Mac's daemon: closed from Terminal for now
+    const host = all.map(hostOf).find(Boolean);
+    return { wi, tab: t.id, name: title(t), all, helpers, shells, host: host ? hostLabel(host) : "", busy: all.filter((p) => ["working", "blocked"].includes(meta[p]?.status ?? "")) };
   }
   /// `ok` = the working panes the person agreed to stop. The daemon checks again when it runs: one that started working
   /// since comes back `busy` and the dialog asks again. Terminal closes; this app drops no row itself, the panes' exit does,
@@ -2553,6 +2556,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   async function closeChat(wi: number, t: Tab, ok?: number[]) {
     const c = chatCloseOf(wi, t);
     if (!c.all.length) return;
+    if (c.host) return void say(tt("chatClose.itemHost", { host: c.host }));
     if (!ok && (c.busy.length || c.helpers.length)) return void (chatClose = c);
     chatClose = null;
     const err = await call("ui.close", { panes: c.all, busy_ok: ok ?? [] }).then(() => "", (e) => String(e?.message ?? e));
@@ -2564,7 +2568,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const c = chatClose;
     const t = c && wss[c.wi]?.tabs.find((x) => x.id === c.tab);
     chatClose = null;
-    if (c && t) void closeChat(c.wi, t, c.busy);
+    if (!c || !t) return;
+    // a pane came or went while the dialog was open (a new helper): the person OKs the list they see, so ask again
+    const now = chatCloseOf(c.wi, t);
+    if (now.all.join() !== c.all.join()) return void (chatClose = now);
+    void closeChat(c.wi, t, c.busy);
   }
 
   /// FR-52: new tab from a profile in a given workspace (the + button in the workspace head)
