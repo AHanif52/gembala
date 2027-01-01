@@ -112,6 +112,21 @@
       if (!o.agents.some((a: any) => a.id === agent)) agent = o.agents[0]?.id ?? "";
     }).catch((e) => say(err(e)));
   });
+  // pen 174: a pane asleep on a host wakes with the first message
+  const sleeper = $derived(part[0] === "sleep" ? st?.panes.find((p) => p.status === "asleep" && p.key === part[1]) : undefined);
+  async function wake() {
+    if (starting || !first.trim() || !sleeper) return;
+    starting = true;
+    try {
+      const r = await call("wake", { key: sleeper.key, text: first.trim() });
+      first = "";
+      go(`pane/${r.pane}/chat`, true);
+    } catch (e) {
+      say(err(e));
+    } finally {
+      starting = false;
+    }
+  }
   async function begin() {
     if (starting || !first.trim()) return;
     starting = true;
@@ -129,10 +144,10 @@
 </script>
 
 {#snippet item(p: Pane, rss?: number)}
-  <button class="row" onclick={() => go(`pane/${p.id}/${p.agent ? "chat" : "term"}`)}>
+  <button class="row" onclick={() => go(p.status === "asleep" ? `sleep/${p.key}` : `pane/${p.id}/${p.agent ? "chat" : "term"}`)}>
     <span class="ag">{p.agent ? (ICON[p.agent] ?? "◇") : ">_"}</span>
-    <span class="grow"><span class="b cut block">{p.title}</span><span class="mute cut block">{p.last ?? p.name}</span></span>
-    <span class="right {rank(p)}"><span class="block small"><span class="dot"></span>{t(`st.${p.status}`)}</span><span class="mute block">{rss === undefined ? ago(p.at, now) : `${mb(rss)} MB`}</span></span>
+    <span class="grow"><span class="b cut block">{p.title}</span><span class="mute cut block">{p.status === "asleep" ? t("sleep.sub") : (p.last ?? p.name)}</span></span>
+    <span class="right {rank(p)}"><span class="block small"><span class="dot"></span>{t(`st.${p.status}`)}</span>{#if p.status !== "asleep"}<span class="mute block">{rss === undefined ? ago(p.at, now) : `${mb(rss)} MB`}</span>{/if}</span>
   </button>
 {/snippet}
 
@@ -183,6 +198,17 @@
   {/key}
 {:else if part[0] === "pane" && net.up}
   <div class="screen"><header class="head"><button class="icon" aria-label={t("back")} onclick={() => go("", true)}><Icon n="back" /></button></header><div class="scroll mute">{t("pane.gone")}</div></div>
+{:else if sleeper}
+  <div class="screen">
+    <header class="head"><button class="icon" aria-label={t("back")} onclick={() => history.back()}><Icon n="back" /></button><div><b>{sleeper.title}</b><div class="mute"><span class="dot"></span>{t("st.asleep")}</div></div></header>
+    <div class="scroll"><div class="card pad mute">{t("sleep.card")}</div></div>
+    <form class="write" onsubmit={(e) => (e.preventDefault(), void wake())}>
+      <textarea class="field" rows="2" bind:value={first} placeholder={t("sleep.write")} aria-label={t("sleep.write")}></textarea>
+      <button class="icon" aria-label={t("pane.send")} disabled={!net.up || starting || !st?.write || !first.trim()}><Icon n="up" /></button>
+    </form>
+  </div>
+{:else if part[0] === "sleep" && net.up}
+  <div class="screen"><header class="head"><button class="icon" aria-label={t("back")} onclick={() => go("", true)}><Icon n="back" /></button></header><div class="scroll mute">{t("pane.gone")}</div></div>
 {:else if route === "new"}
   <div class="screen">
     <header class="head"><button class="icon" aria-label={t("back")} onclick={() => history.back()}><Icon n="back" /></button><div><b>{t("home.new")}</b><div class="mute">{st?.machine}</div></div></header>
@@ -214,7 +240,7 @@
         </div>
         <h2>{t("tab.agent")}</h2>
         <div class="card">
-          {#each (st?.panes ?? []).filter((p) => p.agent) as p (p.id)}{@render item(p, mine.l.panes[p.id]?.rss)}{:else}<div class="row mute">{t("home.none", { m: cur.name })}</div>{/each}
+          {#each (st?.panes ?? []).filter((p) => p.agent) as p (p.id ?? p.key)}{@render item(p, mine.l.panes[p.id]?.rss)}{:else}<div class="row mute">{t("home.none", { m: cur.name })}</div>{/each}
         </div>
         {#if mine.s.asleep}<p class="mute small">{t("m.asleep", { n: mine.s.asleep })}</p>{/if}
         <div class="card">
@@ -294,7 +320,7 @@
           {/each}
           {#each groups as g}
             <h2>{g.name || "—"}</h2>
-            <div class="card">{#each g.panes as p (p.id)}{@render item(p)}{/each}</div>
+            <div class="card">{#each g.panes as p (p.id ?? p.key)}{@render item(p)}{/each}</div>
           {/each}
           {#if net.up && st && !st.panes.length}<p class="mute">{t("home.none", { m: cur?.name ?? "" })}</p>{/if}
         </div>

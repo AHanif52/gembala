@@ -1022,6 +1022,7 @@ export default {
   "set.sec.askFirst": "asks first",
   "set.sec.net": "Internet",
   "set.sec.netSub": "The Telegram bot when it's on, and the GitHub update check; outbound only, no open port",
+  "set.mob.machine": "Machine",
   "set.mob.intro": "Watch your agents, answer permissions, and talk to them from your phone. The phone connects straight to this computer over your own Tailscale, with no server in between.",
   "set.mob.on": "Gembala Mobile",
   "set.mob.onSub": "Only phones you connected can get in",

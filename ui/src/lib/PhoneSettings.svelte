@@ -8,7 +8,9 @@
   import { errText, loc, t } from "./i18n/state.svelte";
   import { isMac } from "./keys.svelte";
 
-  let { page, onpage, ontelegram }: { page: "mobile" | "tailscale"; onpage: (p: "mobile" | "tailscale") => void; ontelegram: () => void } = $props();
+  // TECH 74.9: `machines` = connected hosts; a phone pairs with each machine on its own, and the page works on the one picked
+  let { page, onpage, ontelegram, machines = [] }: { page: "mobile" | "tailscale"; onpage: (p: "mobile" | "tailscale") => void; ontelegram: () => void; machines?: { name: string; label: string }[] } = $props();
+  let on = $state(""); // "" = this Mac
 
   type Phone = { id: string; name: string; since: number; seen: number; online: boolean };
   type Door = { on: boolean; open: boolean; busy: boolean; write: boolean; port: number; error: string | null; phones: Phone[]; invite: { url: string; qr: string[]; secs: number } | null; pending: { name: string; words: string[]; mac: boolean; phone: boolean } | null };
@@ -33,13 +35,15 @@
     if (d.invite) until = Date.now() + d.invite.secs * 1000;
   }
   async function act(method: string, params: Record<string, unknown> = {}) {
+    // an answer from the machine picked before is dropped: its code and phones must not show on another machine's page
+    const host = on;
     err = "";
     dropAsk = "";
     try {
-      const r = await call(method, params);
-      if (r && "phones" in r) take(r);
+      const r = await call(method, params, host || undefined);
+      if (host === on && r && "phones" in r) take(r);
     } catch (e) {
-      err = errText(String(e));
+      if (host === on) err = errText(String(e));
     }
   }
   const check = () => act("tailscale.check");
@@ -47,9 +51,22 @@
   /** one path for the whole code: a run of dark modules per row */
   const qr = (rows: string[]) => rows.flatMap((r, y) => [...r.matchAll(/1+/g)].map((m) => `M${m.index} ${y}h${m[0].length}v1h-${m[0].length}z`)).join("");
 
+  // a host that went away: back to this Mac
+  $effect(() => {
+    if (on && !machines.some((m) => m.name === on)) pick("");
+  });
+  function pick(name: string) {
+    if (door?.invite || door?.pending) void call("mobile.cancel", {}, on || undefined).catch(() => {});
+    on = name;
+    door = null;
+    ts = null;
+    void act("mobile.status");
+    void check();
+  }
+
   onMount(() => {
     const off = listen<any>("daemon", ({ payload }) => {
-      if (payload.host && payload.host !== "local") return;
+      if ((payload.host && payload.host !== "local" ? payload.host : "") !== on) return;
       if (payload.event === "mobile.changed") {
         const opened = payload.params?.open !== door?.open;
         take(payload.params);
@@ -64,7 +81,7 @@
       clearInterval(tick);
       void off.then((f) => f());
       // the code is for whoever is looking at this page
-      if (door?.invite || door?.pending) void call("mobile.cancel").catch(() => {});
+      if (door?.invite || door?.pending) void call("mobile.cancel", {}, on || undefined).catch(() => {});
     };
   });
 </script>
@@ -83,6 +100,18 @@
 {/snippet}
 
 {#if err || door?.error}<div class="errs" role="alert">{err || errText(door?.error ?? "")}</div>{/if}
+
+{#if machines.length}
+  <section>
+    <div class="row">
+      <span>{t("set.mob.machine")}</span>
+      <select aria-label={t("set.mob.machine")} value={on} onchange={(e) => pick(e.currentTarget.value)}>
+        <option value="">{t("host.thisMac")}</option>
+        {#each machines as m (m.name)}<option value={m.name}>{m.label}</option>{/each}
+      </select>
+    </div>
+  </section>
+{/if}
 
 {#if page === "mobile"}
   <p class="note">{t("set.mob.intro")}</p>
