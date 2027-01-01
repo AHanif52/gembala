@@ -4,6 +4,7 @@
   import Icon from "./Icon.svelte";
   import { files, type File } from "./diff";
   import { answer } from "./answer";
+  import { chosen, same, type Mark } from "./pick";
   import { call, net, watch, type Pane } from "./net.svelte";
   import { ago, clock, err, t } from "./text";
 
@@ -19,6 +20,9 @@
   let text = $state("");
   let why = $state("");
   let peek = $state(false); // the chat was opened from the permission screen
+  // pen A173: a question's answer is picked (or written) first, then sent; both hold only for the dialog they were made on
+  let pick = $state("");
+  let mark = $state<Mark | null>(null);
   let busy = $state(false);
   let end = $state<HTMLElement>();
 
@@ -58,14 +62,20 @@
       busy = false;
     }
   }
-  const reply = (key: string) => run(async () => say(t(`ask.${await answer(pane, key, net.state?.machine ?? "")}`)));
+  const question = $derived(pane.dialog?.ask ? "" : (pane.dialog?.question ?? ""));
+  // a new dialog drops what was picked or written for the old one
+  $effect(() => {
+    if (mark && !same(mark, pane.seq, question)) untrack(() => ((mark = null), (pick = ""), (why = "")));
+  });
+  const reply = (key: string, seq = pane.seq) => run(async () => say(t(`ask.${await answer(pane, key, net.state?.machine ?? "", seq)}`)));
   /// "No, do this instead": the deny first; the words go only once the dialog is really gone (the daemon refuses before)
-  const refuse = () =>
+  const refuse = (seq = pane.seq) =>
     run(async () => {
-      const r = await answer(pane, "esc", net.state?.machine ?? "");
+      const words = why; // the new dialog's reset clears `why` before these are sent
+      const r = await answer(pane, "esc", net.state?.machine ?? "", seq);
       if (r !== "sent") return say(t(`ask.${r}`));
       for (let i = 0; i < 20 && pane.status === "blocked"; i++) await new Promise((f) => setTimeout(f, 300));
-      await call("send", { pane: pane.id, text: why });
+      await call("send", { pane: pane.id, text: words });
       why = "";
       say(t("ask.sent"));
     });
@@ -109,10 +119,13 @@
     <div class="scroll stack">
       <div class="card term ask">
         <div class="mute">{asks ? pane.name : t("ask.run")}</div>
-        <div class="mono cmd" class:long={(d?.ask || asks || pane.last || "").length > 40}>{d?.ask || asks || pane.last || "…"}</div>
+        <div class={["cmd", asks ? "q" : "mono", { long: (d?.ask || asks || pane.last || "").length > 40 }]}>{d?.ask || asks || pane.last || "…"}</div>
         <div class="mute">{net.state?.names[pane.ws] ?? ""}</div>
       </div>
       {#if d?.why}<div><div class="mute">{t("ask.why")}</div>{d.why}</div>{/if}
+      {#if d?.steps?.length}
+        <div><div class="mute">{t("ask.before")}</div><div class="card">{#each d.steps as s, i (i)}<div class="row mono small">{s}</div>{/each}</div></div>
+      {/if}
       <button class="btn plain" onclick={() => ((peek = true), ontab("chat"))}>{t("ask.chat")}</button>
     </div>
     <div class="stack foot">
@@ -121,9 +134,32 @@
       {:else if !d?.options?.length}
         <div class="card note">{d?.password ? t("err.password") : t("ask.mac")}</div>
       {:else}
-        {#each d.options as o, i (o.key)}
-          <button class="btn" class:warn={i === 0 && !asks} class:no={o.key === "esc"} disabled={busy} onclick={() => reply(o.key)}>{o.label.replace(/^\d+\. /, "")}</button>
-        {/each}
+        {#if asks}
+          {@const opts = d.options.filter((o) => o.key !== "esc")}
+          {@const mine = chosen(mark, pick, pane.seq, asks, opts.map((o) => o.key))}
+          {@const words = same(mark, pane.seq, asks) && why.trim()}
+          {#if opts.length}
+            <div class="card picks" role="radiogroup" aria-label={asks}>
+              {#each opts as o (o.key)}
+                <button class={["row", { sel: mine === o.key && !words }]} role="radio" aria-checked={mine === o.key && !words} onclick={() => ((mark = { seq: pane.seq, q: asks }), (pick = o.key), (why = ""))}><span class="grow">{o.label.replace(/^\d+\. /, "")}</span>{#if mine === o.key && !words}<Icon n="ok" />{/if}</button>
+              {/each}
+            </div>
+          {/if}
+          {#if d.options.some((o) => o.key === "esc")}
+            {#if opts.length}
+              <input class="field" bind:value={why} oninput={() => (mark = { seq: pane.seq, q: asks })} placeholder={t("ask.other")} aria-label={t("ask.other")} />
+            {:else}
+              <button class="btn no" disabled={busy} onclick={() => reply("esc")}>{d.options.find((o) => o.key === "esc")!.label}</button>
+            {/if}
+          {/if}
+          {#if opts.length}
+            <button class="btn pri" disabled={busy || (!mine && !words)} onclick={() => mark && (words ? refuse(mark.seq) : reply(mine, mark.seq))}>{t("ask.send")}</button>
+          {/if}
+        {:else}
+          {#each d.options as o, i (o.key)}
+            <button class="btn" class:warn={i === 0} class:no={o.key === "esc"} disabled={busy} onclick={() => reply(o.key)}>{o.label.replace(/^\d+\. /, "")}</button>
+          {/each}
+        {/if}
         {#if !asks && d.options.some((o) => o.key === "esc")}
           <form class="no-form" onsubmit={(e) => (e.preventDefault(), why.trim() && refuse())}>
             <input class="field" bind:value={why} placeholder={t("ask.no")} aria-label={t("ask.no")} enterkeyhint="send" />
@@ -241,9 +277,14 @@
   .ask { display: flex; flex-direction: column; gap: 12px; padding: 18px; }
   .cmd { font-size: 26px; font-weight: 600; line-height: 1.3; }
   .cmd.long { font-size: 17px; }
+  .cmd.q { font-size: 20px; line-height: 1.35; }
   .plain { background: none; }
   .foot { padding: 8px 16px 12px; }
   .no-form { margin: 0; }
+  .sel { background: color-mix(in srgb, var(--pri) 18%, transparent); }
+  /* many choices scroll inside the card, so the question above stays on screen */
+  .picks { max-height: 40vh; overflow-y: auto; }
+  .row.small { min-height: 44px; font-size: 13px; overflow-wrap: anywhere; }
   .note { padding: 12px 14px; color: var(--mute); font-size: 14px; }
   .edge { margin: 8px 16px; }
   .chat { gap: 14px; }

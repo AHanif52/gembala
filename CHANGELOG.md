@@ -2,6 +2,30 @@
 
 `scripts/rilis.sh` puts the section of the version being released on its GitHub release page.
 
+## 0.1.20
+
+### English
+
+- Tailscale on a Mac is read correctly: Settings no longer says it is stopped while it is running.
+- Add a machine from Tailscale: pick it from the list of your tailnet instead of typing its address. Machines you already added through SSH are left out of the list.
+- A new Settings page, Chat and terminal. Gembala Chat is not in this version yet, so its choices are locked.
+- The new worktree dialog has a folder button: pick the parent folder, and the path follows the name you type.
+- The usage card is no longer wider than the sidebar.
+- When checking for installed agents takes too long, Gembala no longer says that none are installed.
+- `gembala` commands end quietly when their output is piped into something that stops reading.
+- Gembala Mobile: the computer now also sends memory, CPU, disk, uptime and sleeping panes to a paired phone. The phone app itself is not part of this release.
+
+### Indonesia
+
+- Tailscale di Mac sekarang kebaca benar: Pengaturan nggak lagi bilang mati padahal nyala.
+- Tambah mesin dari Tailscale: pilih dari daftar tailnet lu, nggak usah ngetik alamatnya. Mesin yang udah lu tambah lewat SSH nggak ditampilin lagi di daftar.
+- Halaman baru di Pengaturan, Chat dan terminal. Gembala Chat belum ada di versi ini, jadi pilihannya masih dikunci.
+- Dialog worktree baru punya tombol folder: pilih folder induknya, alamatnya ngikutin nama yang lu ketik.
+- Kartu kuota nggak lagi lebih lebar dari sidebar.
+- Kalau pengecekan agent yang terpasang kelamaan, Gembala nggak lagi bilang nggak ada yang terpasang.
+- Perintah `gembala` berhenti tanpa pesan error kalau keluarannya disalurkan ke program yang berhenti membaca.
+- Gembala Mobile: komputer sekarang juga ngirim memori, CPU, disk, lama nyala, dan pane yang tidur ke HP yang udah disandingkan. App HP-nya sendiri belum ikut di rilis ini.
+
 ## 0.1.19
 
 ### English
