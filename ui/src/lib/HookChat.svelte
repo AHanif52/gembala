@@ -30,6 +30,7 @@
   let rows = $state<Row[]>([]);
   // TECH 76.9: Codex shows its steps only once the user allowed Gembala's hooks (the card asks)
   let codex = $state("");
+  let since = $state(0);
   let text = $state("");
   let box = $state<HTMLElement>();
 
@@ -77,6 +78,9 @@
     return out;
   });
 
+  /// pen 186: stale hooks stopped at the last (re)start; the line goes before the first row after it, else at the end
+  const moved = $derived(codex === "stale" && since ? items.findIndex((r) => (r.at ?? 0) >= since) : -2);
+
   // new rows keep the view at the bottom when it was there
   $effect(() => {
     void items.length;
@@ -111,6 +115,7 @@
   <div class="rows" bind:this={box}>
     {#if !items.length}<p class="empty">{t("chat.hookEmpty", { agent: name })}</p>{/if}
     {#each items as r, i (i)}
+      {#if i === moved}<p class="moved">{t("chat.codexMovedLine")}</p>{/if}
       {#if r.who === "me"}
         <div class="me">{r.text}</div>
       {:else if r.who === "agent"}
@@ -134,9 +139,10 @@
         <div class="helper"><b>{t("chat.helper", { name: r.tool ?? "" })}</b>{#if r.end?.text}<p>{r.end.text}</p>{/if}</div>
       {/if}
     {/each}
+    {#if moved === -1 && items.length}<p class="moved">{t("chat.codexMovedLine")}</p>{/if}
   </div>
   {#if bar}{@render bar(pane)}{/if}
-  {#if kind === "codex"}<CodexHooks bind:status={codex} />{/if}
+  {#if kind === "codex"}<CodexHooks bind:status={codex} bind:since />{/if}
   {#if refused}<p class="refused" role="alert">{refused}</p>{/if}
   <div class="input">
     <textarea bind:value={text} rows="2" disabled={gone} placeholder={t("chat.placeholder")} aria-label={t("chat.placeholder")}
@@ -295,6 +301,21 @@
     font: inherit;
   }
   .send:disabled {
+    opacity: 0.5;
+  }
+  .moved {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 4px 0;
+    color: var(--tx-amber);
+    font-size: 12px;
+  }
+  .moved::before,
+  .moved::after {
+    content: "";
+    flex: 1;
+    border-top: 1px solid var(--tx-amber);
     opacity: 0.5;
   }
 </style>

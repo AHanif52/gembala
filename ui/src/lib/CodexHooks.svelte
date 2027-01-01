@@ -9,11 +9,11 @@
   import { call } from "./daemon";
   import { errText, t } from "./i18n/state.svelte";
 
-  let { status = $bindable("") }: { status?: string } = $props();
+  let { status = $bindable(""), since = $bindable(0) }: { status?: string; since?: number } = $props();
   let note = $state("");
 
   $effect(() => {
-    call("codex.hooks", {}).then((r: { state: string }) => (status = r.state), () => {});
+    call("codex.hooks", {}).then((r: { state: string; since: number }) => ((status = r.state), (since = r.since)), () => {});
   });
   async function allow() {
     note = "";

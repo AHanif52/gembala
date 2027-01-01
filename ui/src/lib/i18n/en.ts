@@ -550,6 +550,7 @@ export default {
   "chat.codexAskTitle": "Show Codex's steps here?",
   "chat.codexAskBody": "For Chat to show Codex's messages, the commands it runs and its answers, Gembala needs your OK once. None of it leaves this Mac.",
   "chat.codexAskNote": "Without it, Chat shows only the final answer. Once is enough, and it covers Gembala Terminal too.",
+  "chat.codexMovedLine": "Gembala moved, the steps after this don't show yet",
   "chat.codexAgainTitle": "Allow it again",
   "chat.codexAgainBody": "Gembala's location on this Mac changed, so the earlier OK no longer applies. Until you allow it again, Chat shows only Codex's final answer.",
   "chat.codexAgainNote": "Once more is enough, for Chat and Terminal.",

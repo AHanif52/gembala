@@ -545,6 +545,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "chat.codexAskTitle": "Tampilin langkah Codex di sini?",
   "chat.codexAskBody": "Biar Chat bisa nampilin pesan, perintah yang dijalanin, dan jawaban Codex, Gembala perlu izin baca sekali. Isinya nggak keluar dari Mac ini.",
   "chat.codexAskNote": "Tanpa izin, Chat cuma nampilin jawaban akhir. Cukup sekali, berlaku juga di Gembala Terminal.",
+  "chat.codexMovedLine": "Lokasi Gembala berubah, langkah sesudah ini belum tampil",
   "chat.codexAgainTitle": "Izinin lagi ya",
   "chat.codexAgainBody": "Lokasi Gembala di Mac ini berubah, jadi izin yang kemarin nggak kepake lagi. Sampai lu izinin lagi, Chat cuma nampilin jawaban akhir Codex.",
   "chat.codexAgainNote": "Cukup sekali lagi, berlaku di Chat dan Terminal.",

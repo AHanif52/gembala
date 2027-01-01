@@ -1678,7 +1678,7 @@ mod tests {
             pane_sock: String::new(), ui_clients: AtomicUsize::new(0), ui_txs: Mutex::default(),
             ui_next: AtomicU64::new(1), config: Mutex::new(Value::Null),
             profiles: Mutex::new(profile::builtin()), accounts: Mutex::default(), addons: Mutex::default(),
-            agents: Mutex::new(Value::Null), boot:"test-epoch".into(),
+            agents: Mutex::new(Value::Null), boot:"test-epoch".into(), started_at:0,
             agy_sessions:Mutex::new(SessionCatalog::default()),
             omp_titles:Mutex::default(),
             hooks:profile::Hooks { exe:String::new(), dir:PathBuf::new() }, engine:Mutex::default(),

@@ -325,6 +325,8 @@ struct State {
     /// Titles learned only from OMP sessions observed in a Gembala pane.
     omp_titles: Mutex<HashMap<(PathBuf, String), String>>,
     hooks: profile::Hooks,
+    /// when this daemon started (unix seconds): a moved Gembala restarts it, so Chat marks stale Codex hooks from here
+    started_at: u64,
     engine: Mutex<bus::Engine>,
     /// FR-8: status event subscriptions from the pane channel (subscriber, its queue), filtered by SEC-21 on send
     pane_subs: Mutex<Vec<(u64, u64, SyncSender<String>)>>,
@@ -425,6 +427,7 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
     let exe = std::env::current_exe()?.to_string_lossy().into_owned();
     let st = Arc::new_cyclic(|me| State {
         me: me.clone(),
+        started_at: history::now(),
         panes: Mutex::default(),
         starting: RwLock::default(),
         next: AtomicU64::new(1),
@@ -1269,7 +1272,7 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
                 None => {}
             }
             let v = st.config.lock().unwrap()["values"]["codex"].clone();
-            Ok(json!({"state": codex_hooks_state(&v, &st.hooks.exe).0, "at": v["hooks_at"]}))
+            Ok(json!({"state": codex_hooks_state(&v, &st.hooks.exe).0, "at": v["hooks_at"], "since": st.started_at}))
         }
         "agents.detect" => {
             // FR-28: hasil tersimpan; "Periksa ulang" = refresh
