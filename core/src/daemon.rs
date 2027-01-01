@@ -1050,7 +1050,8 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
                 let found = profile::detect();
                 *st.agents.lock().unwrap() = found;
             }
-            Ok(st.agents.lock().unwrap().clone())
+            let found = st.agents.lock().unwrap().clone();
+            Ok(if found.is_null() { json!([]) } else { found })
         }
         "msg.list" => {
             let eng = st.engine.lock().unwrap();

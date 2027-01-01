@@ -995,7 +995,10 @@ pub fn detect() -> Value {
     if let Some(home) = std::env::var_os("HOME") {
         c.current_dir(home);
     }
-    let found = run_with_timeout(c, Duration::from_secs(10)).unwrap_or_default();
+    // timed out (a busy Mac while panes restore) = unknown, not "nothing installed": Null is never kept, the next call asks again
+    let Some(found) = run_with_timeout(c, Duration::from_secs(10)) else {
+        return Value::Null;
+    };
     let rows = AGENTS
         .iter()
         .map(|(agent, name, _, install, tested)| {

@@ -751,6 +751,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     return [agentName(meta[p]?.profile), labels[p]].filter(Boolean).join(" · ") || name;
   }
   /// FR-75: an agent that isn't installed is never offered ("Buka dan kirim"), only refused (mockup section 3)
+  /// filled when the app opens; the open card's "Check again" forces a new detection
+  const recheckInstalled = (refresh = true) =>
+    call("agents.detect", { refresh }).then((a: Agent[]) => (installed = a.filter((x) => x.installed).map((x) => x.agent))).catch(() => {});
   const installedAgent = (profile: string) => {
     const agent = cfg?.values.profiles.find((p) => p.id === profile)?.agent ?? "";
     return installed.includes(agent);
@@ -3274,7 +3277,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         loadCombos();
         // FR-59: bahan autocomplete
         homePath = (await homeDir().catch(() => "")).replace(/\/$/, "");
-        call("agents.detect", {}).then((a: Agent[]) => (installed = a.filter((x) => x.installed).map((x) => x.agent))).catch(() => {});
+        recheckInstalled(false);
         invoke<string[]>("shell_history").then((h) => (zhist = h)).catch(() => {});
         await restore();
         restored = true;
@@ -4116,7 +4119,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 {/if}
                 <span class="acts">
                   {#if installedAgent(o.profile)}<button class="mini" onclick={() => call("open.reject", { id: o.id }).then(refreshMsgs)}>{tt("msg.reject")}</button>
-                  {:else}<span class="sub">{tt("open.notInstalled", { name: openWho(o) })}</span>{/if}
+                  {:else}<span class="sub">{tt("open.notInstalled", { name: openWho(o) })}</span>
+                    <button class="mini" onclick={() => recheckInstalled()}>{tt("wel.recheck")}</button>{/if}
                   {#if installedAgent(o.profile)}<button class="mini pri" onclick={() => approveOpen(o)}>{simple ? tt("open.goSimple") : tt("open.go")}</button>{/if}
                 </span>
               </div>
