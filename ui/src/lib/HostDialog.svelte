@@ -23,7 +23,15 @@
 
   let label = $state(""); // the name in the sidebar; empty = the ssh name
   let names = $state<SshHost[]>([]);
-  onMount(async () => (names = ((await invoke<SshHost[]>("host_names").catch(() => [])) ?? []).filter((h) => !known.includes(h.name))));
+  let aliasAddrs = $state<string[]>([]); // HostName of ssh aliases already added: the same machine seen from Tailscale
+  let namesReady = $state(false);
+  onMount(async () => {
+    const all = (await invoke<SshHost[]>("host_names").catch(() => [])) ?? [];
+    names = all.filter((h) => !known.includes(h.name));
+    aliasAddrs = all.filter((h) => known.includes(h.name) && h.addr).map((h) => h.addr);
+    namesReady = true;
+    pickDefault();
+  });
 
   let name = $state("");
   let checking = $state(false);
@@ -74,7 +82,7 @@
   let tsPeers = $state<TsPeer[]>([]);
   let peer = $state<TsPeer | null>(null);
   let tsUser = $state("");
-  const rows = $derived(tsRows(tsPeers, known));
+  const rows = $derived(tsRows(tsPeers, [...known, ...aliasAddrs]));
   const ran = $derived(checking || pairing || installing || !!check || !!checkError);
   const reload = () => call("tailscale.check").catch(() => {});
   onMount(() => {
@@ -82,13 +90,18 @@
       if (payload.event !== "tailscale.changed" || (payload.host && payload.host !== "local")) return;
       const v = payload.params;
       tsPeers = v?.state === "on" ? (v.peers ?? []) : [];
-      if (peer && !rows.some((r) => r.pick && r.ip === peer!.ip)) peer = null;
-      peer ??= rows.find((r) => r.pick) ?? null;
-      if (!touched && !trimmed && peer) tab = "ts";
+      pickDefault();
     });
     void reload();
     return () => void off.then((f) => f());
   });
+  /// both answers are async: nothing is picked before the ssh aliases are known, or an added machine could be picked
+  function pickDefault() {
+    if (!namesReady) return;
+    if (peer && !rows.some((r) => r.pick && r.ip === peer!.ip)) peer = null;
+    peer ??= rows.find((r) => r.pick) ?? null;
+    if (!touched && !trimmed && peer) tab = "ts";
+  }
   function pickTab(t: "ts" | "ssh") {
     touched = true;
     if (t === tab) return;

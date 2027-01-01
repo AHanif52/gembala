@@ -157,6 +157,14 @@ test("tailnet rows, target and user (pen 148)", async () => {
   ];
   const r = tsRows(peers, ["raka@100.64.0.5", "devbox-old"]);
   assert.deepEqual(r.map((p) => [p.name, p.pick]), [["devbox", true], ["nas", false], ["mac", false]]);
+  // added earlier through an ~/.ssh/config alias: its HostName is an IP or a MagicDNS name (short or full)
+  const ts = [
+    { name: "devbox", os: "linux", ip: "100.64.0.2", online: true, dns: "devbox.x.ts.net" },
+    { name: "nas", os: "linux", ip: "100.64.0.3", online: true, dns: "nas.x.ts.net" },
+    { name: "box3", os: "linux", ip: "100.64.0.7", online: true, dns: "box3.x.ts.net" },
+    { name: "free", os: "linux", ip: "100.64.0.8", online: true, dns: "free.x.ts.net" },
+  ];
+  assert.deepEqual(tsRows(ts, ["kantor", "100.64.0.2", "NAS.x.ts.net", "box3"]).map((p) => p.name), ["free"]);
   assert.equal(tsTarget("100.64.0.2", "raka"), "raka@100.64.0.2");
   assert.equal(tsTarget("100.64.0.2", ""), "100.64.0.2");
   for (const ok of ["", "raka", "a.b-c_d"]) assert.equal(tsUserOk(ok), true, ok);

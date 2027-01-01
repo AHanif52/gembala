@@ -313,8 +313,10 @@ export const tsUserOk = (u: string) => u === "" || (!u.startsWith("-") && !/[\s@
 /// ssh goes to the tailnet IP: it answers without MagicDNS
 export const tsTarget = (ip: string, user: string) => (user ? `${user}@${ip}` : ip);
 
-/// tailnet machines not added yet; only Linux online can be picked (host daemon is Linux only, FR-125)
+/// tailnet machines not added yet; only Linux online can be picked (host daemon is Linux only, FR-125).
+/// `known` = added hosts plus the HostName of added ssh aliases: a peer matches by IP, MagicDNS name or short name.
 export function tsRows(peers: TsPeer[], known: string[]) {
-  const have = new Set(known.map((k) => k.split("@").pop()));
-  return peers.filter((p) => p.ip && !have.has(p.ip)).map((p) => ({ ...p, linux: p.os === "linux", pick: p.os === "linux" && p.online }));
+  const have = new Set(known.map((k) => k.split("@").pop()!.toLowerCase()));
+  const added = (p: TsPeer) => [p.ip, p.dns, p.dns?.split(".")[0], p.name].some((a) => a && have.has(a.toLowerCase()));
+  return peers.filter((p) => p.ip && !added(p)).map((p) => ({ ...p, linux: p.os === "linux", pick: p.os === "linux" && p.online }));
 }
