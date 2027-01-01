@@ -9,6 +9,7 @@
   import AwaySummary from "$lib/AwaySummary.svelte";
   import "$lib/theme.css";
   import { turnOf } from "$lib/points";
+  import AgentBox from "$lib/AgentBox.svelte";
   import StructuredPane, { forget as forgetCc } from "$lib/StructuredPane.svelte";
   import { agentOpen } from "$lib/commandcode";
   import Settings from "$lib/Settings.svelte";
@@ -1796,9 +1797,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
 
   /// autofocus loses to the terminal that held focus (same as the palette): focus explicitly
+  /// a Rich Input draft that "Suruh <agent> benerin" moved aside (another pane's): it comes back when that pane's Rich Input opens
+  const richKept: Record<number, NonNullable<typeof rich>> = {};
   async function openRich(pane: number) {
     if (meta[pane]?.kind) return; // PLAN-CC-PANE: no PTY to send to
-    rich = { pane, text: "" };
+    rich = richKept[pane] ?? { pane, text: "" };
+    delete richKept[pane];
     await tick();
     document.querySelector<HTMLTextAreaElement>(".rich textarea")?.focus();
   }
@@ -3778,6 +3782,28 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (cur !== undefined) jumpTo(cur);
   }
   const tabOf = (p: number) => wss.flatMap((w) => w.tabs).find((t) => panes(t.tree).includes(p));
+  /// FR-129 (6) "Suruh <agent> benerin": the agent next to this shell — in its tab, else its owner tab or a helper of it
+  function fixerOf(p: number): number | undefined {
+    const t = tabOf(p);
+    const w = t && wss.find((w) => w.tabs.includes(t));
+    if (!t || !w) return undefined;
+    const near = [t, ...w.tabs.filter((x) => x.id === t.parent || x.parent === (t.parent ?? t.id))];
+    return near.flatMap((x) => [x.focus, ...panes(x.tree)]).find((q) => q !== p && !dead[q] && !meta[q]?.kind && paneAgent(q));
+  }
+  /// fills the agent's Rich Input with the command and its last output; the person reads it and sends it (not sent here)
+  async function askFix(p: number, text: string) {
+    const to = fixerOf(p);
+    if (to === undefined) return;
+    jumpTo(to);
+    // never drop a draft: the same pane's goes first, another pane's is kept for when its Rich Input opens again
+    if (rich?.pane === to) rich.text = rich.text.trim() ? `${rich.text}\n\n${text}` : text;
+    else {
+      if (rich && (rich.text.trim() || rich.files?.length)) richKept[rich.pane] = rich;
+      rich = { pane: to, text };
+    }
+    await tick();
+    document.querySelector<HTMLTextAreaElement>(".rich textarea")?.focus();
+  }
 
   // FR-40, FR-87: the done mark goes away once that pane is seen (agent or shell) — every pane on screen, so a split
   // next to the focused pane doesn't keep the Dock badge up either
@@ -4458,7 +4484,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   {:else if c === "diff" && g?.repo && g.files}
     <button class="chip box c-diff" title={tt("chip.diffTip", { key: combo("pane.diff.toggle") })} onclick={() => openChanges(pane)}>{@render icon("file")}{tt("chip.changes", { n: g.files })} <span class="plus">+{g.add}</span> <span class="minus">−{g.del}</span></button>
   {:else if c === "rich_input"}
-    <button class="chip box c-rich" onclick={() => openRich(pane)}>{@render icon("rich")}{tt("chip.rich")} <span class="n">{combo("pane.input.rich")}</span></button>
+    <button class="chip box c-rich" onclick={() => openRich(pane)}>{@render icon("rich")}<span class="cl">{tt("chip.rich")} <span class="n">{combo("pane.input.rich")}</span></span></button>
   {:else if c === "cwd"}
     <button class="chip box quiet c-cwd" class:on={folderPanel?.pane === pane} title="{meta[pane]?.cwd ?? ""} · {tt("folder.toggle")}" aria-pressed={folderPanel?.pane === pane} onclick={() => toggleFolder(pane)}>{@render icon("folder")}{short(meta[pane]?.cwd) || "~"}</button>
   {:else if c === "branch" && g?.repo && g.branch}
@@ -4670,9 +4696,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         {@const bar = !dead[pane] && ([...AGENTS, "custom"].includes(meta[pane]?.agent ?? "") || AGENTS.includes(meta[pane]?.busy ?? ""))}
         {@const split = panes(t.tree).length > 1}
         {@const head = !zoomed}
+        <!-- FR-129 (5), pen 199: three or more panes side by side = a one-line head -->
+        {@const slim = !zoomed && (compared ? gridTabs.length : panes(t.tree).length) >= 3}
         {@const g = meta[pane]?.git}
         <div
           class="tile"
+          class:slim
+          class:cur={split && !zoomed && pane === t.focus}
           class:dim={active && pane !== t.focus && panes(t.tree).length > 1}
           class:gfocus={compared && here && pane === t.focus}
           class:gwait={compared && helperBlocked(t) && pane === t.focus}
@@ -4708,8 +4738,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
             {#if head}
               <!-- FR-37: thin head, also when the tab has only one pane (Gembala.pen 02) -->
               {@const hs = stat(pane)}
+              {@const task = labels[pane] || meta[pane]?.busy || ""}
               <div class="head" class:on={split && pane === t.focus} onpointerdown={(e) => startPaneDrag(e, t, pane)} role="presentation">
-                <span class="hname">{#if stText(hs)}<span class="dot {hs}" aria-hidden="true"></span>{/if}{paneLabel(pane)}{labels[pane] || meta[pane]?.busy ? ` · ${labels[pane] || meta[pane]?.busy}` : ""}</span>
+                <!-- pen 199: agent mark, what it works on, and under it the pane and account (one line when slim) -->
+                <AgentBox agent={paneAgent(pane)} dot={paneAgent(pane) || stText(hs) ? boxDot(pane, asDot(hs)) : ""} big={!slim} />
+                <span class="hname"><b>{task || paneLabel(pane)}</b>{#if !slim}<small>{[task ? paneLabel(pane) : "", acctOf(pane)].filter(Boolean).join(", ")}</small>{/if}</span>
                 {#if stText(hs)}<span class="st {hs}">{paneStatusText(pane)}</span>{/if}
                 <!-- FR-27: token saver on for this pane (read, test log, artifacts are reduced) -->
                 {#if meta[pane]?.saver}<span class="hsaver" title={tt("pane.saverTip")}>{tt("pane.saver")}</span>{/if}
@@ -4719,16 +4752,17 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                   <span class="hssh" title={tt("host.sshTip", { from: s.from || "?" })}>{tt("host.sshOpen")}{s.size ? ` · ${s.size.cols} × ${s.size.rows}` : ""}</span>
                   <button class="hb hkick" onclick={() => kickSsh(pane, s.id)}>{tt("host.sshKick")}</button>
                 {:else if kicked[pane]}
-                  <span class="hssh">{tt("host.sshKicked")}</span>
+                  <span class="hssh" title={tt("host.sshKicked")}>{tt("host.sshKicked")}</span>
                   <button class="hb hkick" onclick={() => (delete kicked[pane], (settingsSec = "host"), (settingsOpen = true))}>{tt("host.sshNewCode")}</button>
                   <button class="hb" aria-label={tt("host.sshHide")} title={tt("host.sshHide")} onclick={() => delete kicked[pane]}>×</button>
                 {/if}
                 {#if heldBy(pane)}
                   {@const r = heldBy(pane)!}
-                  <span class="hssh">{tt("pane.held", { recipe: r.recipe, step: r.steps[r.current!]?.name ?? "" })}</span>
+                  {@const held = tt("pane.held", { recipe: r.recipe, step: r.steps[r.current!]?.name ?? "" })}
+                  <span class="hssh" title={held}>{held}</span>
                   <button class="hb hkick" onclick={() => call("harness.takeover", { run: r.run }).then((x) => x?.run && onRun(x)).catch((e) => say(errText(e)))}>{tt("hn.takeover")}</button>
                 {:else if drafting[pane] && rtabs.some((x) => x.key === drafting[pane])}
-                  <span class="hssh">{tt("pane.drafting")}</span>
+                  <span class="hssh" title={tt("pane.drafting")}>{tt("pane.drafting")}</span>
                   <button class="hb hkick" onclick={() => showRecipe(drafting[pane], wi)}>{tt("pane.backToForm")}</button>
                 {/if}
                 <!-- FR-78: add-ons of the running agent in this workspace, names in the tooltip -->
@@ -4738,11 +4772,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 {#if compared && t.id === gridOwner?.id}<span class="gtag">{simple ? tt("grid.ownerSimple") : tt("grid.owner")}</span>{/if}
                 {#if compared && helperBlocked(t) && pane === t.focus}<span class="gwaitl">{tt("grid.waiting")}</span>{/if}
                 <span class="grow"></span>
-                {#if !compared && !t.parent && pane === t.focus && helpersOf(t).length}<button class="hb jbtn" title="{tt("helper.jejerin")} {combo("tab.helper.compare")}" onclick={openJejerin}>▦ {tt("helper.jejerin")}</button>{/if}
+                {#if !compared && !t.parent && pane === t.focus && helpersOf(t).length}<button class="hb jbtn" title="{tt("helper.jejerin")} {combo("tab.helper.compare")}" onclick={openJejerin}>▦ <span class="ht">{tt("helper.jejerin")}</span></button>{/if}
                 <!-- FR-99 P2: the second door to the message box; the count = cards waiting in this pane -->
                 {#if cardsFor(pane).length}
                   <button class="hb msgbox" title={tt("msg.title")} onclick={() => openDrawer("msgs")}>
-                    {tt("msg.open")} <span class="n">{cardsFor(pane).length}</span>
+                    <span class="ht">{tt("msg.open")}</span> <span class="n">{cardsFor(pane).length}</span>
                   </button>
                 {/if}
                 {#if !compared}
@@ -4778,8 +4812,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 onprompt={(on: boolean) => ((atPrompt[pane] = on), on || (ran[pane] = true))}
                 onused={() => (ran[pane] = true)}
                 ondone={(cmd: string, code: number) => setOffer(pane, cmd, code)}
+                busy={atPrompt[pane] === false} fixer={fixerOf(pane) === undefined ? "" : agentLabel(fixerOf(pane)!)}
                 onblock={(kind: string, text: string) => {
                   if (kind === "output") return void (outputOf = pane);
+                  if (kind === "fix") return void askFix(pane, text);
                   // last session of an agent pane from a profile: rerun its pane (official hooks), not typed into the shell
                   if (kind === "run" && meta[pane]?.ended?.resume === text && AGENTS.includes(meta[pane].agent)) return void resumeEnded(pane);
                   // FR-56 timeline: Resume/Rerun = run the command in this pane (through the editor so it lands in history)
@@ -6427,7 +6463,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     bottom: 26px;
   }
   .body.withhead {
-    top: 22px;
+    top: var(--head-h);
   }
   /* FR-59: input editor docked at the bottom of the pane; extra lines grow upward over the terminal */
   .body.withedit {
@@ -6577,7 +6613,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     pointer-events: none;
   }
   .start.withhead {
-    top: 22px;
+    top: var(--head-h);
   }
   /* pen 01: label + agent row + action row, left-aligned in the card's column */
   .scol {
@@ -6697,7 +6733,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .head {
     position: absolute;
     inset: 0 0 auto 0;
-    height: 22px;
+    height: var(--head-h);
     display: flex;
     align-items: center;
     gap: 8px;
@@ -6712,7 +6748,32 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     border-bottom-color: rgba(59, 130, 246, 0.6);
   }
   .hname {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    min-width: 0;
+    max-width: 50%; /* a long note beside it (held by a recipe, ssh) never pushes the name out */
     color: var(--fg);
+    line-height: 1.3;
+  }
+  .hname b {
+    overflow: hidden;
+    font-size: 12px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+  }
+  .hname small {
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 11px;
+    text-overflow: ellipsis;
+  }
+  /* FR-129 (5): one line; what doesn't fit is an icon, never cut text */
+  .slim .hname b {
+    font-size: 11px;
+  }
+  .slim :is(.hcwd, .hadd, .hsaver, .ht) {
+    display: none;
   }
   .hcwd {
     overflow: hidden;
@@ -6722,11 +6783,18 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     flex: none;
     color: var(--muted);
   }
+  /* a note in the head shrinks (full text in its title); the buttons after it always stay */
   .hssh {
-    flex: none;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
     color: var(--tx-amber);
     font-size: 11px;
+    text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .head :is(.hb, .st) {
+    flex: none;
   }
   .hb.hkick {
     width: auto;
@@ -6794,7 +6862,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     font: 12px system-ui, -apple-system, sans-serif;
   }
   .ended.withhead {
-    top: 28px;
+    top: calc(var(--head-h) + 6px);
   }
   .ended .mini {
     padding: 2px 8px;
@@ -6834,7 +6902,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .bar .chip.box.c-more {
     display: none;
   }
-  @container (max-width: 760px) {
+  @container (max-width: 1010px) {
     .bar .chip.box.c-cwd {
       display: none;
     }
@@ -6848,12 +6916,19 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     }
   }
   /* the labelled doors (FR-99 P4) need ~710px with every label: shed the longest label first, then the next */
-  @container (max-width: 780px) {
+  @container (max-width: 900px) {
     .bar .chip.box.c-send .cl {
       display: none;
     }
   }
-  @container (max-width: 700px) {
+  /* measured 1 Jan 2027 (pen 199 review): from ~580 to ~960 px the bar ran past its edge on main too (by up to ~95 px);
+     the ladder moved up: folder below 1010 px, "Tulis pesan panjang ⌘G" below 960, send label below 900, message label below 840 */
+  @container (max-width: 960px) {
+    .bar .chip.box.c-rich .cl {
+      display: none;
+    }
+  }
+  @container (max-width: 840px) {
     .bar .chip.box.c-msg .cl,
     .bar .chip.acc.c-acc {
       display: none;
@@ -7945,9 +8020,30 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     border-radius: 3px;
     font: 11px "SF Mono", Menlo, monospace;
   }
+  /* FR-129 (5), pen 199: each pane is a rounded box, 6 px apart (a 3 px clear border on every side), blue when focused in a split */
   .tile {
+    --head-h: 40px;
     position: absolute;
     box-sizing: border-box;
+    overflow: hidden;
+    border: 3px solid transparent;
+    border-radius: 11px;
+    background-clip: padding-box;
+  }
+  .tile.slim {
+    --head-h: 26px;
+  }
+  .tile::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 6;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    pointer-events: none;
+  }
+  .tile.cur::before {
+    border-color: var(--tx-blue);
   }
   /* dim with a thin overlay, not opacity: opacity forces a GPU layer the size of the pane */
   .tile.dim::after {

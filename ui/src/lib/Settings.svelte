@@ -1639,8 +1639,8 @@
         {@const parts = [...paneGroups.slice(0, 5).map((g, i) => ({ name: g.name || t("set.proc.otherPane"), rss: g.rss, c: hue[i] })), { name: t("set.proc.total"), rss: procs.filter((p) => p.role !== "pane").reduce((s, p) => s + p.rss_kb, 0), c: "var(--dot-idle)" }]}
         {#if procs.length}<section class="sumup">
           <div><b>{mb(total.rss)}</b><small>RAM</small><b>{total.cpu.toFixed(1)}%</b><small>CPU</small></div>
-          <div class="stack">{#each parts as p}<i style:flex-grow={p.rss} style:background={p.c}></i>{/each}</div>
-          <div class="keyline">{#each parts as p}<span><i style:background={p.c}></i>{p.name}</span>{/each}</div>
+          <div class="stack">{#each parts as p}<i style:flex-grow={p.rss} style:background={p.c} title="{p.name} · {mb(p.rss)}"></i>{/each}</div>
+          <div class="keyline">{#each parts as p}<span><i style:background={p.c}></i>{p.name} <small>{mb(p.rss)}</small></span>{/each}</div>
         </section>{/if}
         <section>
           {#each procs.filter((p) => p.role !== "pane") as p (p.pid)}
@@ -2722,6 +2722,10 @@
     display: flex;
     align-items: center;
     gap: 7px;
+  }
+  .keyline small {
+    font-size: inherit;
+    color: var(--fg);
   }
   .keyline i {
     width: 6px;
