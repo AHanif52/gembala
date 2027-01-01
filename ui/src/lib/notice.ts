@@ -112,3 +112,18 @@ export function bannerApp(opens: string | undefined, last: string | undefined, a
   if (apps.includes(want)) return want;
   return apps.includes("terminal") ? "terminal" : "chat";
 }
+
+/// FR-128 (TECH 77.2): one row of the daemon's notification history (`notes.list`, newest first). `at` in unix seconds;
+/// `key` = the pane's history key, so a row finds its pane again after a restart; no task label or screen text.
+export type NoteRow = { id: number; key: string; pane: number; agent: string; kind: NoticeKind; reason: string; at: number; seen: boolean };
+export type NoteGroup = "unseen" | "today" | "yesterday" | "older";
+
+/// pen 190: not seen yet first, then seen ones by local day; empty groups are left out
+export function noteGroups<T extends { seen: boolean; at: number }>(rows: T[], now: number): { g: NoteGroup; rows: T[] }[] {
+  const today = new Date(now);
+  today.setHours(0, 0, 0, 0);
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  const of = (r: T): NoteGroup => (!r.seen ? "unseen" : r.at * 1000 >= +today ? "today" : r.at * 1000 >= +yesterday ? "yesterday" : "older");
+  return (["unseen", "today", "yesterday", "older"] as const).map((g) => ({ g, rows: rows.filter((r) => of(r) === g) })).filter((x) => x.rows.length);
+}

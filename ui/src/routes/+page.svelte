@@ -55,7 +55,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { safeResume, suggestion } from "$lib/resume";
   import { newer, noteLines, upgradeCmd, type Upd } from "$lib/update";
   import { cleanTitle, mentionLabel } from "$lib/label";
-  import { KINDS, actKey, bannerApp, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind } from "$lib/notice";
+  import { KINDS, actKey, bannerApp, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind, type NoteRow } from "$lib/notice";
   import { frontCard, needPanes, needRows, type GateNeed, type HeldNeed, type MsgNeed, type NeedRow, type OpenNeed, type PaneNeed, type ReplyNeed, type StuckNeed } from "$lib/attention";
   import type { UsageRow } from "$lib/usage";
   import { cleanGrid, crossLink, GRID_MAX, type GridLine, gridInsert, gridLines, gridMove, gridRatio, gridRects, ownerDot, relRows, splitRows, subtabRows, type HelperDot } from "$lib/subtabs";
@@ -3064,6 +3064,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
   /// FR-45 restore; FR-43 first open
   async function restore() {
+    loadNotes();
     chatApp = (await appKind) === "chat";
     boot = (await call("daemon.info")).boot;
     tellFocus();
@@ -3597,9 +3598,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /// `detail` = FR-84 reason shown only in the app; `force` skips the switches and `bell: false` skips the bell (harness
   /// banners keep their own switches, FR-74).
   const nst = newState();
-  function notice(pane: number | undefined, kind: NoticeKind, o: { detail?: string; force?: boolean; bell?: boolean; run?: string } = {}) {
+  function notice(pane: number | undefined, kind: NoticeKind, o: { detail?: string; force?: boolean; bell?: boolean; run?: string; ref?: string | number } = {}) {
     const m = pane === undefined ? undefined : meta[pane];
-    if (m && pane !== undefined && o.bell !== false) note(pane, kind, o.detail);
+    if (m && pane !== undefined && o.bell !== false) note(pane, kind, o.detail, o.ref);
     if (seen || (!o.force && !enabled(kind, notify))) return;
     if (m && cfg?.values.profiles.find((p) => p.id === m.profile)?.notify === false && !o.force) return;
     const t = pane === undefined ? undefined : tabOf(pane);
@@ -3631,34 +3632,53 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   /// FR-87: a card waiting for your OK (kiriman antar agent, Buka dan kirim) or a message that was refused or expired.
   /// `msg.event` carries pane names, not ids (names are unique, FR-79); a name that matches no pane = no banner.
-  function onMsgEvent(ev: { kind?: string; reason?: string | null; msg?: { from?: string; to?: string } } | undefined) {
+  function onMsgEvent(ev: { kind?: string; reason?: string | null; msg?: { id?: string; from?: string; to?: string } } | undefined) {
     if (!ev) return;
     const named = (n?: string) => Object.entries(meta).find(([p, m]) => n && m.name === n && !dead[+p])?.[0];
     // an open request's card sits in the asking pane (`from`); a held message's card in the receiver (`to`)
-    if (ev.kind === "confirm") return void ((p) => p !== undefined && notice(+p, "approve"))(named(ev.reason === "needs_open" ? ev.msg?.from : ev.msg?.to));
-    if (ev.kind === "rejected" && ev.reason !== "rejected_by_user") ((p) => p !== undefined && notice(+p, "failed"))(named(ev.msg?.from));
+    const ref = ev.msg?.id;
+    if (ev.kind === "confirm") return void ((p) => p !== undefined && notice(+p, "approve", { ref }))(named(ev.reason === "needs_open" ? ev.msg?.from : ev.msg?.to));
+    if (ev.kind === "rejected" && ev.reason !== "rejected_by_user") ((p) => p !== undefined && notice(+p, "failed", { ref }))(named(ev.msg?.from));
   }
   const withdrawTitles = (titles: string[]) => titles.length && invoke("withdraw", { titles }).catch(() => {});
   /// a kind that waits on you is withdrawn once the pane isn't waiting anymore (answered, closed, card gone)
   function sweep() {
     for (const [p, s] of [...nst.by]) if (p && !stillWaits(p, s.kind)) withdrawTitles(settle(nst, p));
   }
-  // FR-76: bell history; unlike the macOS banner it may carry the task label (FR-69), being in-app only (SEC-33).
-  // Newest first, max 100.
-  // ponytail: kept in UI memory, so it clears when the app restarts; move to the daemon if it must outlive the UI
-  type Note = { id: number; pane: number; agent: string; name: string; task: string; tab: string; ws: string; kind: NoticeKind; detail: string; at: number; seen?: boolean };
-  let notes = $state<Note[]>([]);
+  // FR-128 (TECH 77.3): the notification history lives in the daemon (notes.rs: 100 rows, outlives the app); this app
+  // notes events and shows them. One event = one row for both apps (`ref`); no task label or screen text is kept.
+  let noteRows = $state<NoteRow[]>([]);
   let bell = $state(false);
-  let unfold = $state<Record<number, boolean>>({});
-  let noteId = 0;
+  const loadNotes = () => void call("notes.list").then((r: NoteRow[]) => (noteRows = r ?? []), () => {});
+  const seeNotes = (ids?: number[]) => (!ids || ids.length) && void call("notes.seen", ids ? { ids } : { all: true }).catch(() => {});
   /// FR-87: the pane on screen in the front window is seen as it happens, so its note never adds to the bell count
   const onScreen = (pane: number) => seen && !settingsOpen && !!tab && panes(tab.tree).includes(pane);
-  function note(pane: number, kind: NoticeKind, detail = "") {
-    const t = tabOf(pane);
-    const w = wss.find((w) => t && w.tabs.includes(t));
-    const n = { id: ++noteId, pane, agent: agentOf(pane), name: meta[pane].name || meta[pane].profile, task: labels[pane] ?? "", tab: t ? title(t) : "", ws: w?.name ?? "", kind, detail, at: Date.now(), seen: onScreen(pane) || undefined };
-    notes = [n, ...notes].slice(0, 100);
+  /// `ref` names the event for both apps: the status change's time (daemon clock) or the message id; none = the 60 s rule
+  function note(pane: number, kind: NoticeKind, detail = "", ref?: string | number) {
+    const reason = detail.replace(/^reason\./, "");
+    call("notes.add", { pane, kind, reason: /^[\w-]{0,40}$/.test(reason) ? reason : "", ref })
+      .then((r: { id?: number }) => r?.id && onScreen(pane) && seeNotes([r.id]))
+      .catch(() => {});
   }
+  const unseen = $derived(noteRows.filter((n) => !n.seen).length);
+  /// the live pane of a row: rows outlive daemon restarts, so they are matched by the pane's history key
+  const paneOfNote = (n: { key: string }) => Object.keys(meta).map(Number).find((p) => meta[p]?.hist === n.key && !dead[p]);
+  /// pen 190: a row's title = its live pane's task label (FR-69, RAM only) or name, else the agent; under it, the workspace
+  const noteTitle = (n: NoteRow) => ((p) => (p === undefined ? cfg?.values.profiles.find((x) => x.agent === n.agent)?.name || n.agent || "shell" : labels[p] || meta[p].name || agentLabel(p)))(paneOfNote(n));
+  const noteWho = (n: NoteRow) => ((p) => (p === undefined ? "" : (wss.find((w) => w.id === wsIdOf(p))?.name ?? "")))(paneOfNote(n));
+  /// the kind and reason; a waiting kind that no longer waits says it was answered, or that its pane is gone
+  const noteText = (n: NoteRow) => {
+    const p = paneOfNote(n);
+    const past = KINDS[n.kind].waits && (p === undefined ? tt("bell.closed") : !stillWaits(p, n.kind) ? tt("bell.answered") : "");
+    const text = `${kindText(n.kind, n.reason ? `reason.${n.reason}` : "")}${past ? ` · ${past}` : ""}`;
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  };
+  const openNote = (n: NoteRow) => {
+    seeNotes([n.id]);
+    bell = false;
+    const p = paneOfNote(n);
+    if (p !== undefined) jumpTo(p);
+  };
   /// bell line: the kind's word, then the FR-84 reason when it says more ("butuh izin · minta percaya folder")
   const kindText = (kind: NoticeKind, detail = "") => {
     const word = tt(wordKey(kind));
@@ -3666,7 +3686,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const more = detail && detail !== "reason.permission" && detail !== "reason.input" ? tOr(detail, detail) : "";
     return more && more !== word ? `${word} · ${more}` : word;
   };
-  const noteText = (n: Note) => kindText(n.kind, n.detail);
   /// kind of a pane that is `blocked`: FR-84 reason when the agent gave one, else a password prompt in a plain shell
   const blockedKindOf = (p: number): NoticeKind => {
     const m = meta[p];
@@ -3678,34 +3697,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (kind === "approve") return !!approvalOf(pane);
     return meta[pane]?.status === "blocked";
   }
-  // one row per pane (newest note, older ones folded); a permission still waiting goes first, the rest stay newest first
-  const groups = $derived.by(() => {
-    const by = new Map<number, Note[]>();
-    for (const n of notes) by.get(n.pane)?.push(n) ?? by.set(n.pane, [n]);
-    return [...by.values()].sort((a, b) => +waiting.has(b[0].id) - +waiting.has(a[0].id));
-  });
-  const unseen = $derived(groups.filter((g) => g.some((n) => !n.seen)).length);
-  const noteWhere = (n: Note) => [n.ws, n.tab].filter(Boolean).join(" › ");
-  // a waiting kind (permission, answer, password, approve) is still waiting only while it is its pane's newest note and the pane still waits
-  const waiting = $derived.by(() => {
-    const open = new Set<number>(), saw = new Set<number>();
-    for (const n of notes) {
-      if (saw.has(n.pane)) continue;
-      saw.add(n.pane);
-      if (KINDS[n.kind].waits && stillWaits(n.pane, n.kind)) open.add(n.id);
-    }
-    return open;
-  });
-  const noteTime = (at: number) => (now - at < 3600_000 ? ago(now - at) : new Date(at).toLocaleTimeString(loc(), { hour: "2-digit", minute: "2-digit" }));
   $effect(() => {
     if (!updOpen) return;
     const off = (e: PointerEvent) => !(e.target as Element).closest?.(".updcard, .updbtn") && (updOpen = false);
-    window.addEventListener("pointerdown", off);
-    return () => window.removeEventListener("pointerdown", off);
-  });
-  $effect(() => {
-    if (!bell) return;
-    const off = (e: PointerEvent) => !(e.target as Element).closest?.(".notes, .bellbtn") && (bell = false);
     window.addEventListener("pointerdown", off);
     return () => window.removeEventListener("pointerdown", off);
   });
@@ -3748,9 +3742,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     }
     if (!stale && status === "blocked") {
       const key = waitingReasonKey(reason);
-      notice(pane, blockedKind(key), { detail: reason ? (key ?? reason) : "" });
+      notice(pane, blockedKind(key), { detail: reason ? (key ?? reason) : "", ref: at });
     }
-    if (!stale && status === "done" && !shell) notice(pane, "done");
+    if (!stale && status === "done" && !shell) notice(pane, "done", { ref: at });
     sweep(); // FR-87: a banner whose pane isn't waiting anymore leaves Notification Center
   }
 
@@ -3902,7 +3896,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const unlisten = listen<string>("shortcut", ({ payload }) => run(payload));
     // FR-40: banner clicked = go to its pane; that pane's bell entries get marked seen too
     const unlistenClick = listen<number>("notify-click", ({ payload: p }) => {
-      notes.forEach((n) => n.pane === p && (n.seen = true));
+      seeNotes(noteRows.filter((n) => !n.seen && paneOfNote(n) === p).map((n) => n.id));
       // pen 155: "Chat"/"Terminal" chosen and that app was closed (this one posted): start it and show the pane there
       const want = ui.notify_opens;
       // (no bundle to start, e.g. Linux or a debug build, or it never connected: the pane opens here instead)
@@ -3969,6 +3963,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         else tg = s;
       }
       // FR-93: the daemon verified a limit signal from the agent's own hook; the pane's buttons wait for a mockup
+      if (payload.event === "notes.changed") loadNotes(); // FR-128: either app noted or saw something
       if (payload.event === "pane.limit") {
         syncHold(payload.params.pane, payload.params.limit ?? null, meta[payload.params.pane]?.loginStep ?? null);
         if (payload.params.limit) notice(payload.params.pane, "limit");
@@ -4063,6 +4058,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /// what Sidebar.svelte calls (FR-119, TECH 70.3): the page keeps state and actions, the sidebar draws
   const sideFn = {
     acctOf, addHostWorkspace, addWorkspace, agentLabel, ago, asDot, boxDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
+    noteTitle, noteWho, noteText, openNote, seeNotes,
     dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostName, jumpTo, needCountIn, needIcon,
     needSub, needTitle, needWho, newTab, openLoad, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowEnd, rowParams, saveEdit, sendNow,
     showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, tabMenu, tabStatus, title, wsMenu, wsPane,
@@ -4087,7 +4083,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const sideFoot = $derived({
     rows: usageRows, installed, accounts: cfg?.values.accounts ?? [], active: usageActive, simple, tg, unseen, bell, dark,
     showHint: !confirm && !picker && !askMode && !linkAsk && !settingsOpen && meta[tab?.focus ?? 0]?.status !== "blocked", resetHints: hintReset,
-    onbell: () => (bell = !bell),
+    onbell: () => ((bell = !bell), (sidebar ||= bell)), // FR-128: the Notifikasi page opens beside the sidebar
     ontelegram: () => ((settingsSec = "telegram"), (settingsOpen = true)),
     ontheme: () => void call("config.set", { section: "ui", key: "theme", value: dark ? "light" : "dark" }).catch(() => {}),
     onsettings: () => (settingsOpen = true),
@@ -4140,7 +4136,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 {/snippet}
 
 {#if sidebar}
-  <Sidebar bind:wss bind:editing bind:updOpen bind:hostEdit {at} {meta} {hosts} {hostGroups} {hostState} {hostTry} {hostUpd} {runs} {needList} {order} {rtabs} {showKey}
+  <Sidebar bind:wss bind:editing bind:updOpen bind:hostEdit bind:bell notes={noteRows} {at} {meta} {hosts} {hostGroups} {hostState} {hostTry} {hostUpd} {runs} {needList} {order} {rtabs} {showKey}
     {previews} showPreview={!!ui.sidebar_preview} {labels} {loads} {loadOpen} {dragging} {latestHelper} {helperTip} asking={!!(confirm || picker || askMode || linkAsk)}
     mdPane={mdPanel && mdDirty ? mdPanel.pane : null} {simple} full={fullscreen} {now} {upd} {updNew} {appVer} width={sideW} foot={sideFoot} fn={sideFn} />
   {#if loadOpen !== null && loads[loadOpen]}
@@ -4153,38 +4149,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 {:else}
   <SideRail {wss} {at} {meta} {hostGroups} {hostState} {runs} {needList} {rtabs} {showKey} full={fullscreen} {simple} {now} {updNew} foot={sideFoot} fn={sideFn}
     onunfold={(card) => ((sidebar = true), card && (updOpen = true))} />
-{/if}
-{#if bell}
-  <!-- FR-76: bell stays available even when the sidebar is hidden. -->
-  <div class="notes" class:narrow={!sidebar} role="dialog" aria-label={tt("bell.title")}>
-      <div class="nhead"><b>{tt("bell.title")}</b>{#if unseen}<button class="nlink" onclick={() => notes.forEach((n) => (n.seen = true))}>{tt("bell.markAll")}</button>{/if}</div>
-      <div class="nlist">
-        {#each groups as g, i (g[0].pane)}
-          {@const n = g[0]}
-          {@const past = KINDS[n.kind].waits && !waiting.has(n.id)}
-          {#if noteWhere(n) && (i === 0 || noteWhere(groups[i - 1][0]) !== noteWhere(n))}<div class="nwhere">{noteWhere(n)}</div>{/if}
-          <button class="nrow" class:seen={g.every((o) => o.seen)} class:past onclick={() => (g.forEach((o) => (o.seen = true)), (bell = false), meta[n.pane] && !dead[n.pane] && jumpTo(n.pane))}>
-            <span class="dot {n.kind}" aria-hidden="true"></span>
-            <span class="nmain">
-              <span class="ntitle">{#if GLYPH[n.agent]}<span class="aico {n.agent}">{GLYPH[n.agent]}</span>{/if}{simple ? paneLabel(n.pane) : n.name}{n.task && n.task !== n.tab ? ` · ${n.task}` : ""}</span>
-              <span class="nwhat">{noteText(n)}{#if past}{` · ${meta[n.pane] && !dead[n.pane] ? tt("bell.answered") : tt("bell.closed")}`}{/if}</span>
-            </span>
-            <span class="k">{noteTime(n.at)}</span>
-          </button>
-          {#if g.length > 1}
-            <button class="nmore" aria-expanded={!!unfold[n.pane]} onclick={() => (unfold[n.pane] = !unfold[n.pane])}>{unfold[n.pane] ? tt("bell.hide") : tt("bell.earlier", { n: g.length - 1 })}</button>
-            {#if unfold[n.pane]}
-              {#each g.slice(1) as o (o.id)}
-                <div class="nold"><span>{noteText(o)}{KINDS[o.kind].waits ? ` · ${tt("bell.answered")}` : ""}{o.task && o.task !== n.task ? ` · ${o.task}` : ""}</span><span class="k">{noteTime(o.at)}</span></div>
-              {/each}
-            {/if}
-          {/if}
-        {:else}
-          <div class="nempty">{tt("bell.empty")}</div>
-        {/each}
-      </div>
-      <div class="nfoot">{tt("bell.foot")}</div>
-  </div>
 {/if}
 
 {#if !sidebar}<div class="drag top" style:left="48px" data-tauri-drag-region></div>{/if}
@@ -5863,132 +5827,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  /* FR-76: the bell panel stands beside the rail while the sidebar is folded */
-  .notes.narrow {
-    left: 56px;
-    bottom: 12px;
-    max-width: calc(100vw - 64px);
-  }
-  .notes {
-    position: fixed;
-    left: 8px;
-    bottom: 46px;
-    z-index: 7;
-    display: flex;
-    flex-direction: column;
-    width: 380px;
-    max-width: calc(100vw - 16px);
-    max-height: min(560px, calc(100vh - 80px));
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--card);
-    color: var(--fg);
-    font: 13px system-ui, -apple-system, sans-serif;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-  }
-  .nhead {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    padding: 10px 12px;
-    border-bottom: 1px solid var(--line);
-  }
-  .nlink {
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--tx-blue);
-    font: inherit;
-    font-size: 12px;
-  }
-  .nlink:hover {
-    text-decoration: underline;
-  }
-  .nlist {
-    overflow-y: auto;
-  }
-  .nrow {
-    display: flex;
-    align-items: flex-start;
-    gap: 6px;
-    width: 100%;
-    padding: 10px 12px;
-    border: 0;
-    background: none;
-    color: inherit;
-    font: inherit;
-    text-align: left;
-  }
-  .nrow:hover {
-    background: color-mix(in srgb, var(--line) 55%, transparent);
-  }
-  .nrow .dot {
-    flex: none;
-    margin: 5px 0 0;
-  }
-  /* FR-76: unseen = bold title, the dot only tells the kind */
-  .nrow.seen .ntitle {
-    font-weight: 400;
-  }
-  .notes .nwhere {
-    padding: 10px 12px 0;
-    font-weight: 600;
-  }
-  /* folded history, indented under the title (row padding + dot + gap) */
-  .nmore,
-  .nold {
-    display: flex;
-    justify-content: space-between;
-    box-sizing: border-box;
-    width: 100%;
-    padding: 0 12px 8px 25px;
-    border: 0;
-    background: none;
-    color: var(--muted);
-    font: inherit;
-    font-size: 12px;
-    text-align: left;
-  }
-  .nmore {
-    margin-top: -6px;
-  }
-  .nmore:hover {
-    color: var(--fg);
-  }
-  /* FR-76: a permission that is no longer waiting fades into history */
-  .nrow.past {
-    opacity: 0.55;
-  }
-  .nmain {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    flex: 1;
-    min-width: 0;
-  }
-  .ntitle {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-weight: 600;
-  }
-  .nwhat {
-    color: var(--muted);
-  }
-  .nwhere,
-  .nrow .k,
-  .nfoot,
-  .nempty {
-    color: var(--muted);
-    font-size: 11px;
-  }
-  .nempty {
-    padding: 14px 12px;
-  }
-  .nfoot {
-    padding: 8px 12px;
-    border-top: 1px solid var(--line);
   }
   /* FR-114 mockup 45: card over a host pane whose ssh is down */
   .hostcut {

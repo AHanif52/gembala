@@ -5,6 +5,7 @@
   import Icon, { type IconName } from "$lib/Icon.svelte";
   import NeedStrip from "$lib/NeedStrip.svelte";
   import NeedPage from "$lib/NeedPage.svelte";
+  import type { NoteRow } from "$lib/notice";
   import SideFoot, { type FootProps } from "$lib/SideFoot.svelte";
   import type { NeedRow } from "$lib/attention";
   import { live as runLive, type Snap } from "$lib/harness";
@@ -19,13 +20,16 @@
   import { noteLines, upgradeCmd, type Upd } from "$lib/update";
 
   let {
-    wss = $bindable(), editing = $bindable(), updOpen = $bindable(),
+    wss = $bindable(), editing = $bindable(), updOpen = $bindable(), bell = $bindable(), notes,
     at, meta, hosts, hostGroups, hostState, hostTry, hostUpd, hostEdit = $bindable(), runs, needList, order, rtabs, showKey, previews, showPreview, labels, loads, loadOpen, dragging,
     latestHelper, helperTip, asking, mdPane, simple, full, now, upd, updNew, appVer, width, foot, fn,
   }: {
     wss: Ws[];
     editing: { kind: "tab" | "ws" | "pane"; id: string; value: string } | null;
     updOpen: boolean;
+    /// FR-128: the bell opens the Notifikasi page on its Riwayat tab; `notes` = the daemon's history
+    bell: boolean;
+    notes: NoteRow[];
     at: { ws: number; tab: number };
     meta: Record<number, any>;
     hosts: Host[];
@@ -66,6 +70,7 @@
     acctOf, addHostWorkspace, addWorkspace, agentLabel, ago, asDot, boxDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
     hostClick, hostLine, hostMenu, hostOld, hostShown, renameHost,
     dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostName, jumpTo, needCountIn, needIcon,
+    noteTitle, noteWho, noteText, openNote, seeNotes,
     needSub, needTitle, needWho, newTab, newTask, openFlow, openLoad, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowEnd, rowParams, saveEdit, sendNow,
     showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, tabMenu, tabStatus, title, wsMenu, wsPane,
   } = fn;
@@ -361,9 +366,10 @@
     </span>
   </div>
 {/if}
-{#if needAll && needList.length}
-  <NeedPage rows={needList} left={width} nextKey={combo("pane.attention.next")} titleOf={needTitle} whoOf={needWho} iconOf={needIcon} {dotOf}
-    paramsOf={rowParams} ageOf={(at) => ago(now - at)} onneed={goNeed} onsend={sendNow} onclose={() => (needAll = false)} />
+{#if needAll || bell}
+  <NeedPage tab={bell ? "history" : "need"} rows={needList} {notes} left={width} nextKey={combo("pane.attention.next")} titleOf={needTitle} whoOf={needWho} iconOf={needIcon} {dotOf}
+    paramsOf={rowParams} ageOf={(at) => ago(now - at)} {noteTitle} {noteWho} {noteText} onneed={goNeed} onsend={sendNow} onnote={openNote}
+    onseeall={() => seeNotes()} ontab={(t) => ((bell = t === "history"), (needAll = t === "need"))} onclose={() => ((needAll = false), (bell = false))} />
 {/if}
 <div class="sidegrip" style:left="{width - 3}px" onpointerdown={dragSide} role="separator" aria-orientation="vertical" aria-label={tt("side.width")}></div>
 

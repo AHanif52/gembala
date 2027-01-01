@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { KINDS, bannerApp, blockedKind, clear, enabled, newState, plan, settle, soundOn, where } from "./notice.ts";
+import { KINDS, bannerApp, blockedKind, clear, enabled, newState, noteGroups, plan, settle, soundOn, where } from "./notice.ts";
 
 const ev = (pane, kind, now, over = {}) => ({
   pane,
@@ -113,4 +113,18 @@ test("one app posts the banner: the chosen or last app, else the one running", (
   assert.equal(bannerApp("terminal", "terminal", ["chat"]), "chat");
   assert.equal(bannerApp("last", "terminal", []), "terminal"); // an older daemon reports no apps
   assert.equal(bannerApp("chat", undefined, []), "terminal");
+});
+
+test("pen 190: history groups are not seen yet, then today, yesterday and older by local day", () => {
+  const now = new Date(2027, 0, 2, 10, 0).getTime();
+  const at = (d: number, h: number) => new Date(2027, 0, d, h, 0).getTime() / 1000;
+  const rows = [
+    { id: 5, seen: false, at: at(2, 9) },
+    { id: 4, seen: true, at: at(2, 1) },
+    { id: 3, seen: false, at: at(1, 23) },
+    { id: 2, seen: true, at: at(1, 8) },
+    { id: 1, seen: true, at: at(30, 8) - 86400 * 31 },
+  ];
+  assert.deepEqual(noteGroups(rows, now).map((x) => [x.g, x.rows.map((r) => r.id)]), [["unseen", [5, 3]], ["today", [4]], ["yesterday", [2]], ["older", [1]]]);
+  assert.deepEqual(noteGroups([], now), []);
 });
