@@ -2,6 +2,40 @@
 
 `scripts/rilis.sh` puts the section of the version being released on its GitHub release page.
 
+## 0.1.21
+
+### English
+
+- Sidebar: three sizes (Full, Compact, Folded), a right-click menu on its empty part to choose what it shows, and a "Needs you only" filter.
+- Right-click an agent to pin it to the top or mute its notifications in this app.
+- Panes are rounded boxes with a two-line head: the agent, its task, and its pane name. With three or more panes the head is one line. The bar at the bottom of a pane no longer runs past its edge.
+- Each terminal command is a card. A failed one offers Run again, Edit command, and "Ask <agent> to fix it", which fills that agent's message box without sending.
+- An agent that hit its usage limit can hand its work to another agent: "Oper ke agent lain" opens a summary you can edit, and the waiting messages go with it.
+- Quitting asks per machine. Only this Mac is checked by default; agents on other machines keep running unless you check them, and Gembala there stays on for your phone and Telegram.
+- A machine running a newer Gembala than this app now offers to update the app.
+- Settings > Tailscale shows the delay to each device while that page is open.
+- Settings > Processes: the memory bar shows the five heaviest panes, the rest as "Others", and Gembala itself, each with its size. Point at a name for its share and CPU; click it to open that pane's row.
+- The changes panel works for an agent on another machine: files changed per turn, their diffs, and restore to an earlier point. Commit and opening a file stay on that machine.
+- After an update macOS asks for your login password once per machine, where it could ask several times.
+- A machine that runs Gembala without the desktop app now gives a paired phone one workspace, so the phone can start an agent there, in `~/gembala`.
+- Gembala Mobile: several fixes on the computer side for the phone app. The phone app itself is not part of this release.
+
+### Indonesia
+
+- Sidebar: tiga ukuran (Lengkap, Ringkas, Lipat), menu klik kanan di bagian kosongnya buat milih apa yang ditampilin, dan saringan "Yang butuh lu aja".
+- Klik kanan agent buat nyematin ke atas atau ngediemin notifikasinya di app ini.
+- Pane jadi kotak bersudut dengan kepala dua baris: agent, tugasnya, dan nama pane. Kalau ada tiga pane atau lebih, kepalanya satu baris. Bar di bawah pane nggak lagi keluar dari tepinya.
+- Tiap perintah terminal jadi kartu. Yang gagal punya tombol Ulangi, Ubah perintah, dan "Suruh <agent> benerin", yang ngisi kotak pesan agent itu tanpa langsung ngirim.
+- Agent yang kena limit pemakaian bisa ngoper kerjaannya ke agent lain: "Oper ke agent lain" ngebuka ringkasan yang bisa lu ubah, dan pesan yang nunggu ikut dikirim.
+- Keluar sekarang nanya per mesin. Bawaannya cuma Mac ini yang dicentang; agent di mesin lain tetap jalan kecuali lu centang, dan Gembala di sana tetap nyala buat HP dan Telegram.
+- Mesin yang Gembala-nya lebih baru dari app ini sekarang nawarin update app.
+- Pengaturan > Tailscale nampilin jeda ke tiap perangkat selama halaman itu dibuka.
+- Pengaturan > Proses: batang memori nampilin lima pane paling berat, sisanya sebagai "Lainnya", dan Gembala sendiri, masing-masing dengan ukurannya. Arahin kursor ke satu nama buat lihat porsi dan CPU-nya; klik buat ngebuka baris pane itu.
+- Panel perubahan sekarang jalan buat agent di mesin lain: file yang diubah per giliran, isinya, dan balikin ke titik sebelumnya. Commit dan buka file tetap di mesin itu.
+- Habis update, macOS minta password login sekali per mesin, yang tadinya bisa berkali-kali.
+- Mesin yang jalanin Gembala tanpa app desktop sekarang ngasih satu workspace ke HP yang udah disandingkan, jadi HP bisa mulai agent di sana, di `~/gembala`.
+- Gembala Mobile: beberapa perbaikan di sisi komputer buat app HP. App HP-nya sendiri belum ikut di rilis ini.
+
 ## 0.1.20
 
 ### English
