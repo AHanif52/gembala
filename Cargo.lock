@@ -1665,6 +1665,7 @@ version = "0.1.20"
 dependencies = [
  "gembala-link",
  "jni",
+ "libc",
  "ndk-context",
  "serde_json",
  "tauri",

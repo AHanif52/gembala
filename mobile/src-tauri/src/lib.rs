@@ -2,6 +2,7 @@
 //! daemon runs); the webview only sees messages, never a key. One machine is connected at a time.
 
 mod vault;
+mod vpn;
 
 use gembala_link as link;
 use serde_json::{Value, json};
@@ -160,12 +161,23 @@ fn forget(app: AppHandle, net: State<Net>, id: String) -> Result<(), String> {
     save(&app, &all)
 }
 
+/// TECH 79.9: "tailnet", "other", "none", or "unknown" when the system won't list its interfaces
+#[tauri::command(async)]
+fn vpn() -> &'static str {
+    vpn::up().map_or("unknown", |i| vpn::kind(&i))
+}
+
+#[tauri::command(async)]
+fn open_tailscale() -> bool {
+    vpn::open_tailscale()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let b = tauri::Builder::default().plugin(tauri_plugin_opener::init()).manage(Net::default());
     #[cfg(mobile)]
     let b = b.plugin(tauri_plugin_barcode_scanner::init()).plugin(tauri_plugin_biometric::init());
-    b.invoke_handler(tauri::generate_handler![machines, pair, connect, send, hang_up, forget])
+    b.invoke_handler(tauri::generate_handler![machines, pair, connect, send, hang_up, forget, vpn, open_tailscale])
         .run(tauri::generate_context!())
         .expect("error while running Gembala Mobile");
 }
