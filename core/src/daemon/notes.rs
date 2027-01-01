@@ -33,6 +33,8 @@ fn write(path: &Path, rows: &[Value]) {
 
 pub struct Notes {
     rows: Vec<Value>,
+    /// last id read from disk: a request's number (`status_seq`) starts over with the daemon, so older rows never match
+    old: u64,
     path: PathBuf,
 }
 
@@ -40,15 +42,17 @@ impl Notes {
     pub fn load(path: PathBuf) -> Notes {
         let mut rows = read(&path);
         rows.drain(..rows.len().saturating_sub(MAX));
-        Notes { rows, path }
+        let old = rows.last().and_then(|r| r["id"].as_u64()).unwrap_or(0);
+        Notes { rows, old, path }
     }
 
     /// `(id, fresh)`; `key` = the pane's history key (the same across daemon restarts), `reason` = an FR-84 code,
-    /// `rf` = which event ("" = unknown): the same key + kind + ref is one event at any time, two refs are two events
+    /// `rf` = which event ("" = unknown): the same key + kind + ref is one event while this daemon runs, two refs are two
     #[allow(clippy::too_many_arguments)]
     pub fn add(&mut self, key: &str, pane: u64, agent: &str, kind: &str, reason: &str, rf: &str, now: u64) -> (u64, bool) {
         let same = |r: &&Value| {
-            r["key"] == key && r["kind"] == kind && r["ref"] == rf && (!rf.is_empty() || now.saturating_sub(r["at"].as_u64().unwrap_or(0)) < REPEAT)
+            r["id"].as_u64().unwrap_or(0) > self.old && r["key"] == key && r["kind"] == kind && r["ref"] == rf
+                && (!rf.is_empty() || now.saturating_sub(r["at"].as_u64().unwrap_or(0)) < REPEAT)
         };
         if let Some(r) = self.rows.iter().rev().find(same) {
             return (r["id"].as_u64().unwrap_or(0), false);
@@ -138,6 +142,10 @@ mod tests {
             n.add(&format!("k{i}"), i, "codex", "done", "", "", 2000 + i);
         }
         n.seen(Some(&[126]));
+        // after a daemon restart request numbers start over: the same ref is a new event
+        let q = tmp("restart");
+        Notes::load(q.clone()).add("k1", 3, "claude", "permission", "", "4", 100);
+        assert_eq!(Notes::load(q).add("k1", 3, "claude", "permission", "", "4", 110), (2, true));
         let back = Notes::load(p);
         let rows = back.list();
         assert_eq!((rows.len(), rows[0]["id"].as_u64(), rows[99]["id"].as_u64()), (MAX, Some(126), Some(27)));
