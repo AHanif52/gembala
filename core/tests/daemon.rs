@@ -3289,7 +3289,8 @@ fn harness_runs_a_recipe_with_fallback_and_a_gate() {
     assert!(ui.call("harness.artifact", json!({"run": "../x", "name": "plan.md"}))["error"].is_object());
     std::fs::write(art.join("plan.md"), "x".repeat(300 << 10)).unwrap();
     let r = ui.call("harness.artifact", json!({"run": run, "name": "plan.md"}))["result"].clone();
-    assert!(r["truncated"] == true && r["text"].as_str().unwrap().len() == 256 << 10, "truncated");
+    let got = r["text"].as_str().map(str::len);
+    assert!(r["truncated"] == true && got == Some(256 << 10), "truncated {} len {got:?}", r["truncated"]);
 
     // FR-99 P3 `harness.restart`: same recipe, request, folder and test command, begins at the chosen stage with the earlier outputs
     let s = ui.call("harness.restart", json!({"run": run, "from": 1}))["result"].clone();
