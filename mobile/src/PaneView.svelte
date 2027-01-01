@@ -136,7 +136,7 @@
           {@const mine = chosen(mark, pick, pane.seq, asks, opts.map((o) => o.key))}
           {@const words = same(mark, pane.seq, asks) && why.trim()}
           {#if opts.length}
-            <div class="card" role="radiogroup" aria-label={asks}>
+            <div class="card picks" role="radiogroup" aria-label={asks}>
               {#each opts as o (o.key)}
                 <button class={["row", { sel: mine === o.key && !words }]} role="radio" aria-checked={mine === o.key && !words} onclick={() => ((mark = { seq: pane.seq, q: asks }), (pick = o.key), (why = ""))}><span class="grow">{o.label.replace(/^\d+\. /, "")}</span>{#if mine === o.key && !words}<Icon n="ok" />{/if}</button>
               {/each}
@@ -279,6 +279,8 @@
   .foot { padding: 8px 16px 12px; }
   .no-form { margin: 0; }
   .sel { background: color-mix(in srgb, var(--pri) 18%, transparent); }
+  /* many choices scroll inside the card, so the question above stays on screen */
+  .picks { max-height: 40vh; overflow-y: auto; }
   .note { padding: 12px 14px; color: var(--mute); font-size: 14px; }
   .edge { margin: 8px 16px; }
   .chat { gap: 14px; }
