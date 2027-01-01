@@ -10,11 +10,16 @@
 
   let {
     pane,
+    kind,
+    name,
     gone = false,
     onterminal,
     bar,
   }: {
     pane: number;
+    /// agent id (what its hooks can carry) and its shown name
+    kind: string;
+    name: string;
     gone?: boolean;
     onterminal: () => void;
     /// the permission bar of this pane (the page's, so it answers the same way)
@@ -97,11 +102,11 @@
 
 <div class="hc">
   <div class="top">
-    <small>{t("chat.hookLimits")}</small>
+    <small>{t(kind === "opencode" ? "chat.hookLimitsThink" : "chat.hookLimits", { agent: name })}</small>
     <button class="link" onclick={onterminal}>{t("chat.openTerminalView")}</button>
   </div>
   <div class="rows" bind:this={box}>
-    {#if !items.length}<p class="empty">{t("chat.hookEmpty")}</p>{/if}
+    {#if !items.length}<p class="empty">{t("chat.hookEmpty", { agent: name })}</p>{/if}
     {#each items as r, i (i)}
       {#if r.who === "me"}
         <div class="me">{r.text}</div>

@@ -166,7 +166,7 @@ fn hook(args: &[String]) -> ExitCode {
     let json = || serde_json::from_str::<serde_json::Value>(&payload).unwrap_or_default();
     let session = match agent.as_str() {
         "codex" => json()["thread-id"].as_str().map(String::from),
-        "opencode" => Some(payload.trim().to_string()).filter(|p| !p.is_empty()),
+        "opencode" if event != "chat" => Some(payload.trim().to_string()).filter(|p| !p.is_empty()),
         // FR-61: Claude `session_id` in every event, `source` in SessionStart; account folder from the hook process env
         "claude" | "commandcode" => json()["session_id"].as_str().map(String::from),
         _ => None,

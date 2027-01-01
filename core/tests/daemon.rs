@@ -1761,10 +1761,16 @@ fn chat_rows_from_hooks() {
     for chat in [json!({"who":"me","text":"halo"}), json!({"who":"tool","id":"t1","tool":"Bash","text":format!("echo {secret}")}), json!({"who":"system","text":"x"})] {
         assert!(c.call("hook", json!({"agent":"claude","status":"working","chat":chat})).get("result").is_some());
     }
+    // TECH 76.9: OpenCode's plugin sends a row alone (`status: chat`): accepted, no status change
+    let status = |ui: &mut Cli| ui.call("pane.list", json!({}))["result"].as_array().unwrap().iter().find(|p| p["pane"] == pane).map(|p| p["status"].clone());
+    let before = status(&mut ui);
+    assert!(c.call("hook", json!({"agent":"opencode","status":"chat","chat":{"who":"agent","text":"selesai"}})).get("result").is_some());
+    assert_eq!(status(&mut ui), before);
     let rows = ui.call("chat.rows", json!({"pane": pane}))["result"].clone();
-    assert_eq!(rows.as_array().map(Vec::len), Some(2), "{rows}");
+    assert_eq!(rows.as_array().map(Vec::len), Some(3), "{rows}");
     assert_eq!(rows[0]["who"], "me");
     assert_eq!(rows[1]["tool"], "Bash");
+    assert_eq!(rows[2]["text"], "selesai");
     assert!(!rows.to_string().contains(secret), "{rows}");
     let t0 = Instant::now();
     while !ui.events.iter().any(|e| e["event"] == "pane.chat" && e["params"]["pane"] == pane && e["params"]["row"]["text"] == "halo") {

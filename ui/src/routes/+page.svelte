@@ -121,6 +121,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     return COLORS.reduce<string>((best, c) => (used(c) < used(best) ? c : best), FIRST);
   };
   /// agent running in the pane (from a profile or typed by hand); "" = none
+  /// TECH 76.9: CLI agents whose hooks carry the conversation to Gembala Chat
+  const HOOK_CHAT = ["claude", "opencode"];
   const agentOf = (p: number) => (AGENTS.includes(meta[p]?.busy ?? "") ? meta[p].busy! : "");
   /// the agent running in a pane by its profile name, also one typed in a shell pane ("shell-2 · Claude Code", not
   /// "· Shell"); the pane's own profile first when it is that agent (FR-87 banner, FR-101 split rows)
@@ -4302,17 +4304,18 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         onterminal={() => showInTerminal(p)} onshell={() => showInTerminal(p)} />
     {/key}
   {/snippet}
-  <!-- TECH 76.7 (b1c): Claude Code stays the CLI in its PTY; Chat shows its hooks' conversation and types into it -->
+  <!-- TECH 76.7 (b1c), 76.9: a CLI agent stays in its PTY; Chat shows its hooks' conversation and types into it -->
   {#snippet hookConv(p: number)}
     {#key p}
-      <HookChat pane={p} gone={!!dead[p]} onterminal={() => showInTerminal(p)} bar={permBar} />
+      <HookChat pane={p} kind={paneAgent(p)} name={cfg?.values.profiles.find((x) => x.agent === paneAgent(p))?.name ?? paneAgent(p)}
+        gone={!!dead[p]} onterminal={() => showInTerminal(p)} bar={permBar} />
     {/key}
   {/snippet}
   {#if chatApp}
     {#if tab}
       {@const p = tab.focus}
       <ChatView pane={p} info={meta[p]} title={labels[p] || meta[p]?.name} gone={!!dead[p]} note={chatNote} onterminal={showInTerminal}
-        conv={meta[p]?.kind === "commandcode" && !dead[p] ? chatConv : meta[p]?.agent === "claude" || agentOf(p) === "claude" ? hookConv : undefined} />
+        conv={meta[p]?.kind === "commandcode" && !dead[p] ? chatConv : HOOK_CHAT.includes(paneAgent(p)) ? hookConv : undefined} />
     {/if}
   {:else}
   {#each wss as w, wi (w.id)}

@@ -696,9 +696,11 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
                 ("send" | "reply" | "wait" | "read" | "status" | "token" | "addons" | "close" | "report" | "usage" | "cancel" | "edit" | "handoff", Some(me)) => pane_method_connected(&st, me, method, p, Some(r.get_ref())),
                 // "start" = Claude SessionStart: session id, its owner, and idle status (except a compact mid-turn)
                 ("hook", Some(me)) => match p["status"].as_str().and_then(|x| {
-                    ["idle", "working", "blocked", "done", "start", "substart", "substop"].into_iter().find(|s| *s == x)
+                    ["idle", "working", "blocked", "done", "start", "substart", "substop", "chat"].into_iter().find(|s| *s == x)
                         .or_else(|| if p["agent"].as_str() == Some("agy") { match x { "authenticating" => Some("authenticating"), "initializing" => Some("initializing"), _ => None } } else { None })
                 }) {
+                    // TECH 76.9: the row went into the chat log above; nothing else changes
+                    Some("chat") => Ok(json!({})),
                     // FR-101 item 1: a subagent started or ended; only the count changes, not the pane status
                     Some(status @ ("substart" | "substop")) => {
                         if let Some(pane) = st.panes.lock().unwrap().get(&me) {
