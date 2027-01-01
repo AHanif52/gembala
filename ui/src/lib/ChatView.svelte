@@ -1,6 +1,7 @@
 <script lang="ts">
-  // FR-121/FR-122 (TECH 76.3 stage a): Gembala Chat's right side for the selected agent. The conversation itself comes
-  // in stage b (b1 Oh My Pi, b1c Claude Code from hooks); until then every agent says where it can be opened
+  // FR-121/FR-122 (TECH 76.3): Gembala Chat's right side for the selected agent. A structured pane's conversation
+  // (stage b1/b2: Oh My Pi, Command Code, Antigravity CLI) comes in as `conv`; other agents say where they open
+  import type { Snippet } from "svelte";
   import { t, tOr } from "./i18n/state.svelte";
 
   let {
@@ -10,6 +11,7 @@
     gone = false,
     note = "",
     onterminal,
+    conv,
   }: {
     pane: number;
     info?: { name: string; agent: string; status?: string };
@@ -18,6 +20,8 @@
     gone?: boolean;
     note?: string;
     onterminal: (pane: number) => void;
+    /// the conversation of a structured pane, rendered for `pane`
+    conv?: Snippet<[number]>;
   } = $props();
 
   const name = $derived(info?.name ?? "");
@@ -29,6 +33,9 @@
     <b>{title || name}</b>{#if title && title !== name}<span class="nm">{name}</span>{/if}
     {#if status}<span class="st {status}">{tOr(`status.${status}`, status)}</span>{/if}
   </header>
+  {#if conv}
+    <div class="conv">{@render conv(pane)}</div>
+  {:else}
   <div class="body">
     <div class="card">
       <b>{t("chat.inTerminal", { name })}</b>
@@ -37,6 +44,7 @@
       {#if note}<p class="note" role="status">{note}</p>{/if}
     </div>
   </div>
+  {/if}
 </div>
 
 <style>
@@ -70,6 +78,11 @@
   }
   .st.done {
     color: var(--tx-green);
+  }
+  .conv {
+    position: relative;
+    flex: 1;
+    min-height: 0;
   }
   .body {
     flex: 1;

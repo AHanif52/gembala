@@ -4203,8 +4203,23 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     </div>
   {/if}
   {#if error}<p class="error">{error}</p>{/if}
+  <!-- TECH 76.3 b1/b2: a structured pane in Chat is the same view as in Terminal, attached to the same pane (the daemon
+       feeds every UI); keyed so switching agents mounts a fresh one -->
+  {#snippet chatConv(p: number)}
+    {#key p}
+      <StructuredPane pane={p} agent={meta[p].agent === "agy" ? "agy" : meta[p].agent === "omp" ? "omp" : "commandcode"} cwd={meta[p].cwd ?? ""} efforts={openEfforts}
+        focused={!settingsOpen && !pal && !picker}
+        bind:model={() => meta[p]?.ccModel ?? "", (x) => meta[p] && (meta[p].ccModel = x)}
+        bind:effort={() => meta[p]?.ccEffort ?? "", (x) => meta[p] && (meta[p].ccEffort = x)}
+        onterminal={() => showInTerminal(p)} onshell={() => showInTerminal(p)} />
+    {/key}
+  {/snippet}
   {#if chatApp}
-    {#if tab}<ChatView pane={tab.focus} info={meta[tab.focus]} title={labels[tab.focus] || meta[tab.focus]?.name} gone={!!dead[tab.focus]} note={chatNote} onterminal={showInTerminal} />{/if}
+    {#if tab}
+      {@const p = tab.focus}
+      <ChatView pane={p} info={meta[p]} title={labels[p] || meta[p]?.name} gone={!!dead[p]} note={chatNote} onterminal={showInTerminal}
+        conv={meta[p]?.kind === "commandcode" && !dead[p] ? chatConv : undefined} />
+    {/if}
   {:else}
   {#each wss as w, wi (w.id)}
     {#each w.tabs as t, ti (t.id)}
