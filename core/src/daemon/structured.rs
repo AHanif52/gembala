@@ -1405,10 +1405,23 @@ pub(super) fn stale(st: &State, p: &Value) -> Res {
     Ok(json!({"stale": stale}))
 }
 
+/// TECH 76.4: a terminal pane holds `session` when its hook named it and the program in front is that agent right now.
+/// The process, not the pane's profile: an agent that went back to its shell (or a `vim` in front) holds nothing.
+/// `(pid, own group)`: with job control the agent leads a process group of its own.
+fn term_holder(pane: &super::Pane, agent: &str, session: &str) -> Option<(i32, bool)> {
+    if pane.session.lock().unwrap().as_deref() != Some(session) { return None; }
+    let t = pane.terminal().ok()?;
+    let fg = crate::pty::busy(&t.master, t.sid)?;
+    (crate::pty::proc_name(fg.0).as_deref() == Some(agent)).then_some(fg)
+}
+
 /// TECH 76.4 "Lanjutin di sini": the terminal pane holding the session goes only while nothing is going on in it (not
 /// working or asking, not a harness stage, no message still on its way in, no program beside the agent), all checked
-/// here in one step; then `pane.close`'s own path, and the session is bound once the process group is really gone
-fn take_over(st: &Arc<State>, id: u64, pane: &super::Pane) -> Result<(), &'static str> {
+/// here in one step; then `pane.close`'s own path, and the session is bound once the shell AND the agent are gone
+/// (the agent may lead its own group and outlive a HUP'd shell: two writers). Out of time = `holder_closing`.
+/// ponytail: waits up to 5 s inside the call, so this UI connection's other calls wait too; a reply after the
+/// fact (event) if that ever shows
+fn take_over(st: &Arc<State>, id: u64, pane: &super::Pane, name: &str, (agent, own): (i32, bool)) -> Result<(), &'static str> {
     if matches!(*pane.status.lock().unwrap(), "working" | "blocked")
         || pane.sent_check.lock().unwrap().is_some()
         || st.harness.lock().unwrap().is_locked(id)
@@ -1416,17 +1429,24 @@ fn take_over(st: &Arc<State>, id: u64, pane: &super::Pane) -> Result<(), &'stati
         return Err("holder_busy");
     }
     let t = pane.terminal().map_err(|_| "holder_changed")?;
-    let Some((agent, _)) = crate::pty::busy(&t.master, t.sid) else { return Err("holder_changed") };
     if crate::pty::others_than(t.sid, agent) { return Err("holder_busy"); }
     let sid = t.sid;
+    let alive = move || unsafe { if own { libc::killpg(agent, 0) == 0 } else { libc::kill(agent, 0) == 0 } };
     super::close_pane(st, id, pane);
-    // `close_pane` sends HUP and SIGKILLs after 3 s
-    for _ in 0..50 {
-        if unsafe { libc::killpg(sid, 0) } != 0 { return Ok(()); }
+    for i in 0..50 {
+        if unsafe { libc::killpg(sid, 0) } != 0 && !alive() { return Ok(()); }
+        // `close_pane` SIGKILLs the shell's group at 3 s; an agent group that ignored the HUP goes too, if it is
+        // still the same one (the leader still leads it, under the same name)
+        if i == 30 && alive() && crate::pty::proc_name(agent).as_deref() == Some(name) {
+            unsafe {
+                if !own { libc::kill(agent, libc::SIGKILL); } else if libc::getpgid(agent) == agent { libc::killpg(agent, libc::SIGKILL); }
+            }
+        }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    Err("holder_busy")
+    Err("holder_closing")
 }
+
 
 fn block_value(block: &Block) -> Value {
     match block {
@@ -1453,14 +1473,15 @@ pub(super) fn resume(st: &Arc<State>, p: &Value) -> Res {
     if cc.closed.load(Ordering::Acquire) { return Err("no_such_pane"); }
     if cc.data.lock().unwrap().active { return Err("busy"); }
     let others: Vec<(u64, Arc<super::Pane>)> = st.panes.lock().unwrap().iter().map(|(id, p)| (*id, Arc::clone(p))).collect();
-    let alias = format!("{}:{wanted}", cc.agent);
     let mut holder = None;
     for (other, pane) in &others {
         if *other == id { continue; }
         if let Ok(backend) = backend(pane) {
             if backend.data.lock().unwrap().session == wanted { return Err("session_in_use"); }
-        } else if pane.session_alias().as_deref() == Some(alias.as_str()) {
-            holder = Some((*other, Arc::clone(pane)));
+        } else if let Some(fg) = term_holder(pane, &cc.agent, wanted) {
+            // closed but its agent hasn't gone yet (a takeover that ran out of time): still the session's writer
+            if pane.closing.load(Ordering::Relaxed) { return Err("holder_closing"); }
+            holder = Some((*other, Arc::clone(pane), fg));
         }
     }
     match (holder, takeover) {
@@ -1468,8 +1489,8 @@ pub(super) fn resume(st: &Arc<State>, p: &Value) -> Res {
         // the card was about another pane or a session that moved on: nothing is closed, the card asks again
         (None, Some(_)) => return Err("holder_changed"),
         (Some(_), None) => return Err("session_in_use"),
-        (Some((h, _)), Some(t)) if h != t => return Err("holder_changed"),
-        (Some((h, holder)), Some(_)) => take_over(st, h, &holder)?,
+        (Some((h, ..)), Some(t)) if h != t => return Err("holder_changed"),
+        (Some((h, holder, fg)), Some(_)) => take_over(st, h, &holder, &cc.agent, fg)?,
     }
     if cc.agent == "agy" {
         if !st.agy_sessions.lock().unwrap().contains(&cc.cwd, wanted) { return Err("no_such_session"); }

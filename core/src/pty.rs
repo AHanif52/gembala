@@ -172,7 +172,12 @@ pub fn busy(master: &File, shell: i32) -> Option<(i32, bool)> {
 /// FR-121 (TECH 76.4, screen 159): the shell has a child that is not the way to `agent` (a background job, a second
 /// program); the agent's own children (MCP servers and the like) are not the shell's and don't count
 pub fn others_than(shell: i32, agent: i32) -> bool {
-    children(shell).into_iter().any(|c| c != agent && past_forks(shell, c) != agent)
+    // the agent and the processes between it and the shell (a subshell, a wrapper script); bounded, pids can be reused
+    let mut line = vec![agent];
+    while line.len() < 16 && let Some(p) = ppid(*line.last().unwrap()).filter(|&p| p > 1 && p != shell) {
+        line.push(p);
+    }
+    children(shell).into_iter().any(|c| !line.contains(&c))
 }
 
 #[cfg(test)]

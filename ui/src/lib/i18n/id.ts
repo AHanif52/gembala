@@ -1526,6 +1526,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "cc.heldOpenPane": "Buka pane",
   "err.holder_busy": "pane itu lagi dipakai (kerja, nanya, tahap harness, atau ada program lain jalan), jadi nggak ditutup",
   "err.holder_changed": "sesinya udah nggak dipegang pane itu, coba buka lagi",
+  "err.holder_closing": "pane lamanya udah ditutup tapi agent-nya belum selesai keluar",
   "bell.empty": "Belum ada kabar. Nanti muncul di sini kalau agent butuh izin atau udah kelar.",
   "chip.more": "Lainnya",
   "chip.copyCwd": "Salin folder",

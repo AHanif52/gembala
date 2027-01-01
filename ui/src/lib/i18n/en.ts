@@ -1540,6 +1540,7 @@ export default {
   "cc.heldOpenPane": "Open pane",
   "err.holder_busy": "that pane is in use (working, asking, a harness stage, or another program running), so it wasn't closed",
   "err.holder_changed": "that pane doesn't hold the session anymore, open it again",
+  "err.holder_closing": "the old pane is closed but its agent hasn't finished quitting",
   "bell.empty": "Nothing yet. It shows up here when an agent needs permission or is done.",
   "chip.more": "More",
   "chip.copyCwd": "Copy folder",

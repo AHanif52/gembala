@@ -568,35 +568,53 @@ fn resume_binds_session_history_and_guards() {
     assert_eq!(c.finish(second)["snapshot"]["state"], "interrupted");
 }
 
-/// FR-121 screen 159 (TECH 76.4): a terminal pane running the same agent on the session holds it. `takeover` closes
-/// that pane only while it is quiet; otherwise nothing is closed.
+/// FR-121 screen 159 (TECH 76.4): a terminal pane whose agent (the program in front, by name) runs the session holds
+/// it. The fake agent is a copy of `bash` named `commandcode`, in a process group of its own (job control), ignoring HUP and
+/// outliving its terminal: the worst writer to hand a session over from. `h <event>` = its hook on fixture-session.
+fn term_agent(d: &Daemon, c: &mut Client) -> u64 {
+    let g = env!("CARGO_BIN_EXE_gembala");
+    let dir = d.dir.display();
+    // a copied system binary only runs on macOS once it's signed again (ad hoc); `/bin/sh` there is a shim that execs bash
+    std::fs::copy("/bin/bash", d.dir.join("commandcode")).unwrap();
+    #[cfg(target_os = "macos")]
+    assert!(Command::new("codesign").args(["-f", "-s", "-"]).arg(d.dir.join("commandcode")).stderr(Stdio::null()).status().unwrap().success());
+    std::fs::write(d.dir.join("agent.sh"), format!("trap '' HUP\necho $$ > '{dir}/agent.pid'\nh() {{ printf '%s' '{{\"session_id\":\"fixture-session\"}}' | '{g}' hook commandcode \"$1\" -; }}\nwhile :; do if read l; then eval \"$l\"; else sleep 0.2; fi; done\n")).unwrap();
+    // (a file, not `sh -c`: the profile's hook flags come before its arguments)
+    let wrap = d.dir.join("fake-term");
+    std::fs::write(&wrap, format!("#!/bin/sh\nset -m\n'{dir}/commandcode' '{dir}/agent.sh'\n")).unwrap();
+    std::fs::set_permissions(&wrap, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(d.dir.join("config.toml"), format!("[[profile]]\nid = \"commandcode\"\ncommand = {:?}\n[[profile]]\nid = \"shell\"\ntoken = true\n", wrap.to_string_lossy())).unwrap();
+    let t0 = Instant::now();
+    while c.call("config.get", json!({}))["result"]["values"]["profiles"].to_string().contains("fake-cmd") {
+        assert!(t0.elapsed() < Duration::from_secs(10), "config not reloaded");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    c.call("pane.create", json!({"profile":"commandcode", "workspace":"test", "cwd":d.dir}))["result"]["pane"].as_u64().unwrap()
+}
+
+fn type_in(c: &mut Client, pane: u64, line: &str) {
+    let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, format!("{line}\n"));
+    c.call("pane.write", json!({"pane":pane, "data":data}));
+}
+
+fn until(what: &str, mut f: impl FnMut() -> bool) {
+    let t0 = Instant::now();
+    while !f() {
+        assert!(t0.elapsed() < Duration::from_secs(10), "{what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn resume_takes_the_session_over_from_a_quiet_terminal_pane() {
     let d = start_home("takeover"); let mut c = Client::ui(&d); let pane = c.create(&d);
     let cwd = std::fs::canonicalize(&d.dir).unwrap();
     write_session(&d.dir, "mine.jsonl", "fixture-session", &cwd, 3);
     write_session(&d.dir, "two.jsonl", "two-session", &cwd, 3);
-    // the same agent in a terminal: a shell that runs what is typed, `h <event>` = its hook on fixture-session
-    let g = env!("CARGO_BIN_EXE_gembala");
-    // (a file, not `sh -c`: the profile's hook flags come before its arguments)
-    let term_cmd = d.dir.join("fake-term");
-    std::fs::write(&term_cmd, format!("#!/bin/sh\nh() {{ printf '%s' '{{\"session_id\":\"fixture-session\"}}' | '{g}' hook commandcode \"$1\" -; }}\nwhile read l; do eval \"$l\"; done\n")).unwrap();
-    std::fs::set_permissions(&term_cmd, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::write(d.dir.join("config.toml"), format!("[[profile]]\nid = \"commandcode\"\ncommand = {:?}\n[[profile]]\nid = \"shell\"\ntoken = true\n", term_cmd.to_string_lossy())).unwrap();
-    let t0 = Instant::now();
-    while c.call("config.get", json!({}))["result"]["values"]["profiles"].to_string().contains("fake-cmd") {
-        assert!(t0.elapsed() < Duration::from_secs(10), "config not reloaded");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let term = c.call("pane.create", json!({"profile":"commandcode", "workspace":"test", "cwd":d.dir}))["result"]["pane"].as_u64().unwrap();
+    let term = term_agent(&d, &mut c);
     let say = |c: &mut Client, line: &str, status: &str| {
-        let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, format!("{line}\n"));
-        c.call("pane.write", json!({"pane":term, "data":data}));
-        let t0 = Instant::now();
-        while c.call("pane.info", json!({"pane":term}))["result"]["status"] != status {
-            assert!(t0.elapsed() < Duration::from_secs(10), "{line}: {}", c.call("pane.info", json!({"pane":term})));
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        type_in(c, term, line);
+        until(line, || c.call("pane.info", json!({"pane":term}))["result"]["status"] == status);
     };
     let resume = |c: &mut Client, take: Option<u64>| {
         let mut p = json!({"pane":pane, "sessionId":"fixture-session"});
@@ -621,15 +639,33 @@ fn resume_takes_the_session_over_from_a_quiet_terminal_pane() {
     p["takeover"] = json!(term);
     assert_eq!(c.call("cc.resume", p)["error"]["code"], "holder_changed");
     assert!(alive(&mut c));
-    // quiet: the terminal pane is closed, then the session is bound here
+    // quiet: closed, and bound only once the agent itself is gone (it ignores HUP: SIGKILLed at 3 s)
+    let agent: i32 = std::fs::read_to_string(d.dir.join("agent.pid")).unwrap().trim().parse().unwrap();
     let r = resume(&mut c, Some(term));
     assert_eq!(r["result"]["sessionId"], "fixture-session", "{r}");
+    assert_ne!(unsafe { libc::kill(agent, 0) }, 0, "the old agent still runs beside the new writer");
     assert_eq!(c.call("pane.info", json!({"pane":pane}))["result"]["session"], "fixture-session");
-    let t0 = Instant::now();
-    while alive(&mut c) {
-        assert!(t0.elapsed() < Duration::from_secs(5), "the terminal pane stayed");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    until("the terminal pane stayed", || !alive(&mut c));
+}
+
+/// An agent that went back to its shell holds nothing: a plain resume is let through, and whatever runs in front
+/// there now (a `vim`, here a sleep) is never taken for the agent and closed.
+#[test]
+fn an_agent_back_at_its_shell_holds_no_session() {
+    let d = start_home("takeover-exit"); let mut c = Client::ui(&d); let pane = c.create(&d);
+    let cwd = std::fs::canonicalize(&d.dir).unwrap();
+    write_session(&d.dir, "mine.jsonl", "fixture-session", &cwd, 3);
+    let term = term_agent(&d, &mut c);
+    type_in(&mut c, term, "h end");
+    until("hook", || c.call("pane.info", json!({"pane":term}))["result"]["session"] == "fixture-session");
+    assert_eq!(c.call("cc.resume", json!({"pane":pane, "sessionId":"fixture-session"}))["error"]["code"], "session_in_use");
+    type_in(&mut c, term, "exit");
+    type_in(&mut c, term, "sleep 30");
+    until("sleep in front", || c.call("pane.info", json!({"pane":term}))["result"]["name"] == "sleep");
+    assert_eq!(c.call("cc.resume", json!({"pane":pane, "sessionId":"fixture-session", "takeover":term}))["error"]["code"], "holder_changed");
+    assert!(c.call("pane.info", json!({"pane":term}))["result"]["status"].is_string(), "the pane was closed");
+    assert_eq!(c.call("pane.info", json!({"pane":term}))["result"]["name"], "sleep");
+    assert_eq!(c.call("cc.resume", json!({"pane":pane, "sessionId":"fixture-session"}))["result"]["sessionId"], "fixture-session");
 }
 
 #[test]
