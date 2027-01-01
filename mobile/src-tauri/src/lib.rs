@@ -1,6 +1,7 @@
 //! FR-123: Gembala Mobile. This side holds the phone's key and the encrypted connection (crate `link`, the same code the
 //! daemon runs); the webview only sees messages, never a key. One machine is connected at a time.
 
+mod notify;
 mod vault;
 mod vpn;
 
@@ -192,12 +193,33 @@ fn open_tailscale() -> bool {
     vpn::open_tailscale()
 }
 
+/// TECH 79.8: notices on this phone; see `notify`
+#[tauri::command(async)]
+fn notify_get(app: AppHandle) -> Value {
+    notify::get(&app)
+}
+
+#[tauri::command(async)]
+fn notify_set(app: AppHandle, cfg: Value) -> Result<Value, String> {
+    notify::set(&app, &cfg)
+}
+
+/// The notice the user tapped to get here, if any
+#[tauri::command(async)]
+fn notify_take() -> Option<String> {
+    notify::take()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let b = tauri::Builder::default().plugin(tauri_plugin_opener::init()).manage(Net::default());
     #[cfg(mobile)]
     let b = b.plugin(tauri_plugin_barcode_scanner::init()).plugin(tauri_plugin_biometric::init());
-    b.invoke_handler(tauri::generate_handler![machines, pair, connect, send, hang_up, forget, vpn, open_tailscale])
+    let b = b.setup(|app| {
+        notify::start(app.handle());
+        Ok(())
+    });
+    b.invoke_handler(tauri::generate_handler![machines, pair, connect, send, hang_up, forget, vpn, open_tailscale, notify_get, notify_set, notify_take])
         .run(tauri::generate_context!())
         .expect("error while running Gembala Mobile");
 }

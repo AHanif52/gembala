@@ -104,7 +104,7 @@ function onMsg(c: number, v: any) {
   if (v.id !== undefined) {
     const w = waits.get(v.id);
     waits.delete(v.id);
-    if (w) clearTimeout(w.timer), v.error ? w.no(new Error(v.error)) : w.ok(v.result);
+    if (w) clearTimeout(w.timer), v.error ? w.no(Object.assign(new Error(v.error), { detail: v.detail })) : w.ok(v.result);
     return;
   }
   if (v.event === "state") {

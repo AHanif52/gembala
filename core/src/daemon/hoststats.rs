@@ -140,8 +140,12 @@ pub fn guard(st: &State, over: bool) -> Result<(), &'static str> {
         return Err("disk_low");
     }
     let Some((total, avail)) = mem() else { return Ok(()) };
-    let running = st.panes.lock().unwrap().values().filter(|p| p.agent != "shell" && !p.exited.load(Ordering::Relaxed) && !p.closing.load(Ordering::Relaxed)).count();
-    admit(running as u64, total, avail, over)
+    admit(running(st), total, avail, over)
+}
+
+/// Agents alive now: what `admit` counts
+pub fn running(st: &State) -> u64 {
+    st.panes.lock().unwrap().values().filter(|p| p.agent != "shell" && !p.exited.load(Ordering::Relaxed) && !p.closing.load(Ordering::Relaxed)).count() as u64
 }
 
 #[cfg(test)]

@@ -677,6 +677,8 @@ pub fn dialog_view(agent: &str, screen: &str, reason: &str, id_l: bool) -> Value
         "why": short(&mask_secrets(&why_of(screen)), 160),
         "question": short(&mask_secrets(&question_of(screen)), 200),
         "steps": steps_of(screen),
+        // TECH 79.8: the agent's own question, not a permission (the same tell as `claude_keys`)
+        "asks": dialog_opts(screen).is_some_and(|o| o.iter().any(|o| o.starts_with("Type something"))),
         "trust": trust,
         "options": options.iter().map(|(k, l)| json!({"key": k, "label": l})).collect::<Vec<_>>(),
     })
@@ -1628,6 +1630,11 @@ pub fn here(st: &State) -> Value {
     json!({"here": !is_away(st, values(st)["telegram"]["away_idle_mins"].as_u64().unwrap_or(5))})
 }
 
+/// Nobody at the Mac now, by the bot's own rule; the phone's notices follow it (TECH 79.8)
+pub(super) fn away_now(st: &State) -> bool {
+    is_away(st, values(st)["telegram"]["away_idle_mins"].as_u64().unwrap_or(5))
+}
+
 /// two missed minutes: the Mac sleeps, is locked, idle or gone
 fn host_away(seen: Option<Duration>) -> bool {
     seen.is_none_or(|t| t > Duration::from_secs(150))
@@ -1706,7 +1713,7 @@ fn live(st: &State) -> Option<Arc<Bot>> {
 
 /// `status_changed`: blocked/done of an agent pane while the Mac is away (FR-40 switches in `[notify]`). A prompt typed
 /// from the phone is always answered, away or not, like Hermes: 👀 on the user's message while it works, 👍 + result when done.
-pub fn on_status(st: &State, id: u64, pane: &Pane, status: &str) {
+pub fn on_status(st: &State, id: u64, pane: &Pane, status: &str, held: Option<u64>) {
     if status == "done" && pane.claude.lock().unwrap().shell {
         return;
     }
@@ -1756,7 +1763,16 @@ pub fn on_status(st: &State, id: u64, pane: &Pane, status: &str) {
         }
     }
     if b.first(id, seq) {
-        let _ = b.out.try_send(Out::Notice(id, kind, Instant::now()));
+        match held.filter(|_| !asked) {
+            // TECH 79.8: a phone was told first. Shown there = no second alert here; a phone that is off, out of
+            // reach or slow swallows nothing, this goes out after the hold
+            Some(n) => drop(thread::spawn(move || {
+                if !mobile::acked(n, mobile::NOTICE_HOLD) {
+                    let _ = b.out.try_send(Out::Notice(id, kind, Instant::now()));
+                }
+            })),
+            None => drop(b.out.try_send(Out::Notice(id, kind, Instant::now()))),
+        }
     }
 }
 
@@ -3135,6 +3151,8 @@ mod tests {
         let q = " Which database should store login sessions?\n\n ❯ 1. Postgres   already used in staging\n   2. SQLite     simpler for local\n   3. Type something";
         let a = dialog_view("claude", q, "nunggu jawaban", true);
         assert_eq!(a["question"], "Which database should store login sessions?");
+        // TECH 79.8: the phone's notice says "asks", where a permission dialog says "needs permission"
+        assert_eq!((&a["asks"], &v["asks"]), (&json!(true), &json!(false)));
         // the options are answers, not permission grants: their own words stay (only the spacing is cleaned up)
         assert_eq!(a["options"][1]["label"], "2. SQLite simpler for local");
         let agy = dlg("agy-shell.dialog");

@@ -36,6 +36,35 @@
 
   const st = $derived(net.state);
   const cur = $derived(net.machines.find((m) => m.id === net.cur));
+  // TECH 79.8, pen A308: notices made on this phone. Off until the user turns them on.
+  type Notify = { on: boolean; machines: string[]; kinds: string[]; hide: boolean; allowed: boolean };
+  let nt = $state<Notify | null>(null);
+  const readNotify = () => void invoke<Notify>("notify_get").then((v) => (nt = v), () => (nt = null));
+  $effect(() => {
+    if (route !== "settings") return;
+    readNotify();
+    // back from the system's permission question, or from the phone's settings
+    window.addEventListener("focus", readNotify);
+    document.addEventListener("visibilitychange", readNotify);
+    return () => (window.removeEventListener("focus", readNotify), document.removeEventListener("visibilitychange", readNotify));
+  });
+  // a tapped notice opens its pane, on its machine
+  const tapped = () =>
+    void invoke<string | null>("notify_take").then(async (v) => {
+      const [m, pane] = v?.split(":") ?? [];
+      if (!m || !net.machines.some((x) => x.id === m)) return;
+      if (m !== net.cur) await open(m);
+      go(`pane/${pane}/chat`);
+    }, () => {});
+  $effect(() => {
+    tapped();
+    window.addEventListener("focus", tapped);
+    document.addEventListener("visibilitychange", tapped);
+    return () => (window.removeEventListener("focus", tapped), document.removeEventListener("visibilitychange", tapped));
+  });
+  const setNotify = (patch: Partial<Notify>) => invoke<Notify>("notify_set", { cfg: { ...nt, ...patch, lang: indo ? "id" : "en" } }).then((v) => (nt = v), (e) => say(err(e)));
+  const flip = (list: string[], k: string) => (list.includes(k) ? list.filter((x) => x !== k) : [...list, k]);
+
   // TECH 79.7: machines the computer added for this phone
   $effect(() => {
     if (net.added.length) say(t("m.added", { m: net.added.join(", ") })), (net.added = []);
@@ -127,7 +156,22 @@
   const THEMES: [Theme, string][] = [["", "set.follow"], ["dark", "set.dark"], ["light", "set.light"]];
 
   // "Obrolan baru" (A168)
-  let opts = $state<{ workspaces: { id: string; name: string }[]; agents: { id: string; name: string; permission: string }[] } | null>(null);
+  type Room = { running: number; suggested: number; max: number };
+  let opts = $state<{ workspaces: { id: string; name: string; root?: string; default?: boolean }[]; agents: { id: string; name: string; permission: string }[]; room?: Room } | null>(null);
+  // TECH 79.15, pen 313/314: the machine refused for RAM. The message stays in the box; this row says who holds the memory.
+  type Full = { total?: number; available?: number; panes?: { name: string; rss: number }[] };
+  let full = $state<Full | null>(null);
+  // picking another machine to take the message to
+  let moving = $state(false);
+  $effect(() => {
+    if (route !== "machines") moving = false;
+    if (route !== "new" && part[0] !== "sleep") full = null;
+  });
+  const refused = (e: unknown) => {
+    const x = e as Error & { detail?: { ram?: Full } };
+    if (!x?.message?.startsWith("ram_")) return say(err(e));
+    full = x.detail?.ram ?? {};
+  };
   let ws = $state("");
   let agent = $state("");
   let first = $state("");
@@ -162,9 +206,10 @@
     try {
       const r = await call("wake", { key: sleeper.key, text: first.trim() });
       first = "";
+      full = null;
       go(`pane/${r.pane}/chat`, true);
     } catch (e) {
-      say(err(e));
+      refused(e);
     } finally {
       starting = false;
     }
@@ -175,9 +220,10 @@
     try {
       const r = await call("start", { ws, agent, text: first.trim() });
       first = "";
+      full = null;
       go(`pane/${r.pane}/chat`, true);
     } catch (e) {
-      say(err(e));
+      refused(e);
     } finally {
       starting = false;
     }
@@ -185,6 +231,15 @@
   const ICON: Record<string, string> = { claude: "✳", codex: "◎", omp: "π", opencode: "▣", gemini: "✦", agy: "△", commandcode: "⌘" };
 </script>
 
+{#snippet ramrow(move: string)}
+  {#if full}
+    <div class="card pad stack gap ramfull" role="alert">
+      <b>{t("ram.title")}</b>
+      <span class="mute">{full.total ? t("ram.used", { u: gbUsed(full.total - (full.available ?? 0), lang), t: gbTotal(full.total) }) + " " : ""}{full.panes?.length ? t("ram.by", { l: full.panes.map((p) => `${p.name} ${mb(p.rss)} MB`).join(", ") }) + " " : ""}{t("ram.kept")}</span>
+      {#if net.machines.length > 1}<button class="btn" onclick={() => ((moving = true), go("machines"))}>{t(move)}</button>{/if}
+    </div>
+  {/if}
+{/snippet}
 {#snippet item(p: Pane, rss?: number)}
   <button class="row" onclick={() => go(p.status === "asleep" ? `sleep/${p.key}` : `pane/${p.id}/${p.agent ? "chat" : "term"}`)}>
     <span class="ag">{p.agent ? (ICON[p.agent] ?? "◇") : ">_"}</span>
@@ -244,6 +299,7 @@
   <div class="screen">
     <header class="head"><button class="icon" aria-label={t("back")} onclick={() => history.back()}><Icon n="back" /></button><div><b>{sleeper.title}</b><div class="mute"><span class="dot"></span>{t("st.asleep")}</div></div></header>
     <div class="scroll"><div class="card pad mute">{t(sleeper.agent ? "sleep.card" : "sleep.shell")}</div></div>
+    {@render ramrow("ram.fresh")}
     {#if sleeper.agent}<form class="write" onsubmit={(e) => (e.preventDefault(), void wake())}>
       <textarea class="field" rows="2" bind:value={first} placeholder={t("sleep.write")} aria-label={t("sleep.write")}></textarea>
       <button class="icon" aria-label={t("pane.send")} disabled={!net.up || starting || !st?.write || !first.trim()}><Icon n="up" /></button>
@@ -257,12 +313,15 @@
     <div class="scroll">
       {#if opts}
         <h2>{t("new.ws")}</h2>
-        <div class="card" role="radiogroup" aria-label={t("new.ws")}>{#each opts.workspaces as w (w.id)}<button class={["row", { sel: ws === w.id }]} role="radio" aria-checked={ws === w.id} onclick={() => (ws = w.id)}><span class="grow">{w.name}</span>{#if ws === w.id}<Icon n="ok" />{/if}</button>{:else}<div class="row mute">{t("new.nows")}</div>{/each}</div>
+        <div class="card" role="radiogroup" aria-label={t("new.ws")}>{#each opts.workspaces as w (w.id)}<button class={["row", { sel: ws === w.id }]} role="radio" aria-checked={ws === w.id} onclick={() => (ws = w.id)}><span class="grow">{w.name}{#if w.root}<span class="mute block cut">{w.root}</span>{/if}</span>{#if ws === w.id}<Icon n="ok" />{/if}</button>{:else}<div class="row mute">{t("new.nows")}</div>{/each}</div>
+        {#if opts.workspaces.some((w) => w.default)}<p class="mute small">{t("new.only")}</p>{/if}
+        {#if opts.room}<p class={["small", opts.room.running >= opts.room.suggested ? "blocked" : "mute"]}>{t(opts.room.running >= opts.room.suggested ? "new.roomfull" : "new.room", { n: opts.room.running, s: opts.room.suggested })}</p>{/if}
         <h2>{t("new.agent")}</h2>
         <div class="card" role="radiogroup" aria-label={t("new.agent")}>{#each opts.agents as a (a.id)}<button class={["row", { sel: agent === a.id }]} role="radio" aria-checked={agent === a.id} onclick={() => (agent = a.id)}><span class="ag">{ICON[a.id] ?? "◇"}</span><span class="grow">{a.name}</span>{#if agent === a.id}<Icon n="ok" />{/if}</button>{:else}<div class="row mute">{t("new.none")}</div>{/each}</div>
         {#if agent}<div class="card perm"><div class="row"><Icon n="lock" /><span class="grow">{t("new.perm", { p: opts.agents.find((a) => a.id === agent)?.permission || "default" })}<span class="mute block">{t("new.permsub")}</span></span></div></div>{/if}
       {/if}
     </div>
+    {@render ramrow("ram.move")}
     <form class="write" onsubmit={(e) => (e.preventDefault(), void begin())}>
       <textarea class="field" rows="2" bind:value={first} placeholder={t("new.what")} aria-label={t("new.what")}></textarea>
       <button class="icon" aria-label={t("pane.send")} disabled={!net.up || starting || !ws || !agent || !first.trim()}><Icon n="up" /></button>
@@ -308,8 +367,9 @@
       {:else if route === "machines"}
         <div class="title"><h1>{t("tab.machine")}</h1><button class="icon" aria-label={t("m.add")} onclick={() => ((net.pairErr = ""), go("add"))}><Icon n="scan" /></button></div>
         <div class="stack gap">
-          {#each net.machines as m (m.id)}
-            <button class="card row mcard" onclick={() => (m.id === net.cur && net.up ? go("machine") : (void open(m.id), go("", true)))}>
+          {#if moving}<p class="mute">{t("ram.pick")}</p>{/if}
+          {#each net.machines.filter((m) => !moving || m.id !== net.cur) as m (m.id)}
+            <button class="card row mcard" onclick={() => (moving ? ((full = null), void open(m.id), go("new", true)) : m.id === net.cur && net.up ? go("machine") : (void open(m.id), go("", true)))}>
               <Icon n="machine" />
               <span class="grow"><b>{m.name}</b><span class="mute block">{m.id !== net.cur ? (lastSeen(m.id) ? t("m.seen", { t: day(lastSeen(m.id)) }) : t("m.tap")) : net.up ? t("m.now", { n: net.ms }) : t("m.off")}</span></span>
               {#if m.id === net.cur && st && !mine}<span class="mute">{t("m.agents", { n: st.panes.filter((p) => p.agent).length })}</span>{/if}
@@ -333,6 +393,22 @@
           {/if}
           <div class="row"><span class="grow">{t("set.version")}</span><span class="mute">{version}</span></div>
         </div>
+        {#if nt}
+          <h2>{t("nt.title")}</h2>
+          <div class="card">
+            <label class="row"><span class="grow">{t("nt.on")}</span><input type="checkbox" role="switch" checked={nt.on} onchange={(e) => setNotify({ on: e.currentTarget.checked, machines: nt?.machines.length ? nt.machines : net.machines.map((m) => m.id) })} /></label>
+            {#if nt.on}
+              {#each ["blocked", "ask", "done"] as k}
+                <label class="row"><span class="grow">{t(`nt.${k}`)}</span><input type="checkbox" checked={nt.kinds.includes(k)} onchange={() => setNotify({ kinds: flip(nt?.kinds ?? [], k) })} /></label>
+              {/each}
+              {#each net.machines as m (m.id)}
+                <label class="row"><span class="grow">{m.name}</span><input type="checkbox" checked={nt.machines.includes(m.id)} onchange={() => setNotify({ machines: flip(nt?.machines ?? [], m.id) })} /></label>
+              {/each}
+              <label class="row"><span class="grow">{t("nt.hide")}</span><input type="checkbox" role="switch" checked={nt.hide} onchange={(e) => setNotify({ hide: e.currentTarget.checked })} /></label>
+            {/if}
+          </div>
+          <p class="mute">{t(nt.on && !nt.allowed ? "nt.denied" : nt.on ? "nt.sub" : "nt.off")}</p>
+        {/if}
         <p class="mute">{t("set.tg")}</p>
         {#if st}
           <h2>{t("set.may")}</h2>
