@@ -1728,7 +1728,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     pasteEnter(r0.pane, text);
     if (rich === r0) rich = null;
   }
-  /// text into the agent's prompt as one bracketed paste, then Enter (Rich Input, Gembala Chat for Claude)
+  /// text into the agent's prompt as one bracketed paste, then Enter (Rich Input)
   function pasteEnter(pane: number, text: string) {
     const clean = text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
     call("pane.write", { pane, data: b64(new TextEncoder().encode(`\x1b[200~${clean}\x1b[201~\r`)) });
@@ -4305,7 +4305,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   <!-- TECH 76.7 (b1c): Claude Code stays the CLI in its PTY; Chat shows its hooks' conversation and types into it -->
   {#snippet hookConv(p: number)}
     {#key p}
-      <HookChat pane={p} gone={!!dead[p]} onsend={(text) => pasteEnter(p, text)} onterminal={() => showInTerminal(p)} bar={permBar} />
+      <HookChat pane={p} gone={!!dead[p]} onterminal={() => showInTerminal(p)} bar={permBar} />
     {/key}
   {/snippet}
   {#if chatApp}

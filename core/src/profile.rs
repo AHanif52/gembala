@@ -300,6 +300,8 @@ pub fn hook_chat(agent: &str, event: &str, payload: &str) -> Option<Value> {
     let row = match (event, s("hook_event_name")) {
         ("prompt", _) => json!({"who": "me", "text": clip(s("prompt"), 8000)}),
         ("tool", "PreToolUse") => json!({"who": "tool", "id": v["tool_use_id"], "tool": v["tool_name"], "text": tool_what(&v["tool_input"]), "diff": tool_diff(s("tool_name"), &v["tool_input"])}),
+        // what a file held isn't kept: Claude's own screen only says how many lines it read, and redaction can't know every format
+        ("tool", "PostToolUse") if matches!(s("tool_name"), "Read" | "NotebookRead" | "Grep") => json!({"who": "tool_end", "id": v["tool_use_id"], "ok": true, "text": ""}),
         ("tool", "PostToolUse") => json!({"who": "tool_end", "id": v["tool_use_id"], "ok": true, "text": clip(&brief(&v["tool_response"]), 600)}),
         ("toolfail", _) => json!({"who": "tool_end", "id": v["tool_use_id"], "ok": false, "text": clip(s("error"), 600)}),
         ("stop", "Stop") if !s("last_assistant_message").trim().is_empty() => json!({"who": "agent", "text": clip(s("last_assistant_message"), 8000)}),
@@ -322,8 +324,12 @@ fn tool_what(input: &Value) -> String {
         .map_or_else(|| clip(&input.to_string(), 300), |t| clip(t, 300))
 }
 
-/// Edit/MultiEdit/Write: the text before and after, clipped (the screen shows a short diff, not the whole file)
+/// Edit/MultiEdit/Write: the text before and after, clipped (the screen shows a short diff, not the whole file); a file
+/// that likely holds a secret gives none, only its name stays
 fn tool_diff(tool: &str, input: &Value) -> Value {
+    if input["file_path"].as_str().is_some_and(|f| crate::md_ext::secret(std::path::Path::new(f))) {
+        return Value::Null;
+    }
     let pairs: Vec<(&str, &str)> = match tool {
         "Edit" => vec![(input["old_string"].as_str().unwrap_or_default(), input["new_string"].as_str().unwrap_or_default())],
         "MultiEdit" => input["edits"].as_array().into_iter().flatten().map(|e| (e["old_string"].as_str().unwrap_or_default(), e["new_string"].as_str().unwrap_or_default())).collect(),
@@ -1537,6 +1543,13 @@ mod tests {
         assert_eq!((bash["text"].as_str(), bash["diff"].is_null()), (Some("cargo test"), true));
         let post = row("tool", r#"{"hook_event_name":"PostToolUse","tool_use_id":"toolu_2","tool_response":{"stdout":"ok. 3 passed","stderr":""}}"#);
         assert_eq!(post, json!({"who":"tool_end","id":"toolu_2","ok":true,"text":"ok. 3 passed"}));
+        // file contents never become a row: not what a step read, not what it wrote into a file that holds secrets
+        let read = row("tool", r#"{"hook_event_name":"PostToolUse","tool_name":"Read","tool_use_id":"toolu_4","tool_response":{"file":{"content":"db:5432:raka:rahasia"}}}"#);
+        assert_eq!(read, json!({"who":"tool_end","id":"toolu_4","ok":true,"text":""}));
+        for f in ["/a/.env.local", "/a/app.properties", "/home/x/.dbpass", "/a/server.pem"] {
+            let w = row("tool", &json!({"hook_event_name":"PreToolUse","tool_name":"Write","tool_use_id":"t","tool_input":{"file_path":f,"content":"rahasia"}}).to_string());
+            assert!(w["text"] == f && !w.to_string().contains("rahasia"), "{w}");
+        }
         let fail = row("toolfail", r#"{"hook_event_name":"PostToolUseFailure","tool_use_id":"toolu_3","error":"exit 1"}"#);
         assert_eq!((fail["ok"].as_bool(), fail["text"].as_str()), (Some(false), Some("exit 1")));
         assert_eq!(row("stop", r#"{"hook_event_name":"Stop","last_assistant_message":"Selesai."}"#), json!({"who":"agent","text":"Selesai."}));

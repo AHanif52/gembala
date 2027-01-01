@@ -305,7 +305,7 @@ fn answers_from_hook(agent: &str) -> bool {
 /// A picker or a dialog on screen is the user's business on the Mac, never the answer: numbered options under a cursor
 /// row (`❯ 1. Fable 5.1`) or the dialog's own footer. Read from the snippet that would have gone out, so scrollback above
 /// the turn can't trip it.
-fn picker_screen(snip: &str) -> bool {
+pub(super) fn picker_screen(snip: &str) -> bool {
     const FOOTERS: &[&str] = &["enter to set as default", "enter to confirm", "enter to select", "enter continue", "esc to cancel", "esc back"];
     let (mut numbered, mut cursor) = (false, false);
     for row in snip.lines() {

@@ -1773,6 +1773,37 @@ fn chat_rows_from_hooks() {
     }
 }
 
+/// TECH 76.7: a Chat message reaches Claude's prompt, but its Enter never lands in a permission dialog or in a shell
+#[test]
+fn chat_send_only_into_a_waiting_claude() {
+    let (d, mut ui, pane) = pane_with_screen("chatsend", "claude", "claude-2.1.311-fetch-esc");
+    let got = d.dir.join("got.txt");
+    let screen = |ui: &mut Cli, p: u64| String::from_utf8_lossy(&B64.decode(snapshot(&ui.call("pane.attach", json!({"pane": p})))).unwrap()).into_owned();
+    let t0 = Instant::now();
+    while !screen(&mut ui, pane).contains("Do you want to allow") {
+        assert!(t0.elapsed() < Duration::from_secs(10), "dialog not on screen");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // whatever the pane status says at this point, the dialog on screen is enough
+    assert_eq!(ui.call("chat.send", json!({"pane": pane, "text": "lanjut"}))["error"]["code"], "chat_blocked");
+
+    // a stand-in that reads one line: the message arrives once, with its Enter
+    std::fs::write(d.dir.join("run.sh"), format!("#!/bin/sh\nread -r x; printf '%s' \"$x\" > {}; sleep 30\n", got.display())).unwrap();
+    let pane = ui.call("pane.create", json!({"profile": "claude"}))["result"]["pane"].as_u64().unwrap();
+    assert!(ui.call("chat.send", json!({"pane": pane, "text": "halo claude"}))["result"].is_object());
+    let t0 = Instant::now();
+    while !std::fs::read_to_string(&got).unwrap_or_default().contains("halo claude") {
+        assert!(t0.elapsed() < Duration::from_secs(10), "message didn't arrive");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let mark = d.dir.join("ran");
+    let shell = ui.call("pane.create", json!({}))["result"]["pane"].as_u64().unwrap();
+    assert_eq!(ui.call("chat.send", json!({"pane": shell, "text": format!("touch {}", mark.display())}))["error"]["code"], "chat_no_agent");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!mark.exists(), "the message ran as a shell command");
+}
+
 /// FR-4: a custom agent that sent a hook is judged by its hooks; a quiet screen must not turn its `working` into `done`.
 /// One that never sent a hook still follows the screen.
 #[test]

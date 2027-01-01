@@ -1917,6 +1917,11 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
             let pane = st.pane(p)?;
             Ok(json!(chatlog::rows(&pane)))
         }
+        "chat.send" => {
+            let pane = st.pane(p)?;
+            chatlog::send(st, p["pane"].as_u64().unwrap_or_default(), &pane, p["text"].as_str().ok_or("bad_params")?)?;
+            Ok(json!({}))
+        }
         "ui.adopt" => {
             // FR-121 (TECH 76.3 b1): Gembala Chat opened this pane; Terminal gives it a tab (its layout is the saved one).
             // `meta` is the opening UI's record of the pane, passed through like the phone's `mobile.opened`

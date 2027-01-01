@@ -4,20 +4,18 @@
   // its answers, its helpers. Messages go to the PTY like Rich Input. What the hooks don't carry is said, not guessed.
   import type { Snippet } from "svelte";
   import { call, onPane } from "./daemon";
-  import { t } from "./i18n/state.svelte";
+  import { errText, t } from "./i18n/state.svelte";
 
   type Row = { who: string; text: string; id?: string | null; tool?: string | null; ok?: boolean | null; diff?: { file: string; old: string; new: string } | null; at?: number };
 
   let {
     pane,
     gone = false,
-    onsend,
     onterminal,
     bar,
   }: {
     pane: number;
     gone?: boolean;
-    onsend: (text: string) => void;
     onterminal: () => void;
     /// the permission bar of this pane (the page's, so it answers the same way)
     bar?: Snippet<[number]>;
@@ -78,11 +76,21 @@
     if (b && b.scrollHeight - b.scrollTop - b.clientHeight < 80) queueMicrotask(() => b.scrollTo({ top: b.scrollHeight }));
   });
 
-  function send() {
+  let sending = $state(false);
+  let refused = $state("");
+  /// the daemon decides (a dialog can come up at any moment); a refused message stays in the box
+  async function send() {
     const v = text.trim();
-    if (!v || gone) return;
-    onsend(v);
-    text = "";
+    if (!v || gone || sending) return;
+    sending = true;
+    refused = "";
+    try {
+      await call("chat.send", { pane, text: v });
+      if (text.trim() === v) text = "";
+    } catch (e) {
+      refused = errText(e);
+    }
+    sending = false;
   }
   const lines = (s: string) => (s ? s.split("\n") : []);
 </script>
@@ -120,12 +128,13 @@
     {/each}
   </div>
   {#if bar}{@render bar(pane)}{/if}
+  {#if refused}<p class="refused" role="alert">{refused}</p>{/if}
   <div class="input">
     <textarea bind:value={text} rows="2" disabled={gone} placeholder={t("chat.placeholder")} aria-label={t("chat.placeholder")}
       onkeydown={(e) => {
         if (e.key === "Enter" && !e.shiftKey && !e.isComposing) (e.preventDefault(), send());
       }}></textarea>
-    <button class="send" disabled={gone || !text.trim()} onclick={send}>{t("chat.send")}</button>
+    <button class="send" disabled={gone || sending || !text.trim()} onclick={send}>{t("chat.send")}</button>
   </div>
 </div>
 
@@ -245,6 +254,11 @@
   .helper p {
     margin: 4px 0 0;
     white-space: pre-wrap;
+  }
+  .refused {
+    margin: 0;
+    padding: 8px max(16px, calc((100% - 820px) / 2)) 0;
+    color: var(--tx-amber);
   }
   .input {
     display: flex;
