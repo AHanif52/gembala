@@ -48,6 +48,23 @@ fn disk(path: &Path) -> Option<(u64, u64)> {
 }
 
 /// a clock that never jumps, for the time between two answers
+/// Seconds since the machine booted (pen 167 "Nyala terus"); not Gembala's own uptime
+fn uptime() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut tv: libc::timeval = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of::<libc::timeval>();
+        let mut mib = [libc::CTL_KERN, libc::KERN_BOOTTIME];
+        let ok = unsafe { libc::sysctl(mib.as_mut_ptr(), 2, (&mut tv as *mut libc::timeval).cast(), &mut len, std::ptr::null_mut(), 0) } == 0;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+        ok.then(|| now.saturating_sub(tv.tv_sec as u64))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::fs::read_to_string("/proc/uptime").ok()?.split('.').next()?.parse().ok()
+    }
+}
+
 fn started() -> std::time::Instant {
     static AT: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     *AT.get_or_init(std::time::Instant::now)
@@ -86,6 +103,7 @@ pub fn stats(st: &State) -> Res {
         "cpu": procs::machine_cpu().map(|(busy, total)| json!({"busy": busy, "total": total})),
         "cores": thread::available_parallelism().map_or(1, |n| n.get()),
         "at": started().elapsed().as_millis() as u64,
+        "uptime": uptime(),
         "daemon": {"rss": own_rss, "cpu_ms": own_cpu},
         "agents": {"suggested": saran, "max": mentok},
         "panes": panes,
@@ -129,6 +147,11 @@ pub fn guard(st: &State, over: bool) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn machine_uptime_is_known() {
+        assert!(uptime().is_some_and(|s| s > 0));
+    }
 
     #[test]
     fn one_more_agent() {

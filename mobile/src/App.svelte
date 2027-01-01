@@ -95,7 +95,7 @@
   const mine = $derived(stat?.m === net.cur ? stat : null);
   const ram = $derived(mine && parts(mine.l));
   const cpu = $derived(mine?.l.cpu == null ? "…" : `${Math.round(mine.l.cpu)}%`);
-  const up = $derived(mine?.s.at == null ? null : upFor(mine.s.at));
+  const up = $derived(mine?.s.uptime == null ? null : upFor(mine.s.uptime * 1000));
   const lang = indo ? "id-ID" : "en";
 
   // "Obrolan baru" (A168)
