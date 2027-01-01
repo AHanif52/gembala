@@ -1839,10 +1839,22 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
             if from.limit.lock().unwrap().is_none() {
                 return Err("no_limit");
             }
-            let name = p["to"].as_str().filter(|t| valid_name(t)).ok_or("bad_params")?;
-            let (to_id, to) = st.panes.lock().unwrap().iter().find(|(_, x)| *x.name.lock().unwrap() == name).map(|(i, x)| (*i, x.clone())).ok_or("no_such_pane")?;
+            // TECH 80: `to_pane` = a pane the UI just opened for this, by id; `to` = an open pane by name
+            let (to_id, to) = match p["to_pane"].as_u64() {
+                Some(id) => (id, st.panes.lock().unwrap().get(&id).cloned().ok_or("no_such_pane")?),
+                None => {
+                    let name = p["to"].as_str().filter(|t| valid_name(t)).ok_or("bad_params")?;
+                    st.panes.lock().unwrap().iter().find(|(_, x)| *x.name.lock().unwrap() == name).map(|(i, x)| (*i, x.clone())).ok_or("no_such_pane")?
+                }
+            };
             if to_id == from_id || to.messaging().is_err() || to.agent_name().is_none() {
                 return Err("bad_params");
+            }
+            // FR-91 x FR-93: the summary the user read and edited goes first, then what was held
+            if let Some(b) = p["brief"].as_str().map(str::trim).filter(|b| !b.is_empty()) {
+                let b = git::redact(&msg::sanitize(&b.chars().take(4000).collect::<String>())?);
+                let from_name = from.name.lock().unwrap().clone();
+                queue_user(st, to_id, &to, format!("Continue the work of `{from_name}`, which hit its usage limit. Handover summary (checked by the user):\n{b}"))?;
             }
             let to_name = to.name.lock().unwrap().clone();
             let mut eng = st.engine.lock().unwrap();
@@ -1858,6 +1870,22 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
             drop(eng);
             clear_limit(st, from_id, &from);
             Ok(json!({"moved": n}))
+        }
+        // TECH 80: what the daemon already holds for a limited pane's handover draft; the agent can't write one now
+        "pane.limit_brief" => {
+            let id = p["pane"].as_u64().ok_or("bad_params")?;
+            let pane = st.pane(p)?;
+            if pane.limit.lock().unwrap().is_none() {
+                return Err("no_limit");
+            }
+            let (goal, held) = {
+                let eng = st.engine.lock().unwrap();
+                let goal = eng.tasks.list.iter().filter(|t| t.owner_key == pane.key && t.done.is_none()).max_by_key(|t| t.at).map(|t| git::redact(&t.title));
+                (goal, eng.queue_len(id))
+            };
+            let last = pane.last_msg.lock().unwrap().as_deref().map(git::redact);
+            let files = pane.cwd().map(|c| git::changed(&c)).unwrap_or_default();
+            Ok(json!({"goal": goal, "files": files, "last": last, "held": held}))
         }
         "pane.limit_retry" => {
             let pane = st.pane(p)?;

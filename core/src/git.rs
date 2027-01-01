@@ -259,6 +259,16 @@ pub fn status(cwd: &Path) -> Value {
            "files": files + untracked, "untracked": untracked, "add": add, "del": del})
 }
 
+/// FR-93: changed and new paths in the pane's folder for a handover summary; names only, redacted, at most 20
+pub fn changed(cwd: &Path) -> Vec<String> {
+    if repo_runs_filters(cwd) {
+        return vec![];
+    }
+    let edited = git(cwd, &["diff", "--name-only", "--no-ext-diff", "--no-textconv", "HEAD", "--"]).unwrap_or_default();
+    let new = git(cwd, &["ls-files", "--others", "--exclude-standard", "--"]).unwrap_or_default();
+    edited.lines().chain(new.lines()).filter(|l| !l.is_empty()).take(20).map(redact).collect()
+}
+
 /// Diff against HEAD (staged + unstaged) plus the list of new files; redacted (SEC-12) and capped at 200 KB.
 pub fn diff(cwd: &Path) -> Value {
     if git(cwd, &["rev-parse", "--show-toplevel"]).is_none_or(|s| s.trim().is_empty()) {
