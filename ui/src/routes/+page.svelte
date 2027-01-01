@@ -2064,7 +2064,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       return;
     }
     try {
-      boot = (await call("daemon.info")).boot;
+      ({ boot, mute_until: muteUntil = 0 } = await call("daemon.info"));
       cfg = await call("config.get");
       tellFocus();
     } catch (e) {
@@ -3676,8 +3676,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   /// one pop up per event in this app: the same pane, kind and ref (a repeated status poll, a second msg.event) = none
   const popped = new Set<string>();
+  /// `boot` is in the key: pane ids and status_seq start over with a new daemon while this app stays open
   const firstTime = (pane: number, kind: NoticeKind, ref?: string | number) =>
-    ref === undefined || (!popped.has(`${pane}:${kind}:${ref}`) && !!popped.add(`${pane}:${kind}:${ref}`));
+    ref === undefined || ((k) => !popped.has(k) && !!popped.add(k))(`${boot}:${pane}:${kind}:${ref}`);
   // FR-128 pen 191/193: pop ups while a Gembala window is looked at but the event's pane isn't on screen (placeOf)
   let popups = $state<Popup[]>([]);
   let popId = 0;
