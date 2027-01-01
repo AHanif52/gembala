@@ -7333,6 +7333,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .handdlg .two small {
     color: var(--muted);
   }
+  /* no target picked yet: Kirim must not look ready */
+  .handdlg .mini:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
   .handdlg .hsumhd {
     display: flex;
     justify-content: space-between;
