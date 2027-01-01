@@ -79,3 +79,11 @@ export function muteEnd(kind: "hour" | "morning" | "on", now: number): number {
   if (d.getTime() <= now) d.setDate(d.getDate() + 1);
   return d.getTime();
 }
+
+/// "close the ones below", as the sidebar shows it: owner tabs after this one (a helper counts from its owner);
+/// closeTabs takes each owner's helpers along
+export function belowOf<T extends { id: string; parent?: string; pinned?: boolean }>(tabs: T[], t: T): T[] {
+  const tops = shown(tabs).filter((x) => !x.parent);
+  const i = tops.findIndex((x) => x.id === (t.parent ?? t.id));
+  return i < 0 ? [] : tops.slice(i + 1);
+}

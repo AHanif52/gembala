@@ -9,7 +9,7 @@
 import changelog from "../../../CHANGELOG.md?raw";
 import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew";
   import Sidebar from "$lib/Sidebar.svelte";
-  import { AGENTS, GLYPH, muteEnd, muted, shown, sideOf, type SideShow, type SideSize, type Tab, type Ws } from "$lib/sidebar";
+  import { AGENTS, GLYPH, belowOf, muteEnd, muted, shown, sideOf, type SideShow, type SideSize, type Tab, type Ws } from "$lib/sidebar";
   import { loadOf, sum, type Load, type Stats, type Use } from "$lib/load";
   import LoadCard from "$lib/LoadCard.svelte";
   import SideRail from "$lib/SideRail.svelte";
@@ -2321,17 +2321,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const need = needList.find((r) => r.pane !== null && panes(t.tree).includes(r.pane));
     const files = meta[t.focus]?.git?.files ?? 0;
     const quiet = muted(t, Date.now());
-    const vis = shown(wss[wi].tabs);
-    const below = vis.slice(vis.indexOf(t) + 1); // "below" = as the sidebar shows it
+    const below = belowOf(wss[wi].tabs, t);
     const mute = (kind: "hour" | "morning" | "on"): MItem => [tt(`side.mute.${kind}`), () => (t.mute = muteEnd(kind, Date.now()))];
     popup(e, [
       [tt("side.t.answer"), () => need && goNeed(need), !!need, undefined, { icon: "hand", key: combo("pane.attention.next") }],
       [tt("side.t.beside"), () => tab && movePaneToTab(t, t.focus, tab), !!tab && t !== tab && !t.parent && !wss[wi].tabs.some((x) => x.parent === t.id), undefined, { icon: "split" }],
-      [tt("chip.send") + "…", () => (compose = { to: t.focus, body: "", force: false, error: "" }), true, undefined, { icon: "send" }],
+      [tt("side.t.sendTo", { name: title(t) }), () => (compose = { to: t.focus, body: "", force: false, error: "" }), true, undefined, { icon: "send" }],
       [tt("side.t.changes"), () => ((at = { ws: wi, tab: ti }), showChanges(t.focus)), !!meta[t.focus]?.git, undefined, { icon: "diff", key: files ? tt("side.t.files", { n: files }) : "" }],
       ...(t.parent ? [] : [[tt(t.pinned ? "side.t.unpin" : "side.t.pin"), () => (t.pinned = t.pinned ? undefined : true), true, undefined, { icon: "pin" }] as MItem]),
       "-",
-      [tt("menu.rename"), () => (editing = { kind: "tab", id: t.id, value: title(t) }), true, undefined, { icon: "rename", key: "F2" }],
+      [tt("menu.rename"), () => (editing = { kind: "tab", id: t.id, value: title(t) }), true, undefined, { icon: "rename" }],
       [tt("menu.color"), colorMenu(t.color, (c) => (t.color = c)), true, undefined, { icon: "color", title: tt("menu.tabColor"), hint: tt("menu.tabColorHint") }],
       [tt("menu.moveToWs"), others.length ? others : () => {}, others.length > 0, undefined, { icon: "move" }],
       quiet

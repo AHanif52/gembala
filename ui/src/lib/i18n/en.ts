@@ -1395,6 +1395,7 @@ export default {
   "side.showAll": "Show all",
   "side.t.answer": "Answer now",
   "side.t.beside": "Open beside",
+  "side.t.sendTo": "Send a message to {name}…",
   "side.t.changes": "See changes",
   "side.t.files": "{n} files",
   "side.t.pin": "Pin to top",

@@ -1381,6 +1381,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "side.showAll": "Tampilin semua",
   "side.t.answer": "Jawab sekarang",
   "side.t.beside": "Buka di samping",
+  "side.t.sendTo": "Kirim pesan ke {name}…",
   "side.t.changes": "Lihat perubahan",
   "side.t.files": "{n} file",
   "side.t.pin": "Sematin di atas",

@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import test from "node:test";
 import assert from "node:assert/strict";
-import { initials, keepTab, muted, muteEnd, paneState, shown, sideOf, stageBar, statusCounts } from "./sidebar.ts";
+import { initials, belowOf, keepTab, muted, muteEnd, paneState, shown, sideOf, stageBar, statusCounts } from "./sidebar.ts";
 
 const p = (status, more = {}) => paneState({ status, limit: false, cut: false, ...more });
 
@@ -63,4 +63,13 @@ test("FR-129: quiet for an hour, until tomorrow 08.00, until turned on", () => {
   assert.equal(muted({ mute: night + 1 }, night), true);
   assert.equal(muted({ mute: night }, night), false);
   assert.equal(muted({}, night), false);
+});
+
+test("FR-129: the tabs below follow the visible order, never a helper shown above", () => {
+  const A = { id: "a" }, P = { id: "p", pinned: true }, h = { id: "h", parent: "p" }, B = { id: "b" };
+  const tabs = [A, P, h, B];
+  assert.deepEqual(belowOf(tabs, A).map((t) => t.id), ["b"]);
+  assert.deepEqual(belowOf(tabs, P).map((t) => t.id), ["a", "b"]);
+  assert.deepEqual(belowOf(tabs, h).map((t) => t.id), ["a", "b"]);
+  assert.deepEqual(belowOf(tabs, B), []);
 });
