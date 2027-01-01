@@ -135,7 +135,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const paneAgent = (p: number) => agentOf(p) || (AGENTS.includes(meta[p]?.agent ?? "") ? meta[p].agent : "");
   const chatPane = (p: number) => !!paneAgent(p) || meta[p]?.kind === "commandcode" || !!agentSeen[p];
   /// what the sidebar, Cmd+1..9, next/previous, Cari and the head counts see: in Chat only agents
-  const shownTabs = (w: Ws) => (chatApp ? agentTabs(w.tabs, chatPane) : w.tabs);
+  // FR-129 (3) pinned first, then (Chat) agents only: the one list the sidebar, ⌘1–9, next/prev, drag and the close items use
+  const shownTabs = (w: Ws) => {
+    const v = shown(w.tabs);
+    return chatApp ? agentTabs(v, chatPane) : v;
+  };
   $effect(() => {
     if (!chatApp) return;
     for (const id of Object.keys(meta).map(Number)) if (paneAgent(id) && !untrack(() => agentSeen[id])) agentSeen[id] = true;
@@ -2506,11 +2510,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       [tt("act.worktree"), () => ((at = { ws: wi, tab: ti }), openWorktree(wi))],
       // FR-125: only a host pane sleeps, and not in the middle of a turn
       ...(hostOf(t.focus) && !dead[t.focus] ? [[tt("menu.sleep"), () => sleepPane(t.focus), !paneCut(t.focus) && !["working", "blocked"].includes(meta[t.focus]?.status ?? "")] as MItem] : []),
-      "-",
-      [tt("menu.closeTab"), () => closeTabs(wi, [t]), true, undefined, { icon: "close", key: closeKey ? pretty(closeKey) : "" }],
-      [tt("menu.closeOthers"), () => closeTabs(wi, wss[wi].tabs.filter((x) => x !== t)), wss[wi].tabs.length > 1],
-      [tt("menu.closeBelow"), () => closeTabs(wi, below), below.length > 0],
-      ...(meta[t.focus]?.git?.branch?.startsWith("gembala/") ? [[tt("menu.closeWorktree"), () => removeWorktree(wi, t), true, undefined, { danger: true }] as MItem] : []),
+      // FR-121: Chat closes no pane (TERMINAL_ONLY refuses pane.close), so it shows no close items that would do nothing
+      ...(chatApp
+        ? []
+        : ([
+            "-",
+            [tt("menu.closeTab"), () => closeTabs(wi, [t]), true, undefined, { icon: "close", key: closeKey ? pretty(closeKey) : "" }],
+            [tt("menu.closeOthers"), () => closeTabs(wi, shownTabs(wss[wi]).filter((x) => x !== t)), shownTabs(wss[wi]).length > 1],
+            [tt("menu.closeBelow"), () => closeTabs(wi, below), below.length > 0],
+            ...(meta[t.focus]?.git?.branch?.startsWith("gembala/") ? [[tt("menu.closeWorktree"), () => removeWorktree(wi, t), true, undefined, { danger: true }] as MItem] : []),
+          ] as (MItem | "-")[])),
     ]);
   }
 
@@ -2571,7 +2580,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         ? [[tt("menu.defaultAccount", { name: cur?.name ?? tt("acc.main") }), accts.map((a): MItem => [a.name, () => void (w.accounts = { ...w.accounts, claude: a.id }), true, undefined, { on: a === cur }]), true, undefined, { icon: "account" }] as MItem]
         : []),
       [w.collapsed ? tt("menu.expand") : tt("menu.collapse"), () => (w.collapsed = !w.collapsed), true, undefined, { icon: "collapse" }],
-      [tt("menu.deleteWs"), () => askRemoveWorkspace(wss.indexOf(w)), wss.length > 1, undefined, { icon: "delete", danger: true }],
+      ...(chatApp ? [] : [[tt("menu.deleteWs"), () => askRemoveWorkspace(wss.indexOf(w)), wss.length > 1, undefined, { icon: "delete", danger: true }] as MItem]),
     ]);
   }
 
@@ -2672,7 +2681,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         const after = head || y > (rs[k].top + rs[k].bottom) / 2;
         // FR-129: dropped among pinned tabs = pinned, among the rest = not (a workspace head = the top of the list)
         const tw = wss[+el.dataset.wi!];
-        const pin = !!(head ? shown(tw.tabs)[0] : tw.tabs[+el.dataset.ti!])?.pinned;
+        const pin = !!(head ? shownTabs(tw)[0] : tw.tabs[+el.dataset.ti!])?.pinned;
         over = { wi: +el.dataset.wi!, ti: head ? 0 : +el.dataset.ti! + +after, pin };
         top = after ? rs[k].bottom : rs[k].top - 2;
         box = el.parentElement!.getBoundingClientRect();
