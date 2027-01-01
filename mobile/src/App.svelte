@@ -151,7 +151,7 @@
 {#snippet item(p: Pane, rss?: number)}
   <button class="row" onclick={() => go(p.status === "asleep" ? `sleep/${p.key}` : `pane/${p.id}/${p.agent ? "chat" : "term"}`)}>
     <span class="ag">{p.agent ? (ICON[p.agent] ?? "◇") : ">_"}</span>
-    <span class="grow"><span class="b cut block">{p.title}</span><span class="mute cut block">{p.status === "asleep" ? t("sleep.sub") : (p.last ?? p.name)}</span></span>
+    <span class="grow"><span class="b cut block">{p.title}</span><span class="mute cut block">{p.status === "asleep" ? t(p.agent ? "sleep.sub" : "sleep.shell") : (p.last ?? p.name)}</span></span>
     <span class="right {rank(p)}"><span class="block small"><span class="dot"></span>{t(`st.${p.status}`)}</span>{#if p.status !== "asleep" || p.at}<span class="mute block">{rss === undefined || p.status === "asleep" ? ago(p.at, now) : `${mb(rss)} MB`}</span>{/if}</span>
   </button>
 {/snippet}
@@ -206,11 +206,11 @@
 {:else if sleeper}
   <div class="screen">
     <header class="head"><button class="icon" aria-label={t("back")} onclick={() => history.back()}><Icon n="back" /></button><div><b>{sleeper.title}</b><div class="mute"><span class="dot"></span>{t("st.asleep")}</div></div></header>
-    <div class="scroll"><div class="card pad mute">{t("sleep.card")}</div></div>
-    <form class="write" onsubmit={(e) => (e.preventDefault(), void wake())}>
+    <div class="scroll"><div class="card pad mute">{t(sleeper.agent ? "sleep.card" : "sleep.shell")}</div></div>
+    {#if sleeper.agent}<form class="write" onsubmit={(e) => (e.preventDefault(), void wake())}>
       <textarea class="field" rows="2" bind:value={first} placeholder={t("sleep.write")} aria-label={t("sleep.write")}></textarea>
       <button class="icon" aria-label={t("pane.send")} disabled={!net.up || starting || !st?.write || !first.trim()}><Icon n="up" /></button>
-    </form>
+    </form>{/if}
   </div>
 {:else if part[0] === "sleep" && net.up}
   <div class="screen"><header class="head"><button class="icon" aria-label={t("back")} onclick={() => go("", true)}><Icon n="back" /></button></header><div class="scroll mute">{t("pane.gone")}</div></div>

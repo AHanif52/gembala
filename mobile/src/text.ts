@@ -43,6 +43,7 @@ const T: Record<string, [string, string]> = {
   "st.asleep": ["tidur", "asleep"],
   "sleep.sub": ["Bangun pas lu kirim pesan", "Wakes when you send a message"],
   "sleep.card": ["Lagi tidur biar RAM lega. Obrolannya aman, kirim pesan aja buat bangunin.", "Asleep to free up RAM. Its chat is safe; send a message to wake it."],
+  "sleep.shell": ["Terminal biasa, bangunin dari komputer", "A plain terminal; wake it on the computer"],
   "sleep.write": ["Tulis buat bangunin", "Write to wake it"],
   "off.title": ["{m} nggak kejangkau", "Can't reach {m}"],
   "off.sub": ["Agent di sana tetap jalan, HP lu aja yang belum nyambung.", "Its agents keep running; only this phone isn't connected."],
