@@ -320,6 +320,7 @@ fn ui_show_reaches_the_other_app() {
     assert_eq!(chat.call("ui.show", json!({"pane": pane, "app": "terminal"}))["result"]["others"], 0);
     let mut term = Cli::ui(&d);
     assert_eq!(chat.call("ui.show", json!({"pane": pane, "app": "terminal"}))["result"]["others"], 1);
+    assert_eq!(chat.call("daemon.info", json!({}))["result"]["uis"], 2);
     let t0 = Instant::now();
     while !term.events.iter().any(|e| e["event"] == "ui.show" && e["params"]["pane"] == pane && e["params"]["app"] == "terminal") {
         assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", term.events);
@@ -327,6 +328,13 @@ fn ui_show_reaches_the_other_app() {
     }
     assert_eq!(chat.call("ui.show", json!({"pane": pane, "app": "web"}))["error"]["code"], "bad_params");
     assert!(chat.call("ui.show", json!({"pane": 999_999, "app": "terminal"}))["error"]["code"].is_string());
+    // Terminal saving its layout tells Chat to reload it
+    assert!(term.call("layout.save", json!({"layout": {"workspaces": []}}))["result"].is_object());
+    let t0 = Instant::now();
+    while !chat.events.iter().any(|e| e["event"] == "layout.saved") {
+        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", chat.events);
+        chat.call("pane.list", json!({}));
+    }
 }
 
 /// SEC-20 lapis 2 (TECH 21.8): on a kernel without a Landlock scope the UI channel is the path socket, and a peer that

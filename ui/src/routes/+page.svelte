@@ -39,11 +39,17 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { homeDir } from "@tauri-apps/api/path";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
-  import { call, b64 } from "$lib/daemon";
+  import { call as daemonCall, b64 } from "$lib/daemon";
   import {
     dividers, neighbor, nudge, panes, place, rects, remove, replace, setRatio, split, swap, valid,
     type Arrow, type Dir, type Divider, type Node,
   } from "$lib/layout";
+  // FR-121 (TECH 76.3 a): Gembala Chat shows Terminal's panes and never opens, closes or kills one itself (its layout isn't
+  // saved, so a pane it made would have no tab anywhere); shortcuts, menus and sidebar buttons all end up here
+  let chatApp = $state(false);
+  const TERMINAL_ONLY = ["pane.create", "pane.close", "pane.kill", "cc.create"];
+  const call: typeof daemonCall = (method, params, host) =>
+    chatApp && TERMINAL_ONLY.includes(method) ? Promise.reject("terminal_only") : daemonCall(method, params, host);
   import { safeResume, suggestion } from "$lib/resume";
   import { newer, noteLines, upgradeCmd, type Upd } from "$lib/update";
   import { cleanTitle, mentionLabel } from "$lib/label";
@@ -299,7 +305,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   // FR-121 (TECH 76.2): this page is also Gembala Chat; there it never starts panes on its own, never saves the layout
   // (tabs and splits belong to Terminal) and shows one agent's conversation instead of the terminal grid
   const appKind = invoke<string>("app_kind").catch(() => "terminal");
-  let chatApp = $state(false);
   let chatNote = $state("");
   async function showInTerminal(pane: number) {
     chatNote = "";
@@ -2091,6 +2096,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (id === last.id && performance.now() - last.at < 150) return;
     last = { id, at: performance.now() };
     const [, group, arg] = id.split(".");
+    // FR-121: no new, split, moved or killed panes from Chat (see TERMINAL_ONLY)
+    if (chatApp && /^(tab\.new|task\.new|pane\.(split|swap|resize|move|proc))/.test(id)) return;
     const cur = order.findIndex((o) => o.wi === at.ws && o.ti === at.tab);
     if (id === "msg.drawer") return void openDrawer("msgs");
     if (id === "msg.tasks") return void openDrawer("tasks");
@@ -3487,6 +3494,19 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
           zoomed = false;
         }
   }
+  /// FR-121: Chat follows Terminal's layout (tabs, names, workspaces made after Chat opened), keeping the agent it shows
+  async function chatSync() {
+    const saved = await call("layout.load").catch(() => null);
+    const next = sanitize(saved);
+    if (!next.length) return;
+    // a pane Chat already knows keeps its live state (status comes in events); names come from Terminal
+    for (const [p, m] of Object.entries<Meta>(saved.panes ?? {})) meta[+p] = meta[+p] ? { ...meta[+p], name: m.name } : m;
+    for (const w of next) for (const t of w.tabs) for (const p of panes(t.tree)) if (p < 0) dead[p] = true; // Terminal's ended panes
+    const cur = tab?.focus;
+    wss = next;
+    at = { ws: 0, tab: 0 };
+    if (cur !== undefined) jumpTo(cur);
+  }
   const tabOf = (p: number) => wss.flatMap((w) => w.tabs).find((t) => panes(t.tree).includes(p));
 
   // FR-40, FR-87: the done mark goes away once that pane is seen (agent or shell) — every pane on screen, so a split
@@ -3541,9 +3561,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       merged: (n) => ({ title: tt("notice.merged", { n }), body: `${at}${at ? "\n" : ""}${tt("notice.mergedAct")}` }),
     };
     const p = plan(nst, e);
-    if (!p.show) return;
-    if (p.show.bounce) invoke("attention").catch(() => {}); // the Dock bounces only when action is needed
-    invoke("notify_pane", { title: p.show.title, body: p.show.body, sound: p.show.sound, pane: p.show.pane || undefined, replace: p.remove }).catch(() => {});
+    const show = p.show;
+    if (!show) return;
+    const post = () => {
+      if (show.bounce) invoke("attention").catch(() => {}); // the Dock bounces only when action is needed
+      invoke("notify_pane", { title: show.title, body: show.body, sound: show.sound, pane: show.pane || undefined, replace: p.remove }).catch(() => {});
+    };
+    // FR-121: with both apps open only Terminal posts, otherwise every notice comes twice
+    if (chatApp) void call("daemon.info").then((i) => i?.uis <= 1 && post(), () => {});
+    else post();
   }
   /// FR-87: a card waiting for your OK (kiriman antar agent, Buka dan kirim) or a message that was refused or expired.
   /// `msg.event` carries pane names, not ids (names are unique, FR-79); a name that matches no pane = no banner.
@@ -3837,6 +3863,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         jumpTo(payload.params.pane);
         getCurrentWindow().unminimize().then(() => getCurrentWindow().show()).then(() => getCurrentWindow().setFocus()).catch(() => {});
       }
+      if (payload.event === "layout.saved" && chatApp) void chatSync();
       if (payload.event === "pane.exit" && !tiles[payload.params.pane]) onexit(payload.params.pane);
       // the daemon drops a gone pane's open/close cards before this event: reload them, or the card stays on screen
       if (payload.event === "pane.exit") refreshMsgs();

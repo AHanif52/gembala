@@ -1094,7 +1094,8 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
         "config.get" => Ok(st.config.lock().unwrap().clone()),
         // `msg` is used by Settings > Security so the brake numbers aren't written twice in the UI
         "daemon.info" => {
-            let info = json!({"boot": st.boot, "daemon": env!("CARGO_PKG_VERSION"), "proto": PROTO,
+            // `uis`: connected UIs (FR-121: Gembala Chat leaves OS notifications to Terminal while it is connected)
+            let info = json!({"boot": st.boot, "daemon": env!("CARGO_PKG_VERSION"), "proto": PROTO, "uis": st.ui_clients.load(Ordering::Relaxed),
                               "msg": {"rate_per_min": crate::msg::RATE_PER_MIN, "hop_max": crate::msg::HOP_MAX}});
             // SEC-20 lapis 3: Diagnostik says whether rule changes ask for the login password here
             #[cfg(target_os = "linux")]
@@ -1228,6 +1229,8 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
                 return Err("bad_params");
             }
             config::write_atomic(&config::layout_path(), body.as_bytes()).map_err(|_| "io")?;
+            // FR-121: Gembala Chat doesn't keep a layout of its own; it reloads Terminal's on this
+            ui_pane_event(st, "layout.saved", json!({}));
             Ok(json!({}))
         }
         "agents.detect" => {
