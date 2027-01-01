@@ -43,7 +43,8 @@ fn newest(text: &str, max: usize) -> String {
 /// Claude has left the pane to its shell.
 pub(super) fn send(st: &State, id: u64, pane: &Pane, text: &str) -> Result<(), &'static str> {
     let t = pane.terminal()?;
-    if pane.agent_name().as_deref() != Some("claude") {
+    // TECH 76.9: the CLI agents whose hooks feed the chat; a permission dialog on screen = `blocked`, refused below
+    if !matches!(pane.agent_name().as_deref(), Some("claude" | "codex" | "opencode")) {
         return Err("chat_no_agent");
     }
     if st.harness.lock().unwrap().is_locked(id) {

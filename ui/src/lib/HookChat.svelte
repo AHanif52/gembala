@@ -27,6 +27,22 @@
   } = $props();
 
   let rows = $state<Row[]>([]);
+  // TECH 76.9 (pen 184, 186): Codex shows its steps only once the user allowed Gembala's hooks; "Later" lasts until the
+  // app restarts (module state, shared by every Codex pane)
+  let codex = $state<"" | "on" | "off" | "stale">("");
+  let codexNote = $state("");
+  $effect(() => {
+    if (kind === "codex") call("codex.hooks", {}).then((r: { state: typeof codex }) => (codex = r.state), () => {});
+  });
+  async function allowCodex() {
+    codexNote = "";
+    try {
+      codex = (await call("codex.hooks", { on: true })).state;
+      if (codex === "on") codexNote = t("chat.codexAllowed");
+    } catch (e) {
+      codexNote = errText(e);
+    }
+  }
   let text = $state("");
   let box = $state<HTMLElement>();
 
@@ -102,7 +118,7 @@
 
 <div class="hc">
   <div class="top">
-    <small>{t(kind === "opencode" ? "chat.hookLimitsThink" : "chat.hookLimits", { agent: name })}</small>
+    <small>{t(kind === "opencode" ? "chat.hookLimitsThink" : kind === "codex" && codex !== "on" ? "chat.hookLimitsAnswer" : "chat.hookLimits", { agent: name })}</small>
     <button class="link" onclick={onterminal}>{t("chat.openTerminalView")}</button>
   </div>
   <div class="rows" bind:this={box}>
@@ -133,6 +149,19 @@
     {/each}
   </div>
   {#if bar}{@render bar(pane)}{/if}
+  {#if (codex === "off" || codex === "stale") && !later.codex}
+    {@const again = codex === "stale"}
+    <section class="ask" class:again aria-label={t(again ? "chat.codexAgainTitle" : "chat.codexAskTitle")}>
+      <b>{t(again ? "chat.codexAgainTitle" : "chat.codexAskTitle")}</b>
+      <p>{t(again ? "chat.codexAgainBody" : "chat.codexAskBody")}</p>
+      <div class="ask-foot">
+        <small>{t(again ? "chat.codexAgainNote" : "chat.codexAskNote")}</small>
+        <button class="later" onclick={() => (later.codex = true)}>{t("chat.codexLater")}</button>
+        <button class="send" onclick={allowCodex}>{t(again ? "chat.codexAllowAgain" : "chat.codexAllow")}</button>
+      </div>
+    </section>
+  {/if}
+  {#if codexNote}<p class="refused" role="status">{codexNote}</p>{/if}
   {#if refused}<p class="refused" role="alert">{refused}</p>{/if}
   <div class="input">
     <textarea bind:value={text} rows="2" disabled={gone} placeholder={t("chat.placeholder")} aria-label={t("chat.placeholder")}
@@ -143,6 +172,11 @@
     <button class="send" disabled={gone || sending || !text.trim()} onclick={send}>{t("chat.send")}</button>
   </div>
 </div>
+
+<script module lang="ts">
+  /// "Later" on the Codex card: hidden until the app restarts
+  const later = $state({ codex: false });
+</script>
 
 <style>
   .hc {
@@ -260,6 +294,37 @@
   .helper p {
     margin: 4px 0 0;
     white-space: pre-wrap;
+  }
+  .ask {
+    margin: 8px max(16px, calc((100% - 820px) / 2)) 0;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--card);
+  }
+  .ask.again {
+    border-color: var(--tx-amber);
+  }
+  .ask p {
+    margin: 6px 0 10px;
+    color: var(--muted);
+  }
+  .ask-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .ask-foot small {
+    flex: 1;
+    color: var(--muted);
+  }
+  .later {
+    padding: 6px 14px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: none;
+    color: inherit;
+    font: inherit;
   }
   .refused {
     margin: 0;

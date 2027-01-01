@@ -122,7 +122,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   };
   /// agent running in the pane (from a profile or typed by hand); "" = none
   /// TECH 76.9: CLI agents whose hooks carry the conversation to Gembala Chat
-  const HOOK_CHAT = ["claude", "opencode"];
+  const HOOK_CHAT = ["claude", "opencode", "codex"];
   const agentOf = (p: number) => (AGENTS.includes(meta[p]?.busy ?? "") ? meta[p].busy! : "");
   /// the agent running in a pane by its profile name, also one typed in a shell pane ("shell-2 · Claude Code", not
   /// "· Shell"); the pane's own profile first when it is that agent (FR-87 banner, FR-101 split rows)
