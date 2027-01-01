@@ -160,7 +160,10 @@ export function placeOf(o: { seen: boolean; visible: boolean; sidebar: boolean; 
 
 /// FR-128 pen 191/193: one pop up; `msg` = the engine message id an approve pop up answers
 /// `dur` (ms) = how long the turn that just finished worked; `files` = files its FR-70 snapshot changed (pen 193)
-export type Popup = { id: number; pane: number; kind: NoticeKind; at: number; msg?: string; dur?: number; files?: number };
+/// a stopped harness stage (TECH 77.3 "gagal"): Ulangi = `harness.restart {run, from: step}` when `retry`; `fix` = the
+/// run's worker pane that "Suruh <agent> benerin" writes into; `lines` = the end of test.log for a shell stage
+export type Fail = { run: string; step: number; retry: boolean; title: string; lines: string[]; fix?: number; ask: string };
+export type Popup = { id: number; pane: number; kind: NoticeKind; at: number; msg?: string; dur?: number; files?: number; fail?: Fail };
 
 /// a pane dialog as `pane.dialogs` gives it (FR-99)
 export type PopDialog = { password?: boolean; ask?: string; question?: string; options?: { key: string; label: string }[] };
@@ -258,3 +261,17 @@ export function popStack<T extends { kind: string; at: number }>(items: T[], ope
   }
   return out.map((x) => ("group" in x && x.group.length === 1 ? x.group[0] : x));
 }
+
+/// TECH 77.3: run caps and recipe problems stop the same way again, and a run the user stopped didn't fail
+const NO_RETRY = ["stopped", "total", "cost", "no_agent", "no_checker"];
+export const retryable = (halt: string | null, step: number | null) => step != null && !!halt && !NO_RETRY.includes(halt);
+/// the run's worker: the last agent work stage at or before the stopped one that still has a pane
+export function fixPane(steps: { kind: string; shell: boolean; human: boolean; pane: number | null }[], at: number): number | undefined {
+  for (let i = Math.min(at, steps.length - 1); i >= 0; i--) {
+    const s = steps[i];
+    if (s.kind === "work" && !s.shell && !s.human && s.pane != null) return s.pane;
+  }
+}
+export const lastLines = (log: string, n = 2) => log.split("\n").map((l) => l.trimEnd()).filter((l) => l.trim()).slice(-n);
+/// "Suruh benerin" adds under what is already typed in that pane's box, never over it
+export const appendDraft = (draft: string, text: string) => (draft.trim() ? `${draft.trimEnd()}\n\n${text}` : text);

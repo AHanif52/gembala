@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { KINDS, popStack, trayRest, awayLanes, bannerApp, deliver, blockedKind, clear, enabled, newState, noteGroups, placeOf, plan, popChoices, popQuick, popReady, rowMark, stillOpen, settle, soundOn, where } from "./notice.ts";
+import { KINDS, appendDraft, fixPane, lastLines, retryable, popStack, trayRest, awayLanes, bannerApp, deliver, blockedKind, clear, enabled, newState, noteGroups, placeOf, plan, popChoices, popQuick, popReady, rowMark, stillOpen, settle, soundOn, where } from "./notice.ts";
 
 const ev = (pane, kind, now, over = {}) => ({
   pane,
@@ -243,4 +243,20 @@ test("FR-128 pen 193: done pop ups within 5 s are one card; a lone one and the o
   assert.deepEqual(out, [{ group: [d(1, 0), d(2, 1000), d(3, 4000)] }, w, d(4, 9000)]);
   assert.deepEqual(popStack([d(1, 0), w], false), [d(1, 0), w]);
   assert.equal(popStack([d(1, 0), d(2, 100)], true).length, 2);
+});
+
+test("FR-128 pen 193: Ulangi only for a stage that can go again; Suruh benerin writes to the worker, under the draft", () => {
+  assert.equal(retryable("step_failed", 2), true);
+  assert.equal(retryable("max_rounds", 3), true);
+  for (const h of ["stopped", "total", "cost", "no_agent", "no_checker"]) assert.equal(retryable(h, 2), false, h);
+  assert.equal(retryable("failed", null), false);
+  const st = (kind, pane, o = {}) => ({ kind, pane, shell: false, human: false, ...o });
+  const steps = [st("work", 1), st("work", 2), st("check", 3), st("work", 4, { shell: true })];
+  assert.equal(fixPane(steps, 3), 2); // the e2e shell stage: the last agent that worked
+  assert.equal(fixPane(steps, 0), 1);
+  assert.equal(fixPane([st("work", null), st("work", 5, { human: true })], 1), undefined);
+  assert.deepEqual(lastLines("a\n2 failed, 14 passed\n\npane.spec.ts:41 timeout  \n\n"), ["2 failed, 14 passed", "pane.spec.ts:41 timeout"]);
+  assert.equal(appendDraft("", "fix it"), "fix it");
+  assert.equal(appendDraft("  ", "fix it"), "fix it");
+  assert.equal(appendDraft("cek juga X\n", "fix it"), "cek juga X\n\nfix it");
 });

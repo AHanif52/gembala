@@ -7,7 +7,7 @@
   import { KINDS, popChoices, popQuick, popReady, popStack, type PopDialog, type Popup } from "./notice";
   import { t } from "./i18n/state.svelte";
 
-  let { items, left, titleOf, agentOf, textOf, dialogOf, msgOf, ageOf, onanswer, onopen, onapprove, onreject, onchanges, onclose }: {
+  let { items, left, titleOf, agentOf, textOf, dialogOf, msgOf, ageOf, onanswer, onopen, onapprove, onreject, onchanges, onclose, onretry, onfix, fixAgent }: {
     items: Popup[];
     left: number;
     titleOf: (pane: number) => string;
@@ -23,7 +23,19 @@
     onreject: (p: Popup) => void;
     onchanges: (p: Popup) => void;
     onclose: (p: Popup) => void;
+    /// a stopped harness stage (TECH 77.3): Ulangi starts a run, so it waits for the daemon's answer (two clicks = one run)
+    onretry: (p: Popup) => Promise<void>;
+    onfix: (p: Popup) => void;
+    /// the agent "Suruh <agent> benerin" would write to; "" = no button
+    fixAgent: (p: Popup) => string;
   } = $props();
+  let retrying = $state<number | null>(null);
+  const retry = (p: Popup) =>
+    go(() => {
+      if (retrying !== null) return;
+      retrying = p.id;
+      void onretry(p).finally(() => (retrying = null));
+    });
 
   const W = 380;
   // "Lihat satu-satu" on a merged done card; back to merging once those pop ups are gone
@@ -98,7 +110,8 @@
           <div class="opts">
             {#each choices as o (o.key)}<button class="opt" onclick={() => go(() => onanswer(p, o.key))}><span>{o.key}</span>{o.label.replace(/^\d+\.\s*/, "")}</button>{/each}
           </div>
-        {:else if m}<blockquote class="box">{m.body}</blockquote>{/if}
+        {:else if m}<blockquote class="box">{m.body}</blockquote>
+        {:else if p.fail?.lines.length}<pre class="box">{p.fail.lines.join("\n")}</pre>{/if}
         <div class="acts">
           {#if quick}
             <button class="plain" onclick={() => onopen(p)}>{t("pop.openPane")}</button>
@@ -113,6 +126,11 @@
             <span class="grow"></span>
             <button class="btn" onclick={() => go(() => onreject(p))}>{t("msg.reject")}</button>
             <button class="btn pri" onclick={() => go(() => onapprove(p))}>{t("pop.send")}</button>
+          {:else if p.fail}
+            <button class="plain" onclick={() => onopen(p)}>{t("pop.openPane")}</button>
+            <span class="grow"></span>
+            {#if p.fail.retry}<button class="btn" disabled={retrying === p.id} onclick={() => retry(p)}>{t("pop.retry")}</button>{/if}
+            {#if fixAgent(p)}<button class="btn pri" onclick={() => go(() => onfix(p))}>{t("pop.fix", { agent: fixAgent(p) })}</button>{/if}
           {:else if p.kind === "limit"}
             <span class="grow"></span>
             <button class="btn" onclick={() => onclose(p)}>{t("pop.wait")}</button>

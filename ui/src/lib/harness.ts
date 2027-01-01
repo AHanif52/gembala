@@ -17,6 +17,8 @@ export type Snap = {
   criteria?: Criterion[];
   /// FR-120: back at the gate after a revision with the same file; stages let through unpassed, and the code changed since
   plan_unchanged?: boolean; accepted?: string[]; accepted_stale?: boolean;
+  /// the run's test command (TECH 77.3: a failed shell stage's pop up names it)
+  test?: string;
 };
 export type View = "done" | "now" | "gate" | "failed" | "todo" | "skipped";
 

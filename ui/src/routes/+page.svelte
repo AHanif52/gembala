@@ -58,7 +58,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { safeResume, suggestion } from "$lib/resume";
   import { newer, noteLines, upgradeCmd, type Upd } from "$lib/update";
   import { cleanTitle, mentionLabel } from "$lib/label";
-  import { KINDS, actKey, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind, type NoteRow, type Popup, type Lane, AWAY_MIN_S, awayLanes, deliver, rowMark, stillOpen } from "$lib/notice";
+  import { KINDS, actKey, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind, type NoteRow, type Popup, type Fail, type Lane, AWAY_MIN_S, appendDraft, fixPane, lastLines, retryable, awayLanes, deliver, rowMark, stillOpen } from "$lib/notice";
   import { frontCard, needPanes, needRows, type GateNeed, type HeldNeed, type MsgNeed, type NeedRow, type OpenNeed, type PaneNeed, type ReplyNeed, type StuckNeed } from "$lib/attention";
   import type { UsageRow } from "$lib/usage";
   import { cleanGrid, crossLink, GRID_MAX, type GridLine, gridInsert, gridLines, gridMove, gridRatio, gridRects, ownerDot, relRows, splitRows, subtabRows, type HelperDot } from "$lib/subtabs";
@@ -1839,6 +1839,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   /// banner for the moments that need you (a stage waiting on a permission already has one from its pane's status)
   function runNotice(p: { run?: string; workspace: string; notice: string; step: number | null }) {
+    if (p.notice === "halted" && p.run) return void haltNotice(p.run);
     // FR-74 (4): switches in Pengaturan › Harness; a stage asking for permission is already the pane's own notice (FR-40),
     // so it only comes from here when that one is off
     const h = cfg?.values.harness;
@@ -1850,6 +1851,49 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     // FR-87: gate = "waiting for your OK", halted = "failed"; the harness switches above decide, not [notify]'s
     const kind: NoticeKind = p.notice === "gate" ? "approve" : p.notice === "blocked" ? "permission" : p.notice === "halted" ? "failed" : "done";
     notice(pane, kind, { force: true, bell: false, run: snap?.name });
+  }
+  /// FR-128 (TECH 77.3 "gagal"): the notice comes before the run's new snapshot, so the stopped run is read here. A run
+  /// the user stopped didn't fail: nothing. The stage's pane shows it, with Ulangi / Suruh benerin when they apply.
+  async function haltNotice(run: string) {
+    const h = cfg?.values.harness;
+    const s: Snap | null = await call("harness.state", { run }).catch(() => null);
+    if (!s || s.state !== "halted" || s.halt === "stopped" || h?.notify_done === false) return;
+    const ps = stagePanes(s);
+    const at = s.halt_step ?? ps.at(-1)?.step ?? 0;
+    const st = s.steps[at];
+    const pane = (ps.find((x) => x.step === at) ?? ps.at(-1))?.pane;
+    const log = st?.shell ? await call("harness.artifact", { run, name: "test.log" }).then((r: any) => r?.text ?? "", () => "") : "";
+    const stage = st?.name ?? s.name;
+    const why = tOr(`hn.halt.${s.halt}`, s.halt ?? "");
+    const lines = lastLines(log);
+    const title = st?.shell && s.test ? tt("pop.cmdFailed", { cmd: s.test }) : `${stage}: ${why}`;
+    const ask = st?.shell && s.test
+      ? [tt("pop.fixCmd", { cmd: s.test, stage }), ...lines, tt("pop.fixPlease")].join("\n")
+      : [tt("pop.fixStage", { stage, why }), tt("pop.fixPlease")].join(" ");
+    const fail: Fail = { run, step: at, retry: retryable(s.halt, s.halt_step), title, lines, fix: fixPane(s.steps, at), ask };
+    notice(pane, "failed", { force: true, run: s.name, ref: run, fail });
+  }
+  /// Ulangi: "Jalanin ulang" from the stopped stage (FR-99 P3); the daemon builds the new run, nothing is typed here
+  async function popRetry(p: Popup) {
+    if (!p.fail) return;
+    const r = await call("harness.restart", { run: p.fail.run, from: p.fail.step }).catch((e) => ({ error: String(e?.message ?? e) }));
+    if (r?.error) return void say(r.error === "preflight" ? tOr(`hn.fix.${r.args?.check}`, tOr(`hn.check.${r.args?.check}`, r.args?.check)) : errText(r.error, r.args));
+    dropPop(p);
+    onRun(r);
+    backToTerminal();
+  }
+  /// the worker pane of the run, while an agent still runs there (not back at its shell, not a structured pane)
+  const fixOf = (p: Popup) => ((f) => (f !== undefined && meta[f] && !dead[f] && !meta[f].kind && !meta[f].ended && paneAgent(f) ? f : undefined))(p.fail?.fix);
+  /// Suruh <agent> benerin: into that pane's Rich Input, under anything already typed; the user sends it
+  async function popFix(p: Popup) {
+    const f = fixOf(p);
+    if (f === undefined || !p.fail) return;
+    if (rich && rich.pane !== f && rich.text.trim()) return void say(tt("pop.richBusy"));
+    dropPop(p);
+    jumpTo(f);
+    rich = { ...(rich?.pane === f ? rich : { pane: f }), text: appendDraft(rich?.pane === f ? rich.text : "", p.fail.ask) };
+    await tick();
+    document.querySelector<HTMLTextAreaElement>(".rich textarea")?.focus();
   }
   /// FR-73 manual: one agent pane in the folder, the task as its first prompt. If the agent isn't ready to take it,
   /// the task lands in Rich Input so nothing is lost.
@@ -3601,14 +3645,14 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /// `detail` = FR-84 reason shown only in the app; `force` skips the switches and `bell: false` skips the bell (harness
   /// banners keep their own switches, FR-74).
   const nst = newState();
-  function notice(pane: number | undefined, kind: NoticeKind, o: { detail?: string; force?: boolean; bell?: boolean; run?: string; ref?: string | number } = {}) {
+  function notice(pane: number | undefined, kind: NoticeKind, o: { detail?: string; force?: boolean; bell?: boolean; run?: string; ref?: string | number; fail?: Fail } = {}) {
     const m = pane === undefined ? undefined : meta[pane];
     const me = chatApp ? "chat" : "terminal";
     if (m && pane !== undefined && o.bell !== false) {
       note(pane, kind, o.detail, o.ref);
       // FR-128: only the window looked at shows a pop up (deliver); the banner below is for when none is
       const place = deliver({ me, seen, focused: seen, visible: onScreen(pane), sidebar, apps: [], muted: muteUntil * 1000 > Date.now() });
-      if (place === "popup" && (o.force || enabled(kind, notify)) && firstTime(pane, kind, o.ref)) pop(pane, kind, typeof o.ref === "string" ? o.ref : undefined);
+      if (place === "popup" && (o.force || enabled(kind, notify)) && firstTime(pane, kind, o.ref)) pop(pane, kind, typeof o.ref === "string" && !o.fail ? o.ref : undefined, o.fail);
     }
     if (seen || (!o.force && !enabled(kind, notify))) return;
     if (m && cfg?.values.profiles.find((p) => p.id === m.profile)?.notify === false && !o.force) return;
@@ -3683,8 +3727,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   // FR-128 pen 191/193: pop ups while a Gembala window is looked at but the event's pane isn't on screen (placeOf)
   let popups = $state<Popup[]>([]);
   let popId = 0;
-  function pop(pane: number, kind: NoticeKind, msg?: string) {
-    const p: Popup = { id: ++popId, pane, kind, at: Date.now(), msg, dur: kind === "done" ? lastWork[pane] : undefined };
+  function pop(pane: number, kind: NoticeKind, msg?: string, fail?: Fail) {
+    const p: Popup = { id: ++popId, pane, kind, at: Date.now(), msg, dur: kind === "done" ? lastWork[pane] : undefined, fail };
     // new ones go under the stack, so the ones already there never slide under the cursor; two messages are two pop ups
     popups = [...popups.filter((x) => x.pane !== pane || x.kind !== kind || x.msg !== msg), p];
     if (!KINDS[kind].waits) setTimeout(() => (popups = popups.filter((x) => x.id !== p.id)), 5000);
@@ -3694,7 +3738,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const dropPop = (p: Popup) => (popups = popups.filter((x) => x.id !== p.id));
   /// never leave focus on a pop up: Enter in the terminal must not answer one
   const backToTerminal = () => void (tab && tiles[tab.focus]?.focus());
-  const popText = (p: Popup) =>
+  const popText = (p: Popup): string =>
+    p.fail ? p.fail.title : // a command keeps its own case ("npm run e2e gagal")
     ((s) => s.charAt(0).toUpperCase() + s.slice(1))(
       p.kind === "done" && (p.dur || p.files)
         ? [tt("pop.done"), p.dur && p.dur >= 1000 ? ", " + ago(p.dur) : "", p.files ? ". " + tt("pop.files", { n: p.files }) : ""].join("")
@@ -5392,6 +5437,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     onanswer={(p, key) => void answerPane(p.pane, key).finally(backToTerminal)}
     onopen={(p) => (dropPop(p), chatApp && p.kind === "password" ? void showInTerminal(p.pane) : jumpTo(p.pane))}
     onapprove={(p) => void popSend(p, "msg.approve")} onreject={(p) => void popSend(p, "msg.reject")}
+    onretry={popRetry} onfix={(p) => void popFix(p)} fixAgent={(p) => ((f) => (f === undefined ? "" : agentLabel(f)))(fixOf(p))}
     onchanges={(p) => (dropPop(p), showChanges(p.pane), backToTerminal())} onclose={(p) => (dropPop(p), backToTerminal())} />
 </div>
 {#if __GEMBALA_DEBUG__}<span class="devtag" title={__GEMBALA_DEBUG__}>{__GEMBALA_DEBUG__}</span>{/if}

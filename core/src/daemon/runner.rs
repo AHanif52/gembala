@@ -562,6 +562,8 @@ fn snapshot(st: &State, l: &Live) -> Value {
         "halt": halt, "halt_step": halt_step, "round": l.run.round, "max_rounds": l.run.recipe.max_rounds, "steps": steps, "criteria": criteria, "trace": trace, "plan_unchanged": plan_unchanged,
         "accepted": l.run.accepted, "accepted_stale": accepted_stale,
         "panes": l.opened,
+        // FR-128 (TECH 77.3): a failed shell stage's pop up names the command
+        "test": l.test,
     })
 }
 
@@ -588,7 +590,6 @@ pub fn task_rows(st: &State) -> Vec<Value> {
 
 fn save(st: &State, l: &Live) {
     let mut v = snapshot(st, l);
-    v["test"] = json!(l.test);
     v["skip_shell"] = json!(l.skip_shell);
     let _ = config::write_atomic(&l.dir.join("run.json"), format!("{v}\n").as_bytes());
 }
