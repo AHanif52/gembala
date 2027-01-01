@@ -185,6 +185,20 @@
     isNew: boolean;
   };
   let form = $state<Form | null>(null);
+  // TECH 76.9 (pen 187): Gembala's Codex hooks, allowed once for every Codex pane (Chat and Terminal)
+  let codexHooks = $state("");
+  let codexErr = $state("");
+  $effect(() => {
+    if (form?.agent === "codex") call("codex.hooks", {}).then((r: { state: string }) => (codexHooks = r.state), () => {});
+  });
+  async function setCodexHooks(on: boolean) {
+    codexErr = "";
+    try {
+      codexHooks = (await call("codex.hooks", { on })).state;
+    } catch (e) {
+      codexErr = errText(e);
+    }
+  }
   let base = ""; // the form as it was opened or last saved: an untouched form follows config.toml
   const BUILTIN = ["shell", "claude", "codex", "opencode", "omp", "commandcode", "gemini", "agy"];
 
@@ -819,6 +833,7 @@
       </div>
         {/if}
       </section>
+      {#if form.agent === "codex"}{@render codexChat()}{/if}
     {:else}
       <h4>{t("set.prof.profileH")}</h4>
       <section>
@@ -857,6 +872,7 @@
         <input type="checkbox" role="switch" bind:checked={form.notify} aria-label={t("set.prof.notify")} />
       </div>
       </section>
+      {#if form.agent === "codex"}{@render codexChat()}{/if}
       <h4>{t("set.prof.dangerH")}</h4>
       <section>
         <div class="row">
@@ -872,6 +888,22 @@
       </span>
     </div>
   {/if}
+{/snippet}
+
+{#snippet codexChat()}
+  <h4>Gembala Chat</h4>
+  <section>
+    <div class="row">
+      <span class="grow">{t("set.prof.codexHooks")}<small>{t("set.prof.codexHooksSub")}</small></span>
+      {#if codexHooks === "on"}
+        <span class="ok">✓ {t("set.prof.codexHooksOn")}</span>
+        <button class="mini danger" onclick={() => setCodexHooks(false)}>{t("set.prof.codexHooksOff")}</button>
+      {:else if codexHooks}
+        <button class="mini pri" onclick={() => setCodexHooks(true)}>{t("chat.codexAllow")}</button>
+      {/if}
+    </div>
+  </section>
+  <p class="note">{codexErr || t("set.prof.codexHooksNote")}</p>
 {/snippet}
 
 {#snippet caps(text: string)}

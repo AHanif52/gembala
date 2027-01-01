@@ -696,9 +696,11 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
                 ("send" | "reply" | "wait" | "read" | "status" | "token" | "addons" | "close" | "report" | "usage" | "cancel" | "edit" | "handoff", Some(me)) => pane_method_connected(&st, me, method, p, Some(r.get_ref())),
                 // "start" = Claude SessionStart: session id, its owner, and idle status (except a compact mid-turn)
                 ("hook", Some(me)) => match p["status"].as_str().and_then(|x| {
-                    ["idle", "working", "blocked", "done", "start", "substart", "substop"].into_iter().find(|s| *s == x)
+                    ["idle", "working", "blocked", "done", "start", "substart", "substop", "chat"].into_iter().find(|s| *s == x)
                         .or_else(|| if p["agent"].as_str() == Some("agy") { match x { "authenticating" => Some("authenticating"), "initializing" => Some("initializing"), _ => None } } else { None })
                 }) {
+                    // TECH 76.9: the row went into the chat log above; nothing else changes
+                    Some("chat") => Ok(json!({})),
                     // FR-101 item 1: a subagent started or ended; only the count changes, not the pane status
                     Some(status @ ("substart" | "substop")) => {
                         if let Some(pane) = st.panes.lock().unwrap().get(&me) {
@@ -1245,6 +1247,27 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
             // FR-121: Gembala Chat doesn't keep a layout of its own; it reloads Terminal's on this
             ui_pane_event(st, "layout.saved", json!({}));
             Ok(json!({}))
+        }
+        // TECH 76.9: Gembala's Codex hooks for Gembala Chat. `on: true` = the user allowed them once: Codex gives their
+        // hashes (`hooks/list`), kept in Gembala's config; `on: false` = taken back. The answer says where it stands.
+        "codex.hooks" => {
+            let cfg = config::path();
+            let set = |k: &str, v: Value| config::set(&cfg, "codex", k, &v).map_err(|_| "io");
+            match p["on"].as_bool() {
+                Some(true) => {
+                    let hashes = codex_hook_hashes(st).ok_or("codex_hooks_unavailable")?;
+                    set("hooks_trusted", json!(hashes))?;
+                    set("hooks_exe", json!(st.hooks.exe))?;
+                    reload_config(st);
+                }
+                Some(false) => {
+                    set("hooks_trusted", json!([]))?;
+                    reload_config(st);
+                }
+                None => {}
+            }
+            let v = st.config.lock().unwrap()["values"]["codex"].clone();
+            Ok(json!({"state": codex_hooks_state(&v, &st.hooks.exe).0}))
         }
         "agents.detect" => {
             // FR-28: hasil tersimpan; "Periksa ulang" = refresh
@@ -4322,6 +4345,27 @@ fn write_hook_files(h: &profile::Hooks) {
 }
 
 /// Reload config; broken file = last valid values stay, errors updated. Every UI is told.
+/// TECH 76.9: `off` (never allowed or taken back), `on` with the hashes, or `stale`: allowed for another `gembala`
+fn codex_hooks_state(v: &Value, exe: &str) -> (&'static str, Option<Vec<String>>) {
+    let h: Vec<String> = v["hooks_trusted"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
+    let hex = |s: &String| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if h.is_empty() {
+        ("off", None)
+    } else if v["hooks_exe"] == exe && h.len() == 3 && h.iter().all(hex) {
+        ("on", Some(h))
+    } else {
+        ("stale", None)
+    }
+}
+
+/// `codex app-server` `hooks/list` with Gembala's hooks given the way a pane gets them; nothing runs, no turn is spent
+fn codex_hook_hashes(st: &State) -> Option<Vec<String>> {
+    let path = st.agents.lock().unwrap().as_array().and_then(|a| a.iter().find(|a| a["agent"] == "codex" && a["installed"] == true)).and_then(|a| a["path"].as_str()).unwrap_or("codex").to_owned();
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+    let list = models::codex_call(&path, &profile::codex_hooks(&st.hooks.exe, None), "hooks/list", json!({"cwds": [home]}))?;
+    profile::codex_hook_hashes(&list["result"])
+}
+
 fn reload_config(st: &State) {
     let path = config::path();
     let text = std::fs::read_to_string(&path).ok();
@@ -4338,7 +4382,11 @@ fn reload_config(st: &State) {
         }
         *st.profiles.lock().unwrap() = c.profiles;
         *st.accounts.lock().unwrap() = c.accounts;
-        *st.addons.lock().unwrap() = c.addons;
+        let mut addons = c.addons;
+        if let (_, Some(h)) = codex_hooks_state(&values["codex"], &st.hooks.exe) {
+            addons.codex_hooks = profile::codex_hooks(&st.hooks.exe, Some(&h));
+        }
+        *st.addons.lock().unwrap() = addons;
     }
     let errors: Vec<Value> = c.errors.iter().map(crate::diag::Diag::json).collect();
     *cur = json!({"values": values, "errors": errors, "path": path.to_string_lossy()});
@@ -4921,6 +4969,43 @@ pub fn rundir_override() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TECH 76.9 against the installed Codex (spends one short turn): the hashes `hooks/list` gives make Codex run
+    /// every Gembala hook. `GEMBALA_CODEX_LIVE=<scratch dir>`; a fake `gembala` there writes what each hook got.
+    #[test]
+    #[ignore]
+    fn codex_runs_the_hooks_it_was_told_to_trust() {
+        let dir = std::path::PathBuf::from(std::env::var("GEMBALA_CODEX_LIVE").unwrap());
+        let exe = dir.join("fake gembala");
+        std::fs::write(&exe, "#!/bin/sh\ncat > \"$(dirname \"$0\")/got-$3-$$.json\"\n").unwrap();
+        std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let exe = exe.to_string_lossy().into_owned();
+        let list = models::codex_call("codex", &profile::codex_hooks(&exe, None), "hooks/list", json!({"cwds": [dir]})).unwrap();
+        let h = profile::codex_hook_hashes(&list["result"]).unwrap();
+        let out = std::process::Command::new("codex")
+            .arg("exec").args(profile::codex_hooks(&exe, Some(&h))).args(["-m", "gpt-6-luna", "-s", "read-only", "--skip-git-repo-check", "-C"]).arg(&dir)
+            .arg("Run ls in this folder, then reply with the word halo.")
+            .stdin(std::process::Stdio::null()).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let got: Vec<String> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| n.starts_with("got-")).collect();
+        for ev in ["prompt", "tool"] {
+            assert!(got.iter().any(|n| n.starts_with(&format!("got-{ev}-"))), "{ev} missing: {got:?}");
+        }
+    }
+
+    #[test]
+    fn codex_hooks_state_needs_every_hash_for_this_gembala() {
+        let h: Vec<String> = (0..3).map(|_| "a".repeat(64)).collect();
+        assert_eq!(codex_hooks_state(&json!({}), "/g"), ("off", None));
+        assert_eq!(codex_hooks_state(&json!({"hooks_trusted": [], "hooks_exe": "/g"}), "/g"), ("off", None));
+        assert_eq!(codex_hooks_state(&json!({"hooks_trusted": h, "hooks_exe": "/g"}), "/g"), ("on", Some(h.clone())));
+        // another `gembala` = other hashes: asked again
+        assert_eq!(codex_hooks_state(&json!({"hooks_trusted": h, "hooks_exe": "/old"}), "/g").0, "stale");
+        // never anything but hex into Codex's flags
+        let bad = [&h[..2], &["a\"}".to_string()]].concat();
+        assert_eq!(codex_hooks_state(&json!({"hooks_trusted": bad, "hooks_exe": "/g"}), "/g").0, "stale");
+    }
+
 
     #[test]
     fn fr106_alias_sesi() {

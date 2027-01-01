@@ -149,7 +149,7 @@ fn hook(args: &[String]) -> ExitCode {
     let mut payload = args.get(2).cloned().unwrap_or_default();
     // Claude's hook input is on stdin; omp's plugin passes a lone `-` for the same reason (its answer would otherwise
     // sit in the process arguments)
-    if agent == "claude" || payload == "-" {
+    if agent == "claude" || (agent == "codex" && event != "notify") || payload == "-" {
         use std::io::Read;
         payload.clear();
         let _ = std::io::stdin().take(64 * 1024).read_to_string(&mut payload);
@@ -166,7 +166,7 @@ fn hook(args: &[String]) -> ExitCode {
     let json = || serde_json::from_str::<serde_json::Value>(&payload).unwrap_or_default();
     let session = match agent.as_str() {
         "codex" => json()["thread-id"].as_str().map(String::from),
-        "opencode" => Some(payload.trim().to_string()).filter(|p| !p.is_empty()),
+        "opencode" if event != "chat" => Some(payload.trim().to_string()).filter(|p| !p.is_empty()),
         // FR-61: Claude `session_id` in every event, `source` in SessionStart; account folder from the hook process env
         "claude" | "commandcode" => json()["session_id"].as_str().map(String::from),
         _ => None,

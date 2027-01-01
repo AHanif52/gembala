@@ -270,6 +270,10 @@ pub fn hook_status(agent: &str, event: &str, payload: &str) -> Option<&'static s
         ("commandcode", "busy") => "working",
         ("commandcode", "end") => "done",
         ("commandcode", "permission") => "blocked",
+        // TECH 76.9: a conversation row only (Gembala Chat), no status change. Codex's status stays read from its screen
+        // (`pane.screen`), so nothing a hook says can leave it `blocked` after a dialog was refused or left with Esc; the turn's
+        // end stays with `notify` (done, reply, and the answer in Gembala Chat, allowed or not)
+        ("opencode", "chat") | ("codex", "prompt" | "tool") => "chat",
         _ => return None,
     })
 }
@@ -292,7 +296,17 @@ pub fn hook_last(agent: &str, payload: &str) -> Option<String> {
 /// FR-121 (TECH 76.7): one row of a Claude pane's conversation for Gembala Chat, from the hook input itself (never a
 /// transcript, SEC-15). Text is clipped here, redacted by the daemon. `None` = the event adds nothing to the chat.
 pub fn hook_chat(agent: &str, event: &str, payload: &str) -> Option<Value> {
-    if agent != "claude" {
+    if agent == "opencode" && event == "chat" {
+        return opencode_chat(&serde_json::from_str(payload).ok()?);
+    }
+    // Codex's hook input has Claude's shape (checked with codex 0.172: same event and tool fields); its answer comes from
+    // `notify`, the one Codex hook that needs no approval
+    if agent == "codex" && event == "notify" {
+        let v: Value = serde_json::from_str(payload).ok()?;
+        let t = v["last-assistant-message"].as_str().filter(|t| !t.trim().is_empty())?;
+        return Some(json!({"who": "agent", "text": clip(t, 8000)}));
+    }
+    if agent != "claude" && agent != "codex" {
         return None;
     }
     let v: Value = serde_json::from_str(payload).ok()?;
@@ -301,7 +315,7 @@ pub fn hook_chat(agent: &str, event: &str, payload: &str) -> Option<Value> {
         ("prompt", _) => json!({"who": "me", "text": clip(s("prompt"), 8000)}),
         ("tool", "PreToolUse") => json!({"who": "tool", "id": v["tool_use_id"], "tool": v["tool_name"], "text": tool_what(&v["tool_input"]), "diff": tool_diff(s("tool_name"), &v["tool_input"])}),
         // what a file held isn't kept: Claude's own screen only says how many lines it read, and redaction can't know every format
-        ("tool", "PostToolUse") if matches!(s("tool_name"), "Read" | "NotebookRead" | "Grep") => json!({"who": "tool_end", "id": v["tool_use_id"], "ok": true, "text": ""}),
+        ("tool", "PostToolUse") if QUIET.contains(&s("tool_name")) => json!({"who": "tool_end", "id": v["tool_use_id"], "ok": true, "text": ""}),
         ("tool", "PostToolUse") => json!({"who": "tool_end", "id": v["tool_use_id"], "ok": true, "text": clip(&brief(&v["tool_response"]), 600)}),
         ("toolfail", _) => json!({"who": "tool_end", "id": v["tool_use_id"], "ok": false, "text": clip(s("error"), 600)}),
         ("stop", "Stop") if !s("last_assistant_message").trim().is_empty() => json!({"who": "agent", "text": clip(s("last_assistant_message"), 8000)}),
@@ -313,6 +327,72 @@ pub fn hook_chat(agent: &str, event: &str, payload: &str) -> Option<Value> {
     };
     Some(row)
 }
+
+/// TECH 76.9: Codex hooks for Gembala Chat: (Codex event, its name in the trust key, `gembala hook codex <event>`)
+const CODEX_HOOKS: [(&str, &str, &str); 3] = [
+    ("UserPromptSubmit", "user_prompt_submit", "prompt"),
+    ("PreToolUse", "pre_tool_use", "tool"),
+    ("PostToolUse", "post_tool_use", "tool"),
+];
+
+/// TECH 76.9: `-c` flags adding Gembala's hooks to Codex. Codex never runs a hook nobody trusted, so the user's one-time
+/// approval comes along inline: `hashes` (hex, `CODEX_HOOKS` order) as `hooks.state`; ~/.codex is never written. A
+/// dotted key can't carry the trust key (its `config.toml` dot splits it), an inline table can. `None` = the hooks
+/// alone, to ask Codex their hashes (`hooks/list`).
+pub fn codex_hooks(exe: &str, hashes: Option<&[String]>) -> Vec<String> {
+    let mut out = Vec::new();
+    for (event, _, ours) in CODEX_HOOKS {
+        let cmd = json!(format!("{} hook codex {ours}", q(exe)));
+        out.extend(["-c".to_string(), format!("hooks.{event}=[{{hooks=[{{type=\"command\",command={cmd}}}]}}]")]);
+    }
+    if let Some(h) = hashes {
+        let state: Vec<String> = CODEX_HOOKS
+            .iter()
+            .zip(h)
+            .map(|((_, key, _), hash)| format!("{}={{trusted_hash={}}}", json!(format!("/<session-flags>/config.toml:{key}:0:0")), json!(format!("sha256:{hash}"))))
+            .collect();
+        out.extend(["-c".to_string(), format!("hooks.state={{{}}}", state.join(","))]);
+    }
+    out
+}
+
+/// The hashes of Gembala's hooks in a `hooks/list` answer, `CODEX_HOOKS` order, hex only; `None` = one is missing
+pub fn codex_hook_hashes(list: &Value) -> Option<Vec<String>> {
+    let hooks: Vec<&Value> = list["data"].as_array()?.iter().flat_map(|d| d["hooks"].as_array().into_iter().flatten()).collect();
+    CODEX_HOOKS
+        .iter()
+        .map(|(_, key, _)| {
+            let k = format!("/<session-flags>/config.toml:{key}:0:0");
+            let h = hooks.iter().find(|x| x["key"] == k.as_str())?["currentHash"].as_str()?.strip_prefix("sha256:")?;
+            (h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())).then(|| h.to_string())
+        })
+        .collect()
+}
+
+/// TECH 76.9: OpenCode's plugin sends its own message parts; names become Claude's so the same step and diff views apply
+fn opencode_chat(v: &Value) -> Option<Value> {
+    let s = |k: &str| v[k].as_str().unwrap_or_default();
+    let i = &v["input"];
+    let (tool, input) = match s("tool") {
+        "edit" => ("Edit", json!({"file_path": i["filePath"], "old_string": i["oldString"], "new_string": i["newString"]})),
+        "write" => ("Write", json!({"file_path": i["filePath"], "content": i["content"]})),
+        "read" => ("Read", json!({"file_path": i["filePath"]})),
+        "grep" => ("Grep", i.clone()),
+        t => (t, i.clone()),
+    };
+    Some(match s("kind") {
+        "prompt" => json!({"who": "me", "text": clip(s("text"), 8000)}),
+        "text" => json!({"who": "agent", "text": clip(s("text"), 8000)}),
+        "tool" => json!({"who": "tool", "id": v["id"], "tool": tool, "text": tool_what(&input), "diff": tool_diff(tool, &input)}),
+        // what a file holds isn't kept, same as Claude's Read and Grep
+        "tool_end" if QUIET.contains(&tool) => json!({"who": "tool_end", "id": v["id"], "ok": v["ok"].as_bool() == Some(true), "text": ""}),
+        "tool_end" => json!({"who": "tool_end", "id": v["id"], "ok": v["ok"].as_bool() == Some(true), "text": clip(s("output"), 600)}),
+        _ => return None,
+    })
+}
+
+/// Steps whose result is what files hold: only that they ran is kept (SEC-15: redaction can't know every format)
+const QUIET: [&str; 3] = ["Read", "NotebookRead", "Grep"];
 
 fn clip(t: &str, n: usize) -> String {
     t.chars().take(n).collect()
@@ -767,16 +847,40 @@ pub fn hook_files(h: &Hooks) -> Vec<(&'static str, String)> {
 
 /// OpenCode plugin: pane status (FR-4). Child sessions (`task` subagents) only pass on permissions/questions: their idle isn't the
 /// end of the pane's turn. Any status other than `idle` (busy, retry) = working. Pattern from the herdr/Warp plugins (5 Nov 2026).
-const OPENCODE_HOOK: &str = r#"// made by Gembala; pane status (FR-4)
-import { execFile } from "node:child_process";
+const OPENCODE_HOOK: &str = r#"// made by Gembala; pane status (FR-4) and the conversation for Gembala Chat (TECH 76.9)
+import { execFile, spawn } from "node:child_process";
 const hook = (s, id) => execFile(__EXE__, ["hook", "opencode", s, String(id ?? "")], () => {});
-const child = new Set();
+// a chat row goes on stdin (`-`), never in the process arguments
+const chat = (row) => {
+  const c = spawn(__EXE__, ["hook", "opencode", "chat", "-"], { stdio: ["pipe", "ignore", "ignore"] });
+  c.on("error", () => {});
+  c.stdin.on("error", () => {});
+  c.stdin.end(JSON.stringify(row));
+};
+const child = new Set(), roles = new Map(), sent = new Set();
+const once = (k) => !sent.has(k) && sent.add(k);
+// each text is cut on its own (`gembala hook` reads 64 KB): a cut JSON would drop the whole row
+const cut = (v, n) => (typeof v === "string" ? v.slice(0, n) : v);
+const args = (o) => Object.fromEntries(Object.entries(o ?? {}).map(([k, v]) => [k, cut(v, 12000)]));
+const part = (pt) => {
+  const role = roles.get(pt.messageID);
+  if (pt.type === "text" && !pt.synthetic && pt.text?.trim()) {
+    if (role === "user" && once(pt.id)) chat({ kind: "prompt", text: cut(pt.text, 8000) });
+    else if (role === "assistant" && pt.time?.end && once(pt.id)) chat({ kind: "text", text: cut(pt.text, 8000) });
+  } else if (pt.type === "tool") {
+    const s = pt.state ?? {}, done = s.status === "completed" || s.status === "error";
+    if ((s.status === "running" || done) && once(pt.id + ":start")) chat({ kind: "tool", id: pt.callID, tool: pt.tool, input: args(s.input) });
+    if (done && once(pt.id + ":end")) chat({ kind: "tool_end", id: pt.callID, tool: pt.tool, ok: s.status === "completed", output: String((s.status === "completed" ? s.output : s.error) ?? "").slice(0, 4000) });
+  }
+};
 export const Gembala = async () => ({
   event: async ({ event }) => {
     const t = event.type, p = event.properties ?? {};
     if (p.info?.id && p.info.parentID) child.add(p.info.id);
     // FR-68: resume exactly this session; child sessions don't replace the pane session
     const sub = child.has(p.sessionID), id = sub ? "" : p.sessionID;
+    if (!sub && t === "message.updated" && p.info?.id) roles.set(p.info.id, p.info.role);
+    if (!sub && t === "message.part.updated" && p.part) part(p.part);
     if (t === "question.asked" || (t.startsWith("permission.") && t !== "permission.replied")) hook("permission", id);
     else if (t === "permission.replied" || t === "question.replied" || t === "question.rejected") hook("busy", id);
     else if (sub) return;
@@ -1535,6 +1639,72 @@ mod tests {
     /// FR-121 (TECH 76.7): Claude hook inputs become chat rows: prompt, a step and its end (ok or failed), the answer;
     /// events without a row, other agents and an empty answer give none
     #[test]
+    fn codex_hooks_carry_the_approval_inline() {
+        let exe = "/Apps/Gem bala/gembala";
+        let bare = codex_hooks(exe, None);
+        assert_eq!(bare.len(), 6);
+        // each `-c` value is a TOML `key = value`, the command keeps the quoted path
+        for v in bare.iter().skip(1).step_by(2) {
+            let doc: toml_edit::DocumentMut = v.parse().unwrap_or_else(|e| panic!("{v}: {e}"));
+            let (ev, item) = doc["hooks"].as_table().unwrap().iter().next().unwrap();
+            let cmd = item.as_array().unwrap().get(0).unwrap().as_inline_table().unwrap()["hooks"].as_array().unwrap().get(0).unwrap().as_inline_table().unwrap()["command"].as_str().unwrap().to_string();
+            assert!(cmd.starts_with("'/Apps/Gem bala/gembala' hook codex "), "{ev}: {cmd}");
+        }
+        let h: Vec<String> = (0..3).map(|i| format!("{i}").repeat(64)).collect();
+        let full = codex_hooks(exe, Some(&h));
+        assert_eq!(&full[..6], &bare[..]);
+        let doc: toml_edit::DocumentMut = full[7].parse().unwrap();
+        let state = doc["hooks"]["state"].as_inline_table().unwrap();
+        assert_eq!(state["/<session-flags>/config.toml:post_tool_use:0:0"].as_inline_table().unwrap()["trusted_hash"].as_str(), Some(format!("sha256:{}", "2".repeat(64)).as_str()));
+        // the hashes come back in the same order from a `hooks/list` answer; the user's own hooks are left out
+        let ours: Vec<Value> = ["user_prompt_submit", "pre_tool_use", "post_tool_use"]
+            .iter()
+            .zip(&h)
+            .map(|(k, x)| json!({"key": format!("/<session-flags>/config.toml:{k}:0:0"), "currentHash": format!("sha256:{x}")}))
+            .collect();
+        let list = json!({"data": [{"hooks": [{"key": "/u/.codex/hooks.json:stop:0:0", "currentHash": format!("sha256:{}", "f".repeat(64))}]}, {"hooks": ours}]});
+        assert_eq!(codex_hook_hashes(&list), Some(h));
+        assert_eq!(codex_hook_hashes(&json!({"data": [{"hooks": []}]})), None);
+        let odd = json!({"data": [{"hooks": [{"key": "/<session-flags>/config.toml:user_prompt_submit:0:0", "currentHash": "sha256:x\"}"}]}]});
+        assert_eq!(codex_hook_hashes(&odd), None);
+    }
+
+    /// payloads written by codex 0.172's hooks (spike 1 Jan 2027), trimmed
+    #[test]
+    fn hook_chat_rows_from_codex_hooks() {
+        let row = |ev: &str, p: &str| hook_chat("codex", ev, p).unwrap_or_default();
+        assert_eq!(row("prompt", r#"{"hook_event_name":"UserPromptSubmit","prompt":"Run ls, then reply halo."}"#), json!({"who":"me","text":"Run ls, then reply halo."}));
+        let pre = row("tool", r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rtk ls"},"tool_use_id":"exec-3cc9"}"#);
+        assert_eq!((pre["tool"].as_str(), pre["text"].as_str(), pre["id"].as_str()), (Some("Bash"), Some("rtk ls"), Some("exec-3cc9")));
+        let post = row("tool", r#"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"rtk ls"},"tool_response":"gem/\nlog/\n","tool_use_id":"exec-3cc9"}"#);
+        assert_eq!(post, json!({"who":"tool_end","id":"exec-3cc9","ok":true,"text":"gem/\nlog/\n"}));
+        // the answer: from `notify`, with or without the hooks
+        assert_eq!(row("notify", r#"{"type":"agent-turn-complete","last-assistant-message":"halo"}"#), json!({"who":"agent","text":"halo"}));
+        assert!(hook_chat("codex", "notify", r#"{"type":"agent-turn-complete","last-assistant-message":" "}"#).is_none());
+        // rows only: the status is read from Codex's screen, a refused dialog can't leave the pane `blocked`
+        assert_eq!((hook_status("codex", "prompt", ""), hook_status("codex", "tool", ""), hook_status("codex", "permission", "")), (Some("chat"), Some("chat"), None));
+    }
+
+    #[test]
+    fn hook_chat_rows_from_opencode_plugin() {
+        let row = |p: Value| hook_chat("opencode", "chat", &p.to_string()).unwrap_or_default();
+        assert_eq!(hook_status("opencode", "chat", ""), Some("chat"));
+        assert_eq!(row(json!({"kind":"prompt","text":"benerin tes"})), json!({"who":"me","text":"benerin tes"}));
+        assert_eq!(row(json!({"kind":"text","text":"halo"})), json!({"who":"agent","text":"halo"}));
+        let ls = row(json!({"kind":"tool","id":"call_1","tool":"bash","input":{"command":"ls"}}));
+        assert_eq!((ls["who"].as_str(), ls["tool"].as_str(), ls["text"].as_str()), (Some("tool"), Some("bash"), Some("ls")));
+        let edit = row(json!({"kind":"tool","id":"call_2","tool":"edit","input":{"filePath":"/a/b.rs","oldString":"x < 1","newString":"x <= 1"}}));
+        assert_eq!((edit["tool"].as_str(), edit["text"].as_str()), (Some("Edit"), Some("/a/b.rs")));
+        assert_eq!(edit["diff"], json!({"file":"/a/b.rs","old":"x < 1","new":"x <= 1"}));
+        assert_eq!(row(json!({"kind":"tool_end","id":"call_1","tool":"bash","ok":true,"output":"a.rs\n"})), json!({"who":"tool_end","id":"call_1","ok":true,"text":"a.rs\n"}));
+        // what a file holds isn't kept: read and grep results
+        assert_eq!(row(json!({"kind":"tool_end","id":"call_3","tool":"read","ok":true,"output":"SECRET=1"}))["text"], "");
+        assert_eq!(row(json!({"kind":"tool_end","id":"call_4","tool":"grep","ok":true,"output":".env:1: SECRET=1"}))["text"], "");
+        assert_eq!(row(json!({"kind":"tool","id":"call_4","tool":"grep","input":{"pattern":"SECRET"}}))["tool"], "Grep");
+        assert!(hook_chat("opencode", "idle", "ses_1").is_none());
+    }
+
+    #[test]
     fn hook_chat_rows_from_claude_hooks() {
         let row = |ev: &str, p: &str| hook_chat("claude", ev, p).unwrap_or_default();
         assert_eq!(row("prompt", r#"{"hook_event_name":"UserPromptSubmit","prompt":"benerin tes"}"#), json!({"who":"me","text":"benerin tes"}));
@@ -1560,7 +1730,7 @@ mod tests {
         assert_eq!(hook_chat("claude", "substop", r#"{"hook_event_name":"SubagentStop","agent_type":"","last_assistant_message":"Silent."}"#), None);
         assert_eq!(row("substop", r#"{"hook_event_name":"SubagentStop","agent_type":"Explore","last_assistant_message":"ada"}"#)["tool"], "Explore");
         assert_eq!(hook_chat("claude", "notify",r#"{"hook_event_name":"Notification"}"#), None);
-        assert_eq!(hook_chat("codex", "prompt", r#"{"prompt":"x"}"#), None);
+        assert_eq!(hook_chat("omp", "prompt", r#"{"prompt":"x"}"#), None);
         assert_eq!(hook_status("claude", "toolfail", ""), Some("working"));
     }
 
