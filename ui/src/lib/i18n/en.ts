@@ -1516,6 +1516,7 @@ export default {
   "tray.mute": "Quiet for 1 hour",
   "tray.mutedUntil": "Quiet until {time} · turn back on",
   "tray.open": "Open Gembala",
+  "tray.rest": "{n} more waiting in Gembala",
   "bell.empty": "Nothing yet. It shows up here when an agent needs permission or is done.",
   "chip.more": "More",
   "chip.copyCwd": "Copy folder",

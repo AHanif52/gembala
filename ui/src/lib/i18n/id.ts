@@ -1502,6 +1502,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "tray.mute": "Diemin 1 jam",
   "tray.mutedUntil": "Diem sampai {time} · nyalain lagi",
   "tray.open": "Buka Gembala",
+  "tray.rest": "{n} lainnya nunggu di Gembala",
   "bell.empty": "Belum ada kabar. Nanti muncul di sini kalau agent butuh izin atau udah kelar.",
   "chip.more": "Lainnya",
   "chip.copyCwd": "Salin folder",

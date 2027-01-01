@@ -239,3 +239,7 @@ export function deliver(o: {
   if (o.focused || o.muted) return "none";
   return bannerApp(o.opens, o.last, o.apps) === o.me ? "banner" : "none";
 }
+
+/// FR-128 pen 195: the panel adds up to the icon's number. It answers waiting panes and messages itself; the rest of
+/// what the strip counts (an agent asking to open one, a recipe stage, a cut-off agent…) is one "N lainnya" line.
+export const trayRest = (total: number, shown: number) => Math.max(0, total - shown);

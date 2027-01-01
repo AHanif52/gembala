@@ -9,7 +9,7 @@
   import { call } from "$lib/daemon";
   import { resolveLang } from "$lib/i18n";
   import { i18n, loc, t } from "$lib/i18n/state.svelte";
-  import { blockedKind, popChoices, popQuick, popReady, wordKey, type PopDialog } from "$lib/notice";
+  import { blockedKind, popChoices, popQuick, popReady, trayRest, wordKey, type PopDialog } from "$lib/notice";
   import "$lib/theme.css";
 
   type Info = { status?: string; title?: string; pane_name?: string; agent?: string; reason?: string; status_at?: number; password?: boolean };
@@ -17,6 +17,10 @@
   let infos = $state<Record<number, Info>>({});
   let dialogs = $state<Record<number, Dlg>>({});
   let failed = $state(0);
+  /// messages waiting for your OK (FR-12), whole, and the icon's number the panel adds up to
+  let msgs = $state<{ id: string; from: string; to: string; body: string }[]>([]);
+  let total = $state(0);
+  let loadSeq = 0;
   let muteUntil = $state(0);
   let now = $state(Date.now());
   let movedAt = $state(0);
@@ -36,8 +40,11 @@
   };
   const kindOf = (p: number) => (infos[p].password || dialogs[p]?.password ? "password" : blockedKind(infos[p].reason));
   const muted = $derived(muteUntil * 1000 > now);
+  const rest = $derived(trayRest(total, waiting.length + msgs.length));
+  const sig = () => [...waiting.map((p) => `${p}:${dialogs[p]?.seq}`), ...msgs.map((m) => m.id)].join();
 
   async function load() {
+    const my = ++loadSeq; // two loads can overlap: only the newest one is kept
     try {
       const list: number[] = await call("pane.list");
       const got: Record<number, Info> = await call("pane.infos", { panes: list });
@@ -45,14 +52,22 @@
       for (const p of list) if (got[p]) next[p] = got[p];
       const blocked = list.filter((p) => next[p].status === "blocked");
       const d = blocked.length ? ((await call("pane.dialogs", { panes: blocked }))?.panes ?? {}) : {};
-      const notes: { kind: string; seen: boolean }[] = await call("notes.list").catch(() => []);
-      const before = waiting.map((p) => `${p}:${dialogs[p]?.seq}`).join();
+      const [notes, m, info, n] = await Promise.all([
+        call("notes.list").catch(() => []) as Promise<{ kind: string; seen: boolean }[]>,
+        call("msg.list").catch(() => null),
+        call("daemon.info").catch(() => null),
+        invoke<number>("tray_count").catch(() => 0),
+      ]);
+      if (my !== loadSeq) return;
+      const before = sig();
       infos = next;
       dialogs = d;
-      failed = notes.filter((n) => n.kind === "failed" && !n.seen).length;
-      muteUntil = (await call("daemon.info"))?.mute_until ?? 0;
+      msgs = (m?.pending ?? []).filter((x: any) => x.body).map((x: any) => ({ id: x.id, from: x.from, to: x.to, body: x.body }));
+      failed = notes.filter((x) => x.kind === "failed" && !x.seen).length;
+      muteUntil = info?.mute_until ?? 0;
+      total = n;
       // the list under the cursor moved: answer buttons wait a moment (popReady)
-      if (waiting.map((p) => `${p}:${dialogs[p]?.seq}`).join() !== before) movedAt = Date.now();
+      if (sig() !== before) movedAt = Date.now();
       err = "";
     } catch (e) {
       err = String(e);
@@ -62,6 +77,7 @@
   const open = (pane?: number) => void invoke("tray_open", pane === undefined ? {} : { pane });
   const answer = (p: number, key: string) => go(() => void call("pane.answer", { pane: p, key, seq: dialogs[p]?.seq }).then(load, (e) => (err = String(e))));
   const mute = (until: number) => void call("notify.mute", { until }).then(load, () => {});
+  const send = (id: string, method: "msg.approve" | "msg.reject") => go(() => void call(method, { id }).then(load, (e) => (err = String(e))));
 
   onMount(() => {
     void Promise.all([call("config.get"), invoke<string[]>("system_lang").catch(() => [])]).then(
@@ -74,16 +90,27 @@
     };
     void call("config.get").then(theme, () => {});
     void load();
+    const shown = () => document.visibilityState === "visible";
     const un = listen<any>("daemon", ({ payload }) => {
       const e = payload?.event;
-      if (e === "pane.status" || e === "notes.changed" || e === "notify.mute") void load();
+      // hidden, it waits: showing it again reloads (visibilitychange)
+      if (shown() && (e === "pane.status" || e === "notes.changed" || e === "notify.mute" || e === "msg.event")) void load();
       if (e === "config.changed") theme(payload.params);
     });
+    const unCount = listen<number>("tray-count", ({ payload }) => void (total = payload));
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && void invoke("tray_close");
+    window.addEventListener("keydown", esc);
     // the window is hidden, not closed: refresh when it shows again, and the clock while it's up
     const vis = () => document.visibilityState === "visible" && void load();
     document.addEventListener("visibilitychange", vis);
     const tick = setInterval(() => (now = Date.now()), 15_000);
-    return () => (un.then((f) => f()), document.removeEventListener("visibilitychange", vis), clearInterval(tick));
+    return () => (
+      un.then((f) => f()),
+      unCount.then((f) => f()),
+      window.removeEventListener("keydown", esc),
+      document.removeEventListener("visibilitychange", vis),
+      clearInterval(tick)
+    );
   });
 </script>
 
@@ -123,9 +150,28 @@
           {/if}
         </div>
       </div>
-    {:else}
-      <p class="empty">{t("tray.none")}</p>
     {/each}
+
+    {#each msgs as m (m.id)}
+      <div class="card wait">
+        <div class="top">
+          <AgentBox dot="approve" big />
+          <span class="txt"><b>{t("pop.msgFromTo", { from: m.from, to: m.to })}</b><small>{t("notice.approve")}</small></span>
+        </div>
+        <blockquote class="box msg">{m.body}</blockquote>
+        <div class="acts">
+          <span class="grow"></span>
+          <button class="btn" onclick={() => send(m.id, "msg.reject")}>{t("msg.reject")}</button>
+          <button class="btn pri" onclick={() => send(m.id, "msg.approve")}>{t("pop.send")}</button>
+        </div>
+      </div>
+    {/each}
+
+    {#if rest}
+      <button class="more" onclick={() => open()}>{t("tray.rest", { n: rest })}</button>
+    {:else if !waiting.length && !msgs.length}
+      <p class="empty">{t("tray.none")}</p>
+    {/if}
 
     {#if others.length}
       <div class="list">
@@ -266,6 +312,19 @@
     font: 12px ui-monospace, monospace;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+  .box.msg {
+    font: inherit;
+  }
+  .more {
+    padding: 10px 12px;
+    border: 1px dashed color-mix(in srgb, var(--dot-amber) 45%, var(--line));
+    border-radius: 10px;
+    background: none;
+    color: var(--fg);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
   }
   .q {
     margin: 0;

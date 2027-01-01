@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { KINDS, awayLanes, bannerApp, deliver, blockedKind, clear, enabled, newState, noteGroups, placeOf, plan, popChoices, popQuick, popReady, rowMark, stillOpen, settle, soundOn, where } from "./notice.ts";
+import { KINDS, trayRest, awayLanes, bannerApp, deliver, blockedKind, clear, enabled, newState, noteGroups, placeOf, plan, popChoices, popQuick, popReady, rowMark, stillOpen, settle, soundOn, where } from "./notice.ts";
 
 const ev = (pane, kind, now, over = {}) => ({
   pane,
@@ -228,4 +228,10 @@ test("FR-128: two apps, any focus, any notify_opens, whoever notes first: exactl
   assert.equal(deliver({ ...base, me: "terminal", seen: true, focused: true, sidebar: false, muted: true }), "none");
   assert.equal(deliver({ ...base, me: "terminal", seen: true, focused: true, sidebar: true, muted: true }), "mark");
   assert.equal(deliver({ ...base, me: "chat", seen: false, focused: false, sidebar: false, muted: true }), "none");
+});
+
+test("FR-128 pen 195: the tray panel adds up to the icon's number", () => {
+  assert.equal(trayRest(8, 5 + 2), 1); // 5 panes and 2 messages answered in the panel, 1 more in Gembala
+  assert.equal(trayRest(7, 7), 0);
+  assert.equal(trayRest(3, 5), 0); // the icon lags a poll behind: never a negative line
 });
