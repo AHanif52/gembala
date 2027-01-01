@@ -47,6 +47,8 @@
     }
   }
   const check = () => act("tailscale.check");
+  /// a host is Linux: no Tailscale window to open there
+  const mac = $derived(isMac && !on);
   const day = (s: number) => new Date(s * 1000).toLocaleDateString(loc(), { day: "numeric", month: "short", year: "numeric" });
   /** one path for the whole code: a run of dark modules per row */
   const qr = (rows: string[]) => rows.flatMap((r, y) => [...r.matchAll(/1+/g)].map((m) => `M${m.index} ${y}h${m[0].length}v1h-${m[0].length}z`)).join("");
@@ -86,10 +88,13 @@
   });
 </script>
 
+<!-- back from the Tailscale app or its admin page: look again without a click -->
+<svelte:window onfocus={check} />
+
 {#snippet openBtn()}
   {#if ts?.state === "missing"}
     <button class="mini pri" onclick={() => invoke("open_url", { url: "https://tailscale.com/download" })}>{t("set.ts.get")}</button>
-  {:else if isMac}
+  {:else if mac}
     <button class="mini" class:pri={!ready} onclick={() => act("tailscale.open")}>{t("set.ts.open")}</button>
   {/if}
 {/snippet}
@@ -223,7 +228,7 @@
     <section>
       {#each ["1", "2", "3", "4"] as const as k, i}
         <div class="row" class:off={!steps[i] && steps.indexOf(false) !== i}>
-          <span>{steps[i] ? "✓" : k} · {t(`set.ts.s${k}`)}<small>{t(k === "2" && !isMac ? "set.ts.s2Linux" : `set.ts.s${k}Sub`)}</small></span>
+          <span>{steps[i] ? "✓" : k} · {t(`set.ts.s${k}`)}<small>{t(k === "2" && !mac ? "set.ts.s2Linux" : `set.ts.s${k}Sub`)}</small></span>
           {#if !steps[i] && steps.indexOf(false) === i}
             <span class="acts">{@render openBtn()}<button class="mini" onclick={check}>{t("set.ts.check")}</button></span>
           {/if}
