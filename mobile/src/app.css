@@ -212,6 +212,11 @@ h2 {
   background: var(--card);
   resize: none;
 }
+/* pen 313/314: the refusal sits above the box the message is still in */
+.ramfull {
+  margin: 0 16px;
+  border-color: var(--yellow-line);
+}
 .write {
   display: flex;
   align-items: flex-end;

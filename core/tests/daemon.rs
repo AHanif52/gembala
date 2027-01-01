@@ -4843,7 +4843,7 @@ fn fr123_headless_default_workspace() {
     assert_eq!(state["names"]["headless"], json!(host), "{state}");
     let rows = state["panes"].as_array().unwrap();
     assert!(!rows.is_empty() && rows.iter().all(|r| r["ws"] == "headless"), "{state}");
-    assert_eq!(p.call("options", json!({}))["result"]["workspaces"], json!([{"id": "headless", "name": host, "color": null}]));
+    assert_eq!(p.call("options", json!({}))["result"]["workspaces"], json!([{"id": "headless", "name": host, "color": null, "root": "~/gembala", "default": true}]));
     // the phone still names no folder
     assert_eq!(p.call("start", json!({"ws": "headless", "agent": "codex", "text": "halo", "cwd": "/"}))["error"], "not_allowed");
 
@@ -4886,8 +4886,9 @@ fn fr123_headless_default_workspace() {
     assert!(!dir.join("cfg/layout.json").exists(), "the layout was written");
 
     // a layout of its own: only that is offered
-    std::fs::write(dir.join("cfg/layout.json"), json!({"workspaces": [{"id": "w1", "name": "proyek", "root": "~", "tabs": []}]}).to_string()).unwrap();
-    assert_eq!(p.call("options", json!({}))["result"]["workspaces"], json!([{"id": "w1", "name": "proyek", "color": null}]));
+    std::fs::write(dir.join("cfg/layout.json"), json!({"workspaces": [{"id": "w1", "name": "proyek", "root": home.join("kerja"), "tabs": []}]}).to_string()).unwrap();
+    // TECH 79.14: the folder is shown with the home folder as `~`, so the user name on that machine stays there
+    assert_eq!(p.call("options", json!({}))["result"]["workspaces"], json!([{"id": "w1", "name": "proyek", "color": null, "root": "~/kerja", "default": false}]));
     assert_eq!(p.call("start", json!({"ws": "headless", "agent": "codex", "text": "halo"}))["error"], "no_such_ws");
     let _ = x.call("daemon.stop", json!({}));
     let _ = std::fs::remove_dir_all(&dir);

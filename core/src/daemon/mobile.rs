@@ -666,6 +666,8 @@ fn session(st: &Arc<State>, conn: u64, sock: TcpStream) -> io::Result<()> {
                 };
                 push(&out, &match res {
                     Ok(x) => json!({"id": v["id"], "result": x}),
+                    // an older phone ignores `detail` and shows its own sentence
+                    Err(e) if e.starts_with("ram_") && (m == "start" || m == "wake") => json!({"id": v["id"], "error": e, "detail": ram_detail(st)}),
                     Err(e) => json!({"id": v["id"], "error": e}),
                 })?;
             }
@@ -899,8 +901,42 @@ fn gembala_dir() -> Result<String, &'static str> {
 
 /// FR-123 (8): what "Obrolan baru" may pick from.
 fn options(st: &Arc<State>) -> Res {
-    let ws: Vec<Value> = local_workspaces(st).iter().map(|w| json!({"id": w["id"], "name": w["name"], "color": w["color"]})).collect();
-    Ok(json!({"workspaces": ws, "agents": agents(st).into_iter().map(|(id, name, perm)| json!({"id": id, "name": name, "permission": perm})).collect::<Vec<_>>()}))
+    let home = std::env::var("HOME").unwrap_or_default();
+    // TECH 79.14: the folder is shown, never sent back (`start` still takes only ws, agent, text)
+    let ws: Vec<Value> = local_workspaces(st).iter().map(|w| {
+        let root = if w["default"] == true { "~/gembala".to_string() } else { tilde(w["root"].as_str().unwrap_or("~"), &home) };
+        json!({"id": w["id"], "name": w["name"], "color": w["color"], "root": root, "default": w["default"] == true})
+    }).collect();
+    let mut v = json!({"workspaces": ws, "agents": agents(st).into_iter().map(|(id, name, perm)| json!({"id": id, "name": name, "permission": perm})).collect::<Vec<_>>()});
+    // only a host whose memory can be read says how many agents fit; the refusal itself stays `hoststats::guard`
+    if let Some((total, _)) = hoststats::mem().filter(|_| st.headless) {
+        let (suggested, max) = hoststats::limits(total);
+        v["room"] = json!({"running": hoststats::running(st), "suggested": suggested, "max": max});
+    }
+    Ok(v)
+}
+
+/// A folder as the phone shows it: the home prefix becomes `~`, so the machine's user name isn't sent along
+fn tilde(root: &str, home: &str) -> String {
+    match root.strip_prefix(home).filter(|_| home.starts_with('/')) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
+        _ => root.to_string(),
+    }
+}
+
+/// TECH 79.15: who holds the memory, for a `wake` or `start` refused for RAM: the three largest agents on this machine
+fn ram_detail(st: &State) -> Option<Value> {
+    let s = hoststats::stats(st).ok()?;
+    let rows = s["panes"].as_array()?.iter().filter_map(|r| {
+        let pane = st.pane(&json!({"pane": r["pane"]})).ok()?;
+        Some((pane.agent_name()?, r["rss"].as_u64()?))
+    }).collect();
+    Some(json!({"ram": {"total": s["ram"]["total"], "available": s["ram"]["available"], "panes": biggest(rows)}}))
+}
+
+fn biggest(mut rows: Vec<(String, u64)>) -> Vec<Value> {
+    rows.sort_by_key(|r| std::cmp::Reverse(r.1));
+    rows.into_iter().take(3).map(|(name, rss)| json!({"name": name, "rss": rss})).collect()
 }
 
 /// SEC-45 (5): the phone names a workspace, an agent, and the first message. Folder, command, account, and permission
@@ -1104,5 +1140,15 @@ mod tests {
         let t0 = Instant::now();
         assert!(!acked(7_000_002, Duration::from_millis(300)));
         assert!(t0.elapsed() >= Duration::from_millis(300));
+    }
+
+    /// TECH 79.14, 79.15: what the phone is shown about a folder and about who holds the memory
+    #[test]
+    fn the_phone_sees_folders_without_the_user_name_and_the_three_largest_agents() {
+        assert_eq!(tilde("/home/budi/kerja/api", "/home/budi"), "~/kerja/api");
+        assert_eq!((tilde("/home/budi", "/home/budi"), tilde("/home/budiman/x", "/home/budi")), ("~".into(), "/home/budiman/x".into()));
+        assert_eq!((tilde("/srv/app", "/home/budi"), tilde("/srv/app", "")), ("/srv/app".into(), "/srv/app".into()));
+        let rows = vec![("a".to_string(), 10), ("b".into(), 40), ("c".into(), 30), ("d".into(), 20)];
+        assert_eq!(json!(biggest(rows)), json!([{"name": "b", "rss": 40}, {"name": "c", "rss": 30}, {"name": "d", "rss": 20}]));
     }
 }
