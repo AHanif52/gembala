@@ -260,12 +260,23 @@ fn open(st: &Arc<State>) -> Result<(), &'static str> {
 pub(super) fn method(st: &Arc<State>, m: &str, p: &Value) -> Res {
     match m {
         "tailscale.check" => {
+            // FR-124 (4): the status goes out at once, the latency (up to 3 s later) as a second event, unless a
+            // newer check (window focus back and forth) answered meanwhile: an old ping never covers newer status
+            static CHECKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             let st = st.clone();
+            let ping = p["ping"] == true;
             thread::spawn(move || {
                 let mut v = tailscale::status();
                 let port = st.mobile.lock().unwrap().port;
                 v["serve"] = json!(port != 0 && v["state"] == "on" && tailscale::served(port));
                 ui_broadcast(&st, &line(json!({"event": "tailscale.changed", "params": v})));
+                if ping && v["state"] == "on" {
+                    tailscale::ping_peers(&mut v);
+                    if CHECKS.load(std::sync::atomic::Ordering::Relaxed) == n {
+                        ui_broadcast(&st, &line(json!({"event": "tailscale.changed", "params": v})));
+                    }
+                }
             });
             return Ok(json!({}));
         }

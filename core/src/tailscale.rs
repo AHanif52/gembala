@@ -88,6 +88,36 @@ fn view(v: &Value) -> Value {
     json!({"state": state, "name": name(me), "ip": ip(me), "user": user["DisplayName"].as_str().or(user["LoginName"].as_str()), "peers": peers})
 }
 
+/// FR-124 (4), pen 146 "langsung, 18 ms": one `tailscale ping` per online peer, at most 8, side by side, 2 s each. The
+/// status JSON has no latency, and its path only exists while a peer is being talked to, so the pong gives both.
+/// Only while Settings > Tailscale is open (its `tailscale.check {ping}`), never in the background.
+pub fn ping_peers(v: &mut Value) {
+    let Some(peers) = v["peers"].as_array_mut() else { return };
+    let jobs: Vec<_> = peers.iter().enumerate().filter(|(_, p)| p["online"] == true).filter_map(|(i, p)| Some((i, p["ip"].as_str()?.to_string()))).take(8)
+        .map(|(i, ip)| (i, thread::spawn(move || run(&["ping", "-c", "1", "--timeout", "2s", &ip], 3).and_then(|(_, o, _)| pong(&o)))))
+        .collect();
+    for (i, job) in jobs {
+        if let Ok(Some((path, ms))) = job.join() {
+            peers[i]["path"] = json!(path);
+            peers[i]["ms"] = json!(ms);
+        }
+    }
+}
+
+/// `pong from devbox (100.64.0.2) via 1.2.3.4:41641 in 18ms` = direct; `via DERP(sin)` or `via peer-relay(..)` = relay
+/// (cmd/tailscale/cli/ping.go; the time is a Go duration rounded to ms: `18ms`, `1.234s`). Exit code is ignored: a
+/// pong over DERP with `-c 1` still ends with "direct connection not established" and code 1.
+fn pong(out: &str) -> Option<(&'static str, u64)> {
+    let l = out.lines().find(|l| l.starts_with("pong from "))?;
+    let (via, t) = l.split_once(" via ")?.1.rsplit_once(" in ")?;
+    let t = t.trim();
+    let ms = match t.strip_suffix("ms") {
+        Some(ms) => ms.parse::<f64>().ok()?,
+        None => t.strip_suffix('s')?.parse::<f64>().ok()? * 1000.0,
+    };
+    Some((if via.starts_with("DERP(") || via.starts_with("peer-relay(") { "relay" } else { "direct" }, ms.round() as u64))
+}
+
 /// "Buka Tailscale": the menu-bar app on a Mac; Linux has no window to open, Settings shows the command there
 pub fn open_app() {
     #[cfg(target_os = "macos")]
@@ -170,6 +200,16 @@ mod tests {
     fn live_status() {
         assert_eq!(status()["state"], "on");
         assert!(config().is_some());
+    }
+
+    #[test]
+    fn pong_gives_path_and_latency() {
+        assert_eq!(pong("pong from devbox (100.64.0.2) via 1.2.3.4:41641 in 18ms\n"), Some(("direct", 18)));
+        assert_eq!(pong("pong from zz (100.64.0.3) via DERP(sin) in 121.6ms\ndirect connection not established\n"), Some(("relay", 122)));
+        assert_eq!(pong("pong from nas (100.64.0.4) via peer-relay(1.2.3.4:7:vni:5) in 1.234s\n"), Some(("relay", 1234)));
+        assert_eq!(pong("pong from box (100.64.0.5, 41641) via [fd7a::1]:41641 in 0s\n"), Some(("direct", 0)));
+        assert_eq!(pong("ping \"1.2.3.4\" timed out\n"), None);
+        assert_eq!(pong(""), None);
     }
 
     #[test]
