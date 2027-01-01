@@ -59,6 +59,11 @@ const UI: &[(&str, Kind)] = &[
     ("on_quit", Enum(&["keep", "stop"], "keep")),
     // FR-86: minutes a helper pane (FR-75) may sit quiet after its first reply before it's closed; 0 = never
     ("helper_idle_close", Int(0, 240, 15)),
+    // FR-121 (pen 155): which of the two apps shows in Applications (at least one stays on) and which one a notification
+    // opens. Saved only for now: Gembala Chat is not built yet, so nothing acts on them
+    ("chat_app", Bool(true)),
+    ("terminal_app", Bool(true)),
+    ("notify_opens", Enum(&["last", "chat", "terminal"], "last")),
 ];
 const CHIPS: &[&str] = &["attach", "diff", "rich_input", "cwd", "branch", "settings"];
 /// FR-55: content and order of the agent toolbar chips
@@ -659,6 +664,18 @@ mod tests {
         let c = load(Some("[ui]\nlanguage = \"fr\"\n"));
         assert_eq!(c.values["ui"]["language"], "system");
         assert!(c.errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("").contains("ui.language"), "{:?}", c.errors);
+    }
+
+    #[test]
+    fn chat_and_terminal_apps() {
+        // FR-121 pen 155: both apps on, a notification opens the last app; an unknown app falls back and is flagged
+        let c = load(None);
+        assert_eq!((c.values["ui"]["chat_app"].clone(), c.values["ui"]["terminal_app"].clone()), (json!(true), json!(true)));
+        assert_eq!(c.values["ui"]["notify_opens"], "last");
+        assert_eq!(load(Some("[ui]\nnotify_opens = \"chat\"\n")).values["ui"]["notify_opens"], "chat");
+        let c = load(Some("[ui]\nnotify_opens = \"web\"\n"));
+        assert_eq!(c.values["ui"]["notify_opens"], "last");
+        assert!(c.errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("").contains("ui.notify_opens"), "{:?}", c.errors);
     }
 
     #[test]

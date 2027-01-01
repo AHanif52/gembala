@@ -2,11 +2,11 @@
 // parts and the `start` values other screens pass, so they stay as they were.
 import type { IconName } from "./Icon.svelte";
 
-export const SECTIONS = ["umum", "tampilan", "pintasan", "toolbar", "agent", "harness", "keamanan", "telegram", "mobile", "tailscale", "host", "proses", "diagnostik"] as const;
+export const SECTIONS = ["umum", "apps", "tampilan", "pintasan", "toolbar", "agent", "harness", "keamanan", "telegram", "mobile", "tailscale", "host", "proses", "diagnostik"] as const;
 export type Section = (typeof SECTIONS)[number];
 
 export const GROUPS: { id: string; items: [Section, IconName][] }[] = [
-  { id: "app", items: [["umum", "sliders"], ["tampilan", "palette"], ["pintasan", "keyboard"], ["toolbar", "bar"]] },
+  { id: "app", items: [["umum", "sliders"], ["apps", "columns"], ["tampilan", "palette"], ["pintasan", "keyboard"], ["toolbar", "bar"]] },
   { id: "agent", items: [["agent", "bot"], ["harness", "workflow"], ["keamanan", "shield"]] },
   { id: "link", items: [["telegram", "send"], ["mobile", "phone"], ["tailscale", "grid"], ["host", "server"]] },
   { id: "system", items: [["proses", "cpu"], ["diagnostik", "pulse"]] },
@@ -18,6 +18,7 @@ export const FULL_ONLY: Section[] = ["proses", "diagnostik"];
 export const INDEX: Record<string, string[]> = {
   umum: ["set.general.mode", "set.general.language", "set.general.blocked", "set.general.doneAria", "set.general.long", "set.general.soundAria", "set.general.quitAll"],
   "umum/more": ["set.general.nPermission", "set.general.nAnswer", "set.general.nPassword", "set.general.nApprove", "set.general.nFailed", "set.general.nLimit", "set.kabar.long", "set.general.soundDoneAria", "set.general.permissionBar", "set.general.helperIdle", "set.general.hints", "rep.setting"],
+  apps: ["set.apps.chat", "set.apps.terminal", "set.apps.notif"],
   tampilan: ["set.look.theme", "set.look.fontAria", "set.look.sizeAria", "set.look.lineHeight", "set.look.cursor", "set.look.blink", "set.look.preview", "set.look.editor", "set.look.timeline"],
   "tampilan/more": ["set.look.meta", "set.look.scrollback", "set.look.reader", "set.look.codex", "set.look.ccStructured", "set.look.agyStructured", "set.look.ompStructured"],
   pintasan: ["set.nav.pintasan"],
