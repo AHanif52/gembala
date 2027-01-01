@@ -4207,7 +4207,9 @@ fn status_changed(st: &State, id: u64, pane: &Pane, status: &str) {
         pane.draft.store(false, Ordering::Relaxed);
         pane.base.lock().unwrap().get_or_insert_with(|| pty::tree(t.sid).into_iter().collect());
     }
-    telegram::on_status(st, id, pane, status);
+    // TECH 79.8: a phone that shows its own notice comes first; the bot waits to see whether one did
+    let held = mobile::notice(st, id, pane, status);
+    telegram::on_status(st, id, pane, status, held);
     mobile::on_status(st, id, pane, status);
     let cache = pane.claude.lock().unwrap();
     let (shell, reason) = (cache.shell, cache.reason.clone());

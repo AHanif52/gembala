@@ -1,6 +1,8 @@
 package dev.gembala.mobile
 
+import android.content.Intent
 import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import androidx.activity.enableEdgeToEdge
@@ -15,6 +17,14 @@ class MainActivity : TauriActivity() {
     ViewCompat.setOnApplyWindowInsetsListener(findViewById<View>(android.R.id.content)) { v, insets ->
       v.setPadding(0, 0, 0, insets.getInsets(WindowInsetsCompat.Type.ime()).bottom)
       insets
+    }
+  }
+
+  // TECH 79.8: the Rust side asks for the notification permission through here; only an Activity can put the question
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    if (intent.getStringExtra("ask") == "android.permission.POST_NOTIFICATIONS" && Build.VERSION.SDK_INT >= 33) {
+      requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 7)
     }
   }
 

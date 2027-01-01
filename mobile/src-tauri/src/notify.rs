@@ -1,0 +1,271 @@
+//! FR-123 (14), TECH 79.8: notices on the phone without Telegram. Off by default. For each machine the user picked
+//! this side keeps one more connection that asks for notices only, and shows them with the system's own notification
+//! tray; nothing goes through a server. The webview plays no part: it may be asleep while the app is in the background.
+
+use crate::{dial, link, load};
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+use tauri::AppHandle;
+
+/// a settings change starts new watchers; the old ones see another number and end
+static GEN: AtomicU64 = AtomicU64::new(0);
+/// the daemon hangs up a notice connection after 10 quiet minutes
+const PING: Duration = Duration::from_secs(240);
+const KINDS: [&str; 3] = ["blocked", "ask", "done"];
+
+fn file(app: &AppHandle) -> Option<std::path::PathBuf> {
+    Some(crate::dir(app).ok()?.join("notify.json"))
+}
+
+/// `{on, machines: [id], kinds: [..], hide, lang}`; anything missing or odd reads as off
+pub fn get(app: &AppHandle) -> Value {
+    let v: Value = file(app).and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+    let list = |k: &str| v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>()).unwrap_or_default();
+    json!({
+        "on": v["on"] == true,
+        "machines": list("machines"),
+        "kinds": if v["kinds"].is_array() { list("kinds").into_iter().filter(|k| KINDS.contains(&k.as_str())).collect() } else { KINDS.map(String::from).to_vec() },
+        // hidden on the lock screen unless the user said otherwise
+        "hide": v["hide"] != false,
+        "lang": if v["lang"] == "en" { "en" } else { "id" },
+        "allowed": sys::allowed(),
+    })
+}
+
+pub fn set(app: &AppHandle, v: &Value) -> Result<Value, String> {
+    let f = file(app).ok_or("io")?;
+    std::fs::write(&f, json!({"on": v["on"] == true, "machines": v["machines"], "kinds": v["kinds"], "hide": v["hide"] != false, "lang": v["lang"]}).to_string()).map_err(|_| "io")?;
+    if v["on"] == true && !sys::allowed() {
+        sys::ask();
+    }
+    start(app);
+    Ok(get(app))
+}
+
+/// Called at app start and after every change
+pub fn start(app: &AppHandle) {
+    let me = GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let cfg = get(app);
+    let ids: Vec<String> = cfg["machines"].as_array().into_iter().flatten().filter_map(|m| m.as_str().map(String::from)).collect();
+    let machines: Vec<Value> = load(app).into_iter().filter(|m| cfg["on"] == true && ids.iter().any(|i| m["id"] == i.as_str())).collect();
+    sys::keep_alive(machines.len(), cfg["lang"] == "id");
+    for m in machines {
+        let (app, cfg) = (app.clone(), cfg.clone());
+        std::thread::spawn(move || {
+            let mut wait = 5;
+            while GEN.load(Ordering::SeqCst) == me {
+                if watch(&app, &m, &cfg, me).is_some() {
+                    wait = 5;
+                }
+                // ponytail: a fixed ladder up to 5 minutes; the system's network callback if battery use says so
+                for _ in 0..wait {
+                    if GEN.load(Ordering::SeqCst) != me {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                wait = (wait * 2).min(300);
+            }
+        });
+    }
+}
+
+/// One connection's life. `Some` = it got as far as hello, so the next try starts soon again.
+fn watch(app: &AppHandle, m: &Value, cfg: &Value, me: u64) -> Option<()> {
+    let key = m["key"].as_str().and_then(link::decode)?;
+    let port = m["port"].as_u64().and_then(|p| u16::try_from(p).ok())?;
+    let (mut l, mut s) = dial(app, m["host"].as_str()?, port, &key).ok()?;
+    l.tx.send(&mut s, &json!({"method": "hello", "params": {"proto": 1, "lang": cfg["lang"], "only": "notices", "notify": cfg["kinds"]}}).to_string()).ok()?;
+    s.set_read_timeout(Some(PING)).ok()?;
+    let machine = m["name"].as_str().unwrap_or_default();
+    let tag = m["id"].as_str().unwrap_or_default();
+    while GEN.load(Ordering::SeqCst) == me {
+        let v: Value = match l.rx.recv(&mut s, 64 * 1024) {
+            Ok(t) => serde_json::from_str(&t).ok()?,
+            // quiet for a while: say we are still here
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                l.tx.send(&mut s, &json!({"id": 0, "method": "ping"}).to_string()).ok()?;
+                continue;
+            }
+            Err(_) => return Some(()),
+        };
+        if v["error"].is_string() {
+            // removed on that machine, or another version: trying again every few seconds helps nobody
+            std::thread::sleep(Duration::from_secs(60));
+            return None;
+        }
+        let p = &v["params"];
+        let pane = p["pane"].as_u64().unwrap_or(0);
+        if v["event"] == "notice" {
+            let (title, text, public) = words(p, machine, cfg["lang"] == "id");
+            if sys::show(&format!("{tag}:{pane}"), &title, &text, (cfg["hide"] != false).then_some(public.as_str())) {
+                // only a notice that is really on the screen stops the bot's message
+                l.tx.send(&mut s, &json!({"method": "notice_ok", "params": {"n": p["n"]}}).to_string()).ok()?;
+            }
+        } else if v["event"] == "notice_gone" {
+            sys::gone(&format!("{tag}:{pane}"));
+        }
+    }
+    Some(())
+}
+
+/// (title, body, what the lock screen may show): the public line names the agent and the kind, never the content
+fn words(p: &Value, machine: &str, id: bool) -> (String, String, String) {
+    let kind = match (p["kind"].as_str().unwrap_or_default(), id) {
+        ("blocked", true) => "butuh izin",
+        ("blocked", false) => "needs permission",
+        ("ask", true) => "nanya",
+        ("ask", false) => "has a question",
+        ("done", true) => "selesai",
+        (_, true) => "ada kabar",
+        ("done", false) => "is done",
+        (_, false) => "has news",
+    };
+    let clean = |s: &str, n: usize| s.chars().filter(|c| !c.is_control()).take(n).collect::<String>();
+    let name = clean(p["name"].as_str().unwrap_or("agent"), 60);
+    let public = format!("{name} {kind}");
+    (format!("{public} · {}", clean(machine, 40)), clean(p["text"].as_str().unwrap_or_default(), 200), public)
+}
+
+#[cfg(target_os = "android")]
+mod sys {
+    use crate::vault::with;
+    use jni::objects::{JObject, JValue};
+    use jni::{JNIEnv, errors::Result};
+
+    const CHANNEL: &str = "kabar";
+    const PERMISSION: &str = "android.permission.POST_NOTIFICATIONS";
+
+    fn ctx<'a>() -> JObject<'a> {
+        unsafe { JObject::from_raw(ndk_context::android_context().context().cast()) }
+    }
+
+    fn manager<'a>(env: &mut JNIEnv<'a>) -> Result<JObject<'a>> {
+        let name = env.new_string("notification")?;
+        env.call_method(ctx(), "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[(&name).into()])?.l()
+    }
+
+    pub fn allowed() -> bool {
+        with(|env| {
+            let p = env.new_string(PERMISSION)?;
+            Ok(env.call_method(ctx(), "checkSelfPermission", "(Ljava/lang/String;)I", &[(&p).into()])?.i()? == 0)
+        })
+        .unwrap_or(false)
+    }
+
+    /// The system's own question; only an Activity may put it, so `MainActivity` does (`onNewIntent`). It shows once,
+    /// after that the user changes it in the phone's settings.
+    pub fn ask() {
+        with(|env| {
+            let pm = env.call_method(ctx(), "getPackageManager", "()Landroid/content/pm/PackageManager;", &[])?.l()?;
+            let pkg = env.call_method(ctx(), "getPackageName", "()Ljava/lang/String;", &[])?.l()?;
+            let open = env.call_method(&pm, "getLaunchIntentForPackage", "(Ljava/lang/String;)Landroid/content/Intent;", &[(&pkg).into()])?.l()?;
+            let (k, v) = (env.new_string("ask")?, env.new_string(PERMISSION)?);
+            env.call_method(&open, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;", &[(&k).into(), (&v).into()])?;
+            env.call_method(ctx(), "startActivity", "(Landroid/content/Intent;)V", &[(&open).into()])?;
+            Ok(())
+        });
+    }
+
+    fn built<'a>(env: &mut JNIEnv<'a>, title: &str, text: &str) -> Result<JObject<'a>> {
+        let (ch, t, x) = (env.new_string(CHANNEL)?, env.new_string(title)?, env.new_string(text)?);
+        let b = env.new_object("android/app/Notification$Builder", "(Landroid/content/Context;Ljava/lang/String;)V", &[(&ctx()).into(), (&ch).into()])?;
+        let info = env.call_method(ctx(), "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;", &[])?.l()?;
+        let icon = env.get_field(&info, "icon", "I")?.i()?;
+        let sig = "(Ljava/lang/CharSequence;)Landroid/app/Notification$Builder;";
+        env.call_method(&b, "setSmallIcon", "(I)Landroid/app/Notification$Builder;", &[JValue::Int(icon)])?;
+        env.call_method(&b, "setContentTitle", sig, &[(&t).into()])?;
+        env.call_method(&b, "setContentText", sig, &[(&x).into()])?;
+        env.call_method(&b, "setAutoCancel", "(Z)Landroid/app/Notification$Builder;", &[JValue::Bool(1)])?;
+        Ok(b)
+    }
+
+    /// True = handed to the system with the permission in place
+    pub fn show(tag: &str, title: &str, text: &str, public: Option<&str>) -> bool {
+        if !allowed() {
+            return false;
+        }
+        with(|env| {
+            let nm = manager(env)?;
+            let (id, name) = (env.new_string(CHANNEL)?, env.new_string("Gembala")?);
+            // 4 = IMPORTANCE_HIGH: it may make a sound and peek; making a channel that exists changes nothing
+            let ch = env.new_object("android/app/NotificationChannel", "(Ljava/lang/String;Ljava/lang/CharSequence;I)V", &[(&id).into(), (&name).into(), JValue::Int(4)])?;
+            env.call_method(&nm, "createNotificationChannel", "(Landroid/app/NotificationChannel;)V", &[(&ch).into()])?;
+            let b = built(env, title, text)?;
+            if let Some(p) = public {
+                // 0 = VISIBILITY_PRIVATE: the lock screen shows the public version only
+                let pb = built(env, p, "")?;
+                let pn = env.call_method(&pb, "build", "()Landroid/app/Notification;", &[])?.l()?;
+                env.call_method(&b, "setVisibility", "(I)Landroid/app/Notification$Builder;", &[JValue::Int(0)])?;
+                env.call_method(&b, "setPublicVersion", "(Landroid/app/Notification;)Landroid/app/Notification$Builder;", &[(&pn).into()])?;
+            }
+            // a tap opens the app; which pane is not carried yet
+            let pm = env.call_method(ctx(), "getPackageManager", "()Landroid/content/pm/PackageManager;", &[])?.l()?;
+            let pkg = env.call_method(ctx(), "getPackageName", "()Ljava/lang/String;", &[])?.l()?;
+            let open = env.call_method(&pm, "getLaunchIntentForPackage", "(Ljava/lang/String;)Landroid/content/Intent;", &[(&pkg).into()])?.l()?;
+            // 0x0400_0000 = FLAG_IMMUTABLE, 0x0800_0000 = FLAG_UPDATE_CURRENT
+            let pi = env.call_static_method("android/app/PendingIntent", "getActivity", "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;", &[(&ctx()).into(), JValue::Int(0), (&open).into(), JValue::Int(0x0c00_0000)])?.l()?;
+            env.call_method(&b, "setContentIntent", "(Landroid/app/PendingIntent;)Landroid/app/Notification$Builder;", &[(&pi).into()])?;
+            let n = env.call_method(&b, "build", "()Landroid/app/Notification;", &[])?.l()?;
+            let tag = env.new_string(tag)?;
+            env.call_method(&nm, "notify", "(Ljava/lang/String;ILandroid/app/Notification;)V", &[(&tag).into(), JValue::Int(1), (&n).into()])?;
+            Ok(())
+        })
+        .is_some()
+    }
+
+    pub fn gone(tag: &str) {
+        with(|env| {
+            let nm = manager(env)?;
+            let tag = env.new_string(tag)?;
+            env.call_method(&nm, "cancel", "(Ljava/lang/String;I)V", &[(&tag).into(), JValue::Int(1)])?;
+            Ok(())
+        });
+    }
+
+    /// The foreground service that keeps this process (and so the connections) while the app is in the background
+    pub fn keep_alive(machines: usize, id: bool) {
+        with(|env| {
+            let intent = env.new_object("android/content/Intent", "()V", &[])?;
+            let cls = env.new_string("dev.gembala.mobile.KeepAlive")?;
+            env.call_method(&intent, "setClassName", "(Landroid/content/Context;Ljava/lang/String;)Landroid/content/Intent;", &[(&ctx()).into(), (&cls).into()])?;
+            if machines == 0 {
+                env.call_method(ctx(), "stopService", "(Landroid/content/Intent;)Z", &[(&intent).into()])?;
+                return Ok(());
+            }
+            let (k, v) = (env.new_string("title")?, env.new_string(if id { format!("Gembala nyambung ke {machines} mesin") } else { format!("Gembala is connected to {machines} machine(s)") })?);
+            env.call_method(&intent, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;", &[(&k).into(), (&v).into()])?;
+            env.call_method(ctx(), "startForegroundService", "(Landroid/content/Intent;)Landroid/content/ComponentName;", &[(&intent).into()])?;
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+mod sys {
+    // ponytail: iPhone has no build yet; there notices stay with the Telegram bot
+    pub fn allowed() -> bool {
+        false
+    }
+    pub fn ask() {}
+    pub fn show(_: &str, _: &str, _: &str, _: Option<&str>) -> bool {
+        false
+    }
+    pub fn gone(_: &str) {}
+    pub fn keep_alive(_: usize, _: bool) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lock_screen_line_never_carries_the_content() {
+        let p = json!({"kind": "blocked", "name": "codex-1\n", "text": "rm -rf build\nsecret"});
+        let (title, text, public) = words(&p, "vps-singapura", true);
+        assert_eq!((title.as_str(), text.as_str(), public.as_str()), ("codex-1 butuh izin · vps-singapura", "rm -rf buildsecret", "codex-1 butuh izin"));
+        assert_eq!(words(&json!({"kind": "done", "name": "claude-2", "text": "3 file"}), "mac", false).2, "claude-2 is done");
+        assert_eq!(words(&json!({"kind": "lain"}), "mac", true).2, "agent ada kabar");
+    }
+}

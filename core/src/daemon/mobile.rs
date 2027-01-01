@@ -22,6 +22,16 @@ const REQ_MAX: usize = 32 * 1024;
 const QUIET: Duration = Duration::from_secs(45);
 const TICK: Duration = Duration::from_millis(500);
 const LOG_MAX: usize = 60;
+/// TECH 79.8: what a phone may ask to be told about
+const NOTICES: [&str; 3] = ["blocked", "ask", "done"];
+/// a connection that only waits for notices pings every 4 minutes
+const NOTICE_QUIET: Duration = Duration::from_secs(600);
+/// how long the bot waits for a phone to say the notice is on its screen
+pub(super) const NOTICE_HOLD: Duration = Duration::from_secs(10);
+static NOTICE_N: AtomicU64 = AtomicU64::new(0);
+/// notices a phone has shown; panes whose "needs you" notice is still up
+static NOTICE_OK: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+static NOTICE_UP: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 #[derive(Clone, Debug, PartialEq)]
 struct Phone {
@@ -50,6 +60,8 @@ struct Live {
     phone: String,
     sock: TcpStream,
     out: Out,
+    /// TECH 79.8: the kinds of notice this connection asked for in hello
+    notify: Vec<&'static str>,
 }
 
 #[derive(Default)]
@@ -612,7 +624,8 @@ fn session(st: &Arc<State>, conn: u64, sock: TcpStream) -> io::Result<()> {
                 d.phones[i].seen = history::now();
                 let (id, name) = (d.phones[i].id.clone(), d.phones[i].name.clone());
                 let _ = d.save();
-                d.live.push(Live { conn, phone: id, sock: sock.try_clone()?, out: out.clone() });
+                let notify = NOTICES.into_iter().filter(|k| p["notify"].as_array().is_some_and(|a| a.iter().any(|x| x == k))).collect();
+                d.live.push(Live { conn, phone: id, sock: sock.try_clone()?, out: out.clone(), notify });
                 name
             };
             changed(st);
@@ -620,11 +633,15 @@ fn session(st: &Arc<State>, conn: u64, sock: TcpStream) -> io::Result<()> {
                 // TECH 79.4: with the version this machine speaks, so the phone can say which side to update
                 return push(&out, &json!({"error": "version_mismatch", "proto": 1}));
             }
-            sock.set_read_timeout(Some(QUIET))?;
+            // TECH 79.8: the phone's background connection wants notices only: no pane list, no screens, a long quiet
+            let only = p["only"] == "notices";
+            sock.set_read_timeout(Some(if only { NOTICE_QUIET } else { QUIET }))?;
             let id_l = p["lang"] != "en";
             let watch = Arc::new(AtomicU64::new(0));
-            let (st2, out2, watch2) = (st.clone(), out.clone(), watch.clone());
-            thread::spawn(move || feed(&st2, conn, &out2, &watch2, id_l));
+            if !only {
+                let (st2, out2, watch2) = (st.clone(), out.clone(), watch.clone());
+                thread::spawn(move || feed(&st2, conn, &out2, &watch2, id_l));
+            }
             loop {
                 let v: Value = serde_json::from_str(&rx.recv(&mut r, REQ_MAX)?)?;
                 // a revoked phone's last bytes may still sit in the buffer
@@ -632,6 +649,15 @@ fn session(st: &Arc<State>, conn: u64, sock: TcpStream) -> io::Result<()> {
                     return Ok(());
                 }
                 let m = v["method"].as_str().unwrap_or_default();
+                if m == "notice_ok" {
+                    let mut ok = NOTICE_OK.lock().unwrap();
+                    // ponytail: bounded by dropping the oldest; the bot asks within 10 seconds
+                    if ok.len() >= 256 {
+                        ok.remove(0);
+                    }
+                    ok.extend(v["params"]["n"].as_u64());
+                    continue;
+                }
                 let res = if m == "watch" {
                     watch.store(v["params"]["pane"].as_u64().unwrap_or(0), Ordering::Relaxed);
                     Ok(json!({}))
@@ -975,7 +1001,69 @@ pub(super) fn on_status(st: &State, id: u64, pane: &Pane, status: &str) {
     }
 }
 
+/// TECH 79.8, FR-123 (14): the phone makes its own notice from what the bot would have sent. Returns the notice's
+/// number when a connected phone asked for this kind: the bot then holds its message until `acked` says no phone
+/// showed it. Nothing goes out while the user is at the Mac, as with the bot.
+pub(super) fn notice(st: &State, id: u64, pane: &Pane, status: &str) -> Option<u64> {
+    let wants = |k: &str| -> Vec<Out> { st.mobile.lock().unwrap().live.iter().filter(|l| l.notify.contains(&k)).map(|l| l.out.clone()).collect() };
+    let send = |outs: Vec<Out>, v: Value| {
+        // off this thread: a phone that stopped reading must not hold a status change
+        thread::spawn(move || outs.iter().for_each(|o| drop(push(o, &v))));
+    };
+    if status != "blocked" {
+        notice_gone(st, id);
+    }
+    pane.agent_name()?;
+    let (kind, text) = match status {
+        "blocked" => {
+            let d = dialog(st, id, pane, true);
+            let asks = d["asks"] == true;
+            let text = if asks { &d["question"] } else { &d["ask"] };
+            (if asks { "ask" } else { "blocked" }, text.as_str().unwrap_or_default().to_string())
+        }
+        "done" if !pane.claude.lock().unwrap().shell => ("done", pane.last_preview.lock().unwrap().clone().unwrap_or_default()),
+        _ => return None,
+    };
+    let outs = wants(kind);
+    if outs.is_empty() || !telegram::away_now(st) {
+        return None;
+    }
+    let n = NOTICE_N.fetch_add(1, Ordering::Relaxed) + 1;
+    if status == "blocked" {
+        NOTICE_UP.lock().unwrap().push(id);
+    }
+    let name = telegram::label(&pane.title.lock().unwrap(), &pane.agent_name().unwrap_or_default()).unwrap_or_else(|| pane.name.lock().unwrap().clone());
+    let text: String = git::redact(&telegram::mask_secrets(&text)).chars().take(200).collect();
+    send(outs, json!({"event": "notice", "params": {"n": n, "kind": kind, "pane": id, "name": name, "text": text}}));
+    Some(n)
+}
+
+/// Answered somewhere else, or the pane is gone: the "needs you" notice on the phone goes
+fn notice_gone(st: &State, id: u64) {
+    let mut up = NOTICE_UP.lock().unwrap();
+    if let Some(i) = up.iter().position(|p| *p == id) {
+        up.remove(i);
+        let outs: Vec<Out> = st.mobile.lock().unwrap().live.iter().filter(|l| !l.notify.is_empty()).map(|l| l.out.clone()).collect();
+        thread::spawn(move || outs.iter().for_each(|o| drop(push(o, &json!({"event": "notice_gone", "params": {"pane": id}})))));
+    }
+}
+
+/// Waits up to `within` for a phone to say notice `n` is on its screen
+pub(super) fn acked(n: u64, within: Duration) -> bool {
+    let t0 = Instant::now();
+    loop {
+        if NOTICE_OK.lock().unwrap().contains(&n) {
+            return true;
+        }
+        if t0.elapsed() >= within {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
 pub(super) fn forget(st: &State, id: u64) {
+    notice_gone(st, id);
     st.mobile.lock().unwrap().log.remove(&id);
 }
 
@@ -1007,5 +1095,14 @@ mod tests {
     fn names_from_the_phone_are_cleaned() {
         assert_eq!(clean_name(&json!("  Pixel\n\u{1b}[31m 8 ")), "Pixel[31m 8");
         assert_eq!((clean_name(&json!(" ")), clean_name(&Value::Null)), ("HP".into(), "HP".into()));
+    }
+    /// TECH 79.8: the bot's message is dropped only for a notice a phone said it showed
+    #[test]
+    fn a_notice_counts_as_shown_only_when_a_phone_said_so() {
+        NOTICE_OK.lock().unwrap().push(7_000_001);
+        assert!(acked(7_000_001, Duration::ZERO));
+        let t0 = Instant::now();
+        assert!(!acked(7_000_002, Duration::from_millis(300)));
+        assert!(t0.elapsed() >= Duration::from_millis(300));
     }
 }

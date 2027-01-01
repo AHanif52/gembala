@@ -36,6 +36,21 @@
 
   const st = $derived(net.state);
   const cur = $derived(net.machines.find((m) => m.id === net.cur));
+  // TECH 79.8, pen A308: notices made on this phone. Off until the user turns them on.
+  type Notify = { on: boolean; machines: string[]; kinds: string[]; hide: boolean; allowed: boolean };
+  let nt = $state<Notify | null>(null);
+  const readNotify = () => void invoke<Notify>("notify_get").then((v) => (nt = v), () => (nt = null));
+  $effect(() => {
+    if (route !== "settings") return;
+    readNotify();
+    // back from the system's permission question, or from the phone's settings
+    window.addEventListener("focus", readNotify);
+    document.addEventListener("visibilitychange", readNotify);
+    return () => (window.removeEventListener("focus", readNotify), document.removeEventListener("visibilitychange", readNotify));
+  });
+  const setNotify = (patch: Partial<Notify>) => invoke<Notify>("notify_set", { cfg: { ...nt, ...patch, lang: indo ? "id" : "en" } }).then((v) => (nt = v), (e) => say(err(e)));
+  const flip = (list: string[], k: string) => (list.includes(k) ? list.filter((x) => x !== k) : [...list, k]);
+
   // TECH 79.7: machines the computer added for this phone
   $effect(() => {
     if (net.added.length) say(t("m.added", { m: net.added.join(", ") })), (net.added = []);
@@ -333,6 +348,22 @@
           {/if}
           <div class="row"><span class="grow">{t("set.version")}</span><span class="mute">{version}</span></div>
         </div>
+        {#if nt}
+          <h2>{t("nt.title")}</h2>
+          <div class="card">
+            <label class="row"><span class="grow">{t("nt.on")}</span><input type="checkbox" role="switch" checked={nt.on} onchange={(e) => setNotify({ on: e.currentTarget.checked, machines: nt?.machines.length ? nt.machines : net.machines.map((m) => m.id) })} /></label>
+            {#if nt.on}
+              {#each ["blocked", "ask", "done"] as k}
+                <label class="row"><span class="grow">{t(`nt.${k}`)}</span><input type="checkbox" checked={nt.kinds.includes(k)} onchange={() => setNotify({ kinds: flip(nt?.kinds ?? [], k) })} /></label>
+              {/each}
+              {#each net.machines as m (m.id)}
+                <label class="row"><span class="grow">{m.name}</span><input type="checkbox" checked={nt.machines.includes(m.id)} onchange={() => setNotify({ machines: flip(nt?.machines ?? [], m.id) })} /></label>
+              {/each}
+              <label class="row"><span class="grow">{t("nt.hide")}</span><input type="checkbox" role="switch" checked={nt.hide} onchange={(e) => setNotify({ hide: e.currentTarget.checked })} /></label>
+            {/if}
+          </div>
+          <p class="mute">{t(nt.on && !nt.allowed ? "nt.denied" : nt.on ? "nt.sub" : "nt.off")}</p>
+        {/if}
         <p class="mute">{t("set.tg")}</p>
         {#if st}
           <h2>{t("set.may")}</h2>

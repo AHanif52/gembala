@@ -4602,6 +4602,59 @@ fn mobile_until(ui: &mut Cli, what: &str, ok: impl Fn(&Value) -> bool) -> Value 
     }
 }
 
+/// TECH 79.8, FR-123 (14): a phone's background connection asks for kinds of notice and gets only those: no pane list,
+/// no screens. A notice that was answered elsewhere is taken back.
+#[test]
+fn tech79_phone_gets_its_own_notices() {
+    use std::os::unix::fs::PermissionsExt;
+    let ts = fake_tailscale("kabar");
+    let away = PathBuf::from("1");
+    let d = start_env("kabar", 3600, &[("GEMBALA_TAILSCALE", &ts), ("GEMBALA_TG_AWAY", &away)]);
+    let dlg = format!("{}/tests/dialogs/codex-0.167.0-net-y.txt", env!("CARGO_MANIFEST_DIR"));
+    let run = d.dir.join("run.sh");
+    std::fs::write(&run, format!("#!/bin/sh\ncat '{dlg}'; sleep 60\n")).unwrap();
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut ui = Cli::ui(&d);
+    profiles(&d, &mut ui, &format!("[[profile]]\nid = \"codex\"\ncommand = {}\n", json!(run.to_string_lossy())), "run.sh");
+    ui.call("mobile.on", json!({"on": true}));
+    mobile_until(&mut ui, "door", |v| v["open"] == true && v["busy"] == false);
+    let (private, _) = gembala_link::keypair().unwrap();
+    let (inv, mut p) = pair_phone(&mut ui, &private);
+    p.send(json!({"method": "confirm"}));
+    mobile_until(&mut ui, "phone confirm", |v| v["pending"]["phone"] == true);
+    ui.call("mobile.approve", json!({"words": p.l.words}));
+    p.event("paired", |v| v["ok"] == true);
+
+    let mut bg = Phone::dial(&inv, &private);
+    bg.send(json!({"method": "hello", "params": {"proto": 1, "lang": "id", "only": "notices", "notify": ["blocked", "ask", "bukan jenis"]}}));
+    // a phone that asked for nothing gets nothing
+    let mut quiet = Phone::dial(&inv, &private);
+    quiet.send(json!({"method": "hello", "params": {"proto": 1, "lang": "id", "only": "notices"}}));
+    assert_eq!(bg.call("ping", json!({}))["result"], json!({}));
+    assert_eq!(quiet.call("ping", json!({}))["result"], json!({}));
+
+    let agent = ui.call("pane.create", json!({"profile": "codex", "rows": 45, "cols": 140}))["result"]["pane"].as_u64().unwrap();
+    wait_blocked(&mut ui, agent, "dialog izin Codex");
+    // the first thing it is sent: the notice, never a pane list
+    let first = bg.recv();
+    assert_eq!(first["event"], "notice", "{first}");
+    let n = &first["params"];
+    assert_eq!(n["kind"], "blocked", "a permission dialog is not the agent's question: {n}");
+    assert!(n["text"].as_str().unwrap().contains("curl"), "{n}");
+    assert_eq!(n["pane"], agent);
+    assert!(n["n"].as_u64().is_some_and(|x| x > 0) && !n["name"].as_str().unwrap().is_empty() && !n["text"].as_str().unwrap().is_empty(), "{n}");
+    assert!(!n["text"].as_str().unwrap().contains('\n') || n["text"].as_str().unwrap().len() <= 800, "{n}");
+    // saying it is shown has no answer of its own
+    bg.send(json!({"method": "notice_ok", "params": {"n": n["n"]}}));
+    // gone from the screen (here: the pane is closed): the phone takes its notice back, and nothing came in between
+    ui.call("pane.close", json!({"pane": agent}));
+    let next = bg.recv();
+    assert_eq!((&next["event"], &next["params"]["pane"]), (&json!("notice_gone"), &json!(agent)), "{next}");
+    assert_eq!(bg.call("ping", json!({}))["result"], json!({}));
+    quiet.s.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    assert!(quiet.recv().is_null(), "a phone that asked for no kind was told something");
+}
+
 /// TECH 79.6, SEC-45 (9): `gembala tutup-hp` on the machine puts every phone out at once and keeps the door shut over
 /// a restart; only the paired app opens it again. With no daemon the file is set to off for its next start.
 #[test]
