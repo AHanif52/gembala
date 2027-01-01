@@ -112,4 +112,5 @@ test("one app posts the banner: the chosen or last app, else the one running", (
   assert.equal(bannerApp("chat", "chat", ["terminal"]), "terminal"); // Chat closed: Terminal posts, the click starts Chat
   assert.equal(bannerApp("terminal", "terminal", ["chat"]), "chat");
   assert.equal(bannerApp("last", "terminal", []), "terminal"); // an older daemon reports no apps
+  assert.equal(bannerApp("chat", undefined, []), "terminal");
 });

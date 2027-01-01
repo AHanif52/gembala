@@ -311,16 +311,18 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let chatNote = $state("");
   /// FR-121: `ask` is a ui.* call answering `others`; when the other app isn't running, start it (Chat: the bundle it lives
   /// in; Terminal: the Chat bundle inside it) and ask again once it has connected (up to ~10 s)
-  async function withOther(ask: () => Promise<any>) {
+  /// true = the other app took it
+  async function withOther(ask: () => Promise<any>): Promise<boolean> {
     chatNote = "";
     const once = () => ask().then((r) => r?.others > 0, () => false);
-    if (await once()) return;
+    if (await once()) return true;
     if (await invoke(chatApp ? "open_terminal" : "open_chat").then(() => true, () => false))
       for (let i = 0; i < 20; i++) {
         await new Promise((r) => setTimeout(r, 500));
-        if (await once()) return;
+        if (await once()) return true;
       }
     chatNote = tt("chat.termClosed");
+    return false;
   }
   const showInTerminal = (pane: number) => withOther(() => call("ui.show", { pane, app: "terminal" }));
   const showInChat = (pane: number) => withOther(() => call("ui.show", { pane, app: "chat" }));
@@ -3895,7 +3897,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       notes.forEach((n) => n.pane === p && (n.seen = true));
       // pen 155: "Chat"/"Terminal" chosen and that app was closed (this one posted): start it and show the pane there
       const want = ui.notify_opens;
-      if ((want === "chat" || want === "terminal") && want !== (chatApp ? "chat" : "terminal") && meta[p] && !dead[p]) return void (chatApp ? showInTerminal(p) : showInChat(p));
+      // (no bundle to start, e.g. Linux or a debug build, or it never connected: the pane opens here instead)
+      if ((want === "chat" || want === "terminal") && want !== (chatApp ? "chat" : "terminal") && meta[p] && !dead[p])
+        return void (chatApp ? showInTerminal(p) : showInChat(p)).then((ok) => ok || jumpTo(p));
       if (meta[p] && !dead[p]) jumpTo(p);
     });
     const unlistenFinder = listen("finder-open", () => openFinder());
