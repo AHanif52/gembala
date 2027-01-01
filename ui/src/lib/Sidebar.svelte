@@ -151,7 +151,7 @@
 {/snippet}
 
 <!-- FR-98: the `.full` padding also applies with a native frame (Linux), where there are no macOS window buttons -->
-<aside class="side" aria-label={tt("menu.tab")} style:width="{width}px" class:dragging={!!dragging} class:full={full || !isMac}>
+<aside class="side" aria-label={tt("menu.tab")} style:width="{width}px" style:--side-w="{width}px" class:dragging={!!dragging} class:full={full || !isMac}>
   <!-- transparent title bar: window button area + window drag -->
   <div class="drag" data-tauri-drag-region></div>
   {#if head.bars.length}

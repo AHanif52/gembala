@@ -277,7 +277,8 @@
     bottom: 46px;
     z-index: 9;
     box-sizing: border-box;
-    width: 272px;
+    /* .side is its own stacking layer and the pane grid paints over it: a card wider than the sidebar is cut */
+    width: min(272px, calc(var(--side-w, 288px) - 16px));
     max-width: calc(100vw - 16px);
     /* a very short window: the card scrolls instead of running past the top edge */
     max-height: calc(100vh - 60px);
@@ -291,6 +292,7 @@
     font: 12px system-ui, -apple-system, sans-serif;
   }
   .usage-card.narrow {
+    width: 272px; /* the rail (z-index 4) is above the grid */
     left: 60px;
     bottom: 12px;
   }
