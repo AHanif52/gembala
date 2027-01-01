@@ -568,6 +568,70 @@ fn resume_binds_session_history_and_guards() {
     assert_eq!(c.finish(second)["snapshot"]["state"], "interrupted");
 }
 
+/// FR-121 screen 159 (TECH 76.4): a terminal pane running the same agent on the session holds it. `takeover` closes
+/// that pane only while it is quiet; otherwise nothing is closed.
+#[test]
+fn resume_takes_the_session_over_from_a_quiet_terminal_pane() {
+    let d = start_home("takeover"); let mut c = Client::ui(&d); let pane = c.create(&d);
+    let cwd = std::fs::canonicalize(&d.dir).unwrap();
+    write_session(&d.dir, "mine.jsonl", "fixture-session", &cwd, 3);
+    write_session(&d.dir, "two.jsonl", "two-session", &cwd, 3);
+    // the same agent in a terminal: a shell that runs what is typed, `h <event>` = its hook on fixture-session
+    let g = env!("CARGO_BIN_EXE_gembala");
+    // (a file, not `sh -c`: the profile's hook flags come before its arguments)
+    let term_cmd = d.dir.join("fake-term");
+    std::fs::write(&term_cmd, format!("#!/bin/sh\nh() {{ printf '%s' '{{\"session_id\":\"fixture-session\"}}' | '{g}' hook commandcode \"$1\" -; }}\nwhile read l; do eval \"$l\"; done\n")).unwrap();
+    std::fs::set_permissions(&term_cmd, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(d.dir.join("config.toml"), format!("[[profile]]\nid = \"commandcode\"\ncommand = {:?}\n[[profile]]\nid = \"shell\"\ntoken = true\n", term_cmd.to_string_lossy())).unwrap();
+    let t0 = Instant::now();
+    while c.call("config.get", json!({}))["result"]["values"]["profiles"].to_string().contains("fake-cmd") {
+        assert!(t0.elapsed() < Duration::from_secs(10), "config not reloaded");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let term = c.call("pane.create", json!({"profile":"commandcode", "workspace":"test", "cwd":d.dir}))["result"]["pane"].as_u64().unwrap();
+    let say = |c: &mut Client, line: &str, status: &str| {
+        let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, format!("{line}\n"));
+        c.call("pane.write", json!({"pane":term, "data":data}));
+        let t0 = Instant::now();
+        while c.call("pane.info", json!({"pane":term}))["result"]["status"] != status {
+            assert!(t0.elapsed() < Duration::from_secs(10), "{line}: {}", c.call("pane.info", json!({"pane":term})));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let resume = |c: &mut Client, take: Option<u64>| {
+        let mut p = json!({"pane":pane, "sessionId":"fixture-session"});
+        if let Some(t) = take { p["takeover"] = json!(t); }
+        c.call("cc.resume", p)
+    };
+    let alive = |c: &mut Client| c.call("pane.info", json!({"pane":term}))["result"]["status"].is_string();
+    say(&mut c, "h busy", "working");
+    assert_eq!(c.call("pane.info", json!({"pane":term}))["result"]["session"], "fixture-session");
+    assert_eq!(resume(&mut c, None)["error"]["code"], "session_in_use");
+    assert_eq!(resume(&mut c, Some(term))["error"]["code"], "holder_busy");
+    assert!(alive(&mut c));
+    say(&mut c, "h permission", "blocked");
+    assert_eq!(resume(&mut c, Some(term))["error"]["code"], "holder_busy");
+    // the agent's own child (an MCP server, here a sleep) is not a program beside it (that case: pty::others_than)
+    say(&mut c, "sleep 30 & h end", "done");
+    // not the holder: a shell pane, or the holder asked about another session
+    let shell = c.call("pane.create", json!({"profile":"shell", "workspace":"test", "cwd":d.dir}))["result"]["pane"].as_u64().unwrap();
+    let mut p = json!({"pane":pane, "sessionId":"fixture-session", "takeover":shell});
+    assert_eq!(c.call("cc.resume", p.clone())["error"]["code"], "holder_changed");
+    p["sessionId"] = json!("two-session");
+    p["takeover"] = json!(term);
+    assert_eq!(c.call("cc.resume", p)["error"]["code"], "holder_changed");
+    assert!(alive(&mut c));
+    // quiet: the terminal pane is closed, then the session is bound here
+    let r = resume(&mut c, Some(term));
+    assert_eq!(r["result"]["sessionId"], "fixture-session", "{r}");
+    assert_eq!(c.call("pane.info", json!({"pane":pane}))["result"]["session"], "fixture-session");
+    let t0 = Instant::now();
+    while alive(&mut c) {
+        assert!(t0.elapsed() < Duration::from_secs(5), "the terminal pane stayed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn snapshot_keeps_the_prompt_of_every_run() {
     let d = start("prompts"); let mut c = Client::ui(&d); let pane = c.create(&d);

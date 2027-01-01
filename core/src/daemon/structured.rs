@@ -1405,6 +1405,29 @@ pub(super) fn stale(st: &State, p: &Value) -> Res {
     Ok(json!({"stale": stale}))
 }
 
+/// TECH 76.4 "Lanjutin di sini": the terminal pane holding the session goes only while nothing is going on in it (not
+/// working or asking, not a harness stage, no message still on its way in, no program beside the agent), all checked
+/// here in one step; then `pane.close`'s own path, and the session is bound once the process group is really gone
+fn take_over(st: &Arc<State>, id: u64, pane: &super::Pane) -> Result<(), &'static str> {
+    if matches!(*pane.status.lock().unwrap(), "working" | "blocked")
+        || pane.sent_check.lock().unwrap().is_some()
+        || st.harness.lock().unwrap().is_locked(id)
+    {
+        return Err("holder_busy");
+    }
+    let t = pane.terminal().map_err(|_| "holder_changed")?;
+    let Some((agent, _)) = crate::pty::busy(&t.master, t.sid) else { return Err("holder_changed") };
+    if crate::pty::others_than(t.sid, agent) { return Err("holder_busy"); }
+    let sid = t.sid;
+    super::close_pane(st, id, pane);
+    // `close_pane` sends HUP and SIGKILLs after 3 s
+    for _ in 0..50 {
+        if unsafe { libc::killpg(sid, 0) } != 0 { return Ok(()); }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err("holder_busy")
+}
+
 fn block_value(block: &Block) -> Value {
     match block {
         Block::Text(text) => json!({"type":"text", "text":clip(text, BLOCK_MAX)}),
@@ -1417,20 +1440,36 @@ fn block_value(block: &Block) -> Value {
 }
 
 /// `cc.resume`: bind the pane to a committed transcript and show its active branch. No spawn: the next `cc.run`
-/// resumes it. A session has one writer, so a second pane cannot bind the same id.
+/// resumes it. A session has one writer, so a second pane cannot bind the same id: another structured pane, or a
+/// terminal pane running the same agent on it (FR-121 screen 159). `takeover` = that terminal pane, closed here first
+/// when it is free to go (TECH 76.4).
 pub(super) fn resume(st: &Arc<State>, p: &Value) -> Res {
     let id = p["pane"].as_u64().ok_or("bad_params")?;
     let pane = st.pane(p)?;
     let cc = backend(&pane)?;
-    if p.as_object().is_none_or(|o| o.keys().any(|k| !["pane", "sessionId"].contains(&k.as_str()))) { return Err("bad_params"); }
+    if p.as_object().is_none_or(|o| o.keys().any(|k| !["pane", "sessionId", "takeover"].contains(&k.as_str()))) { return Err("bad_params"); }
     let wanted = p["sessionId"].as_str().filter(|s| valid_session_id(s)).ok_or("bad_params")?;
+    let takeover = match p.get("takeover") { Some(t) => Some(t.as_u64().ok_or("bad_params")?), None => None };
     if cc.closed.load(Ordering::Acquire) { return Err("no_such_pane"); }
     if cc.data.lock().unwrap().active { return Err("busy"); }
     let others: Vec<(u64, Arc<super::Pane>)> = st.panes.lock().unwrap().iter().map(|(id, p)| (*id, Arc::clone(p))).collect();
+    let alias = format!("{}:{wanted}", cc.agent);
+    let mut holder = None;
     for (other, pane) in &others {
         if *other == id { continue; }
-        if let Ok(backend) = backend(pane)
-            && backend.data.lock().unwrap().session == wanted { return Err("session_in_use"); }
+        if let Ok(backend) = backend(pane) {
+            if backend.data.lock().unwrap().session == wanted { return Err("session_in_use"); }
+        } else if pane.session_alias().as_deref() == Some(alias.as_str()) {
+            holder = Some((*other, Arc::clone(pane)));
+        }
+    }
+    match (holder, takeover) {
+        (None, None) => {}
+        // the card was about another pane or a session that moved on: nothing is closed, the card asks again
+        (None, Some(_)) => return Err("holder_changed"),
+        (Some(_), None) => return Err("session_in_use"),
+        (Some((h, _)), Some(t)) if h != t => return Err("holder_changed"),
+        (Some((h, holder)), Some(_)) => take_over(st, h, &holder)?,
     }
     if cc.agent == "agy" {
         if !st.agy_sessions.lock().unwrap().contains(&cc.cwd, wanted) { return Err("no_such_session"); }

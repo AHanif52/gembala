@@ -29,6 +29,9 @@
     onshell = async () => {},
     resume = "",
     onresumed = () => {},
+    inChat = false,
+    titleOf = (_pane: number) => "",
+    onholder = (_pane: number) => {},
   }: {
     pane: number;
     agent?: "commandcode" | "agy" | "omp";
@@ -41,7 +44,15 @@
     onshell?: () => Promise<unknown>; // `exit`, `/exit`, `/quit`: back to the shell in this pane (reverse of FR-107); closing cancels a run
     resume?: string; // session of this pane before the daemon restarted (phase 4): reopened read-first
     onresumed?: () => void;
+    /// FR-121 screen 159 (TECH 76.4): a terminal pane holding the session; Chat says "di Terminal", Terminal names the pane
+    inChat?: boolean;
+    titleOf?: (pane: number) => string;
+    onholder?: (pane: number) => void;
   } = $props();
+  /// the session asked for is held by a terminal pane running the same agent: Lanjutin di sini / Batal / Buka di Terminal
+  let held = $state<{ sid: string; cut: boolean; pane: number; title: string; name: string; busy: boolean; error?: string; retry?: boolean } | null>(null);
+  let taking = $state(false);
+  const codeOf = (e: unknown) => (e && typeof e === "object" && "code" in e ? String((e as { code: unknown }).code) : String(e ?? "").replace(/^Error: /, ""));
 
   // +page keys this component by pane id: one instance per pane, so reading it once is right
   let v = $state<View>(untrack(() => views.get(pane) ?? emptyView()));
@@ -141,19 +152,49 @@
     if (focused) input?.focus();
   });
 
+  function opened(r: any, id: string, cut: boolean) {
+    const messages = r?.history?.messages ?? [];
+    loadHistory(v, r.sessionId ?? id, messages);
+    outside = false;
+    restored = false;
+    held = null;
+    banner = { ok: true, n: messages.length, cut, partial: !!r?.history?.partial, agySelected: agent === "agy" };
+    locked = cut;
+  }
   async function openSession(id: string, cut = false) {
     picking = null;
     try {
-      const r = await call("cc.resume", { pane, sessionId: id });
-      const messages = r?.history?.messages ?? [];
-      loadHistory(v, r.sessionId ?? id, messages);
-      outside = false;
-      restored = false;
-      banner = { ok: true, n: messages.length, cut, partial: !!r?.history?.partial, agySelected: agent === "agy" };
-      locked = cut;
+      opened(await call("cc.resume", { pane, sessionId: id }), id, cut);
     } catch (e) {
+      if (codeOf(e) === "session_in_use" && (await findHolder(id, cut))) return;
       banner = { ok: false, error: errText(e) };
       locked = false;
+    }
+  }
+  /// the daemon's error carries no pane, so the holder is looked up: a terminal pane whose session is this one
+  async function findHolder(sid: string, cut: boolean) {
+    const list: number[] = await call("pane.list").catch(() => []);
+    const infos: Record<string, any> = await call("pane.infos", { panes: list.filter((x) => x !== pane) }).catch(() => ({}));
+    const hit = Object.entries(infos).find(([, i]) => i && !i.kind && i.session === sid);
+    if (!hit) return false;
+    const [p, i] = [Number(hit[0]), hit[1]];
+    held = { sid, cut, pane: p, title: titleOf(p) || i.pane_name || agent, name: i.pane_name ?? "", busy: i.status === "working" || i.status === "blocked" };
+    banner = null;
+    return true;
+  }
+  /// Lanjutin di sini: the daemon checks the holder is quiet and closes it in the same step (holder_busy /
+  /// holder_changed = nothing closed); a failure after that leaves the session on disk, so "Coba lagi" resumes plainly
+  async function takeOver() {
+    const h = held;
+    if (!h || taking) return;
+    taking = true;
+    try {
+      opened(await call("cc.resume", { pane, sessionId: h.sid, ...(h.retry ? {} : { takeover: h.pane }) }), h.sid, h.cut);
+    } catch (e) {
+      const c = codeOf(e);
+      held = { ...h, error: errText(e), retry: !h.retry && c !== "holder_busy" && c !== "holder_changed" && c !== "session_in_use" ? true : h.retry };
+    } finally {
+      taking = false;
     }
   }
   async function openGate() {
@@ -370,6 +411,18 @@
       {/each}
     </section>
   {/each}
+  {#if held}
+    <div class="resume held" class:bad={!!held.error} role="status">
+      <p>
+        <b>{inChat ? t("cc.heldTerm", { title: held.title }) : t("cc.heldPane", { title: held.title, name: held.name })}</b><br />
+        <small>{held.retry ? t("cc.heldGone") : inChat ? t("cc.heldWhy") : t("cc.heldWhyPane")}</small>
+        {#if held.error}<br /><small class="err">{held.error}</small>{:else if held.busy && !held.retry}<br /><small>{t("cc.heldBusy")}</small>{/if}
+      </p>
+      <button class="btn" onclick={() => (held = null)}>{t("common.cancel")}</button>
+      {#if !held.retry}<button class="btn" onclick={() => held && onholder(held.pane)}>{inChat ? t("cc.heldOpenTerm") : t("cc.heldOpenPane")}</button>{/if}
+      <button class="btn pri" disabled={taking || (held.busy && !held.retry)} onclick={takeOver}>{held.retry ? t("cc.heldRetry") : t("cc.heldTake")}</button>
+    </div>
+  {/if}
   {#if banner}
     <div class="resume" class:bad={!banner.ok} role="status">
       <p>
@@ -662,6 +715,9 @@
   }
   .resume small {
     color: var(--muted);
+  }
+  .resume small.err {
+    color: var(--tx-red);
   }
   .msgs {
     flex: 1;

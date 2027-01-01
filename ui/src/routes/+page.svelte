@@ -4455,7 +4455,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         focused={!settingsOpen && !pal && !picker}
         bind:model={() => meta[p]?.ccModel ?? "", (x) => meta[p] && (meta[p].ccModel = x)}
         bind:effort={() => meta[p]?.ccEffort ?? "", (x) => meta[p] && (meta[p].ccEffort = x)}
-        onterminal={() => showInTerminal(p)} onshell={() => showInTerminal(p)} />
+        onterminal={() => showInTerminal(p)} onshell={() => showInTerminal(p)}
+        inChat={chatApp} titleOf={(h) => labels[h] || meta[h]?.name || ""} onholder={(h) => void showInTerminal(h)} />
     {/key}
   {/snippet}
   <!-- TECH 76.7 (b1c), 76.9: a CLI agent stays in its PTY; Chat shows its hooks' conversation and types into it -->
@@ -4585,7 +4586,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                   await call("pane.close", { pane }).catch(() => {});
                   onexit(pane);
                 }}
-                resume={meta[pane].ccResume ?? ""} onresumed={() => meta[pane] && delete meta[pane].ccResume} />
+                resume={meta[pane].ccResume ?? ""} onresumed={() => meta[pane] && delete meta[pane].ccResume}
+                titleOf={(h) => labels[h] || meta[h]?.name || ""} onholder={(h) => jumpTo(h)} />
               {:else if active}
               <Tile bind:this={tiles[pane]} {pane} codexPane={agentOf(pane) === "codex"} ssh={sshOn(pane)?.size ?? null} focused={at.ws === wi && at.tab === ti && pane === t.focus && lempar?.pane !== pane && rich?.pane !== pane && !ed} {ui} zoom={zoom + (meta[pane]?.zoom ?? 0)} {onexit} onlink={(url: string) => onlink(pane, url)}
                 onpasted={(path: string) => meta[pane] && (meta[pane].pastes = [...(meta[pane].pastes ?? []), path])}
