@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { KINDS, awayLanes, bannerApp, blockedKind, clear, enabled, newState, noteGroups, placeOf, plan, popChoices, popQuick, popReady, rowMark, stillOpen, settle, soundOn, where } from "./notice.ts";
+import { KINDS, awayLanes, bannerApp, deliver, blockedKind, clear, enabled, newState, noteGroups, placeOf, plan, popChoices, popQuick, popReady, rowMark, stillOpen, settle, soundOn, where } from "./notice.ts";
 
 const ev = (pane, kind, now, over = {}) => ({
   pane,
@@ -206,4 +206,26 @@ test("FR-128 pen 194: away lanes per agent, coloured by how the work ended", () 
   // notes.list comes newest first: the end is still the latest failure
   const two = awayLanes([], [{ key: "g", pane: 2, at: 1800 }, { key: "g", pane: 2, at: 1200 }], 1000, 2000);
   assert.deepEqual(two[0].end, { tone: "failed", at: 1800 });
+});
+
+test("FR-128: two apps, any focus, any notify_opens, whoever notes first: exactly one place", () => {
+  const apps = ["terminal", "chat"];
+  for (const focus of ["terminal", "chat", null])
+    for (const opens of ["last", "terminal", "chat"])
+      for (const last of apps)
+        // both apps may call notes.add first; deliver never sees `fresh`, so the order can't change the outcome
+        for (const first of apps) {
+          const at = (me) => deliver({ me, seen: focus === me, focused: focus !== null, visible: false, sidebar: false, opens, last, apps, muted: false });
+          const out = (first === "chat" ? ["chat", "terminal"] : apps).map((me) => [me, at(me)]).filter(([, p]) => p !== "none");
+          assert.equal(out.length, 1, JSON.stringify({ focus, opens, last, first, out }));
+          if (focus) assert.deepEqual(out[0], [focus, "popup"]);
+          else assert.equal(out[0][1], "banner");
+        }
+  const base = { apps, opens: "last", last: "chat", visible: false, muted: false };
+  assert.equal(deliver({ ...base, me: "terminal", seen: true, focused: true, sidebar: true }), "mark");
+  assert.equal(deliver({ ...base, me: "chat", seen: true, focused: true, sidebar: true }), "popup");
+  assert.equal(deliver({ ...base, me: "terminal", seen: true, focused: true, sidebar: false, visible: true }), "none");
+  assert.equal(deliver({ ...base, me: "terminal", seen: true, focused: true, sidebar: false, muted: true }), "none");
+  assert.equal(deliver({ ...base, me: "terminal", seen: true, focused: true, sidebar: true, muted: true }), "mark");
+  assert.equal(deliver({ ...base, me: "chat", seen: false, focused: false, sidebar: false, muted: true }), "none");
 });

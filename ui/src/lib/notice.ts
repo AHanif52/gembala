@@ -223,3 +223,19 @@ export function awayLanes(rows: StatusRow[], fails: { key: string; pane: number;
 }
 /// shown once, when the person comes back after more than 15 minutes away
 export const AWAY_MIN_S = 15 * 60;
+
+/// FR-128 (TECH 77.3): where this app shows an event; both apps run it and exactly one place comes out. The window
+/// looked at (`seen`, only one has focus) decides by placeOf; while some Gembala window is looked at (`focused` from
+/// daemon.info) the others show nothing; with none looked at, the one app FR-121 picks posts the banner. "Diemin" holds
+/// pop ups and banners, not marks. Who noted the event first (notes.add `fresh`) plays no part: that is History only.
+export function deliver(o: {
+  me: AppName; seen: boolean; focused?: boolean; visible: boolean; sidebar: boolean;
+  opens?: string; last?: string; apps: string[]; muted: boolean;
+}): Place {
+  if (o.seen) {
+    const p = placeOf({ seen: true, visible: o.visible, sidebar: o.sidebar, chat: o.me === "chat" });
+    return o.muted && p === "popup" ? "none" : p;
+  }
+  if (o.focused || o.muted) return "none";
+  return bannerApp(o.opens, o.last, o.apps) === o.me ? "banner" : "none";
+}

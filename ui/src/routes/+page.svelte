@@ -57,7 +57,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { safeResume, suggestion } from "$lib/resume";
   import { newer, noteLines, upgradeCmd, type Upd } from "$lib/update";
   import { cleanTitle, mentionLabel } from "$lib/label";
-  import { KINDS, actKey, bannerApp, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind, type NoteRow, type Popup, type Lane, AWAY_MIN_S, awayLanes, placeOf, rowMark, stillOpen } from "$lib/notice";
+  import { KINDS, actKey, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind, type NoteRow, type Popup, type Lane, AWAY_MIN_S, awayLanes, deliver, rowMark, stillOpen } from "$lib/notice";
   import { frontCard, needPanes, needRows, type GateNeed, type HeldNeed, type MsgNeed, type NeedRow, type OpenNeed, type PaneNeed, type ReplyNeed, type StuckNeed } from "$lib/attention";
   import type { UsageRow } from "$lib/usage";
   import { cleanGrid, crossLink, GRID_MAX, type GridLine, gridInsert, gridLines, gridMove, gridRatio, gridRects, ownerDot, relRows, splitRows, subtabRows, type HelperDot } from "$lib/subtabs";
@@ -3068,7 +3068,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   async function restore() {
     loadNotes();
     chatApp = (await appKind) === "chat";
-    boot = (await call("daemon.info")).boot;
+    ({ boot, mute_until: muteUntil = 0 } = await call("daemon.info"));
     void awayCheck().finally(tellFocus); // a freshly opened app also shows what happened while no Gembala was looked at
     const saved = await call("layout.load");
     const alive = new Set<number>(await call("pane.list"));
@@ -3602,10 +3602,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const nst = newState();
   function notice(pane: number | undefined, kind: NoticeKind, o: { detail?: string; force?: boolean; bell?: boolean; run?: string; ref?: string | number } = {}) {
     const m = pane === undefined ? undefined : meta[pane];
+    const me = chatApp ? "chat" : "terminal";
     if (m && pane !== undefined && o.bell !== false) {
-      const place = placeOf({ seen, visible: onScreen(pane), sidebar, chat: chatApp });
-      const on = o.force || enabled(kind, notify);
-      void note(pane, kind, o.detail, o.ref).then((fresh) => fresh && on && place === "popup" && pop(pane, kind, typeof o.ref === "string" ? o.ref : undefined));
+      note(pane, kind, o.detail, o.ref);
+      // FR-128: only the window looked at shows a pop up (deliver); the banner below is for when none is
+      const place = deliver({ me, seen, focused: seen, visible: onScreen(pane), sidebar, apps: [], muted: muteUntil * 1000 > Date.now() });
+      if (place === "popup" && (o.force || enabled(kind, notify)) && firstTime(pane, kind, o.ref)) pop(pane, kind, typeof o.ref === "string" ? o.ref : undefined);
     }
     if (seen || (!o.force && !enabled(kind, notify))) return;
     if (m && cfg?.values.profiles.find((p) => p.id === m.profile)?.notify === false && !o.force) return;
@@ -3632,9 +3634,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (show.bounce) invoke("attention").catch(() => {}); // the Dock bounces only when action is needed
       invoke("notify_pane", { title: show.title, body: show.body, sound: show.sound, pane: show.pane || undefined, replace: p.remove }).catch(() => {});
     };
-    // FR-121 pen 155: one app posts, the one a notification should open (or the running one), so it never comes twice
-    const me = chatApp ? "chat" : "terminal";
-    void call("daemon.info").then((i) => bannerApp(ui.notify_opens, i?.last_app, i?.apps ?? []) === me && post(), () => post());
+    // FR-121 pen 155 + FR-128: one app posts (the one a notification should open, or the running one), and only while
+    // no Gembala window is looked at, so it never comes twice and never on top of a pop up
+    void call("daemon.info").then(
+      (i) =>
+        deliver({ me, seen: false, focused: i?.focused, visible: false, sidebar, opens: ui.notify_opens, last: i?.last_app, apps: i?.apps ?? [], muted: (i?.mute_until ?? 0) * 1000 > Date.now() }) === "banner" && post(),
+      () => post(),
+    );
   }
   /// FR-87: a card waiting for your OK (kiriman antar agent, Buka dan kirim) or a message that was refused or expired.
   /// `msg.event` carries pane names, not ids (names are unique, FR-79); a name that matches no pane = no banner.
@@ -3661,14 +3667,17 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const onScreen = (pane: number) => seen && !settingsOpen && !!tab && panes(tab.tree).includes(pane);
   /// `ref` names the event for both apps: the pane's status_seq (the daemon's count of its status changes) or the message
   /// id; none = the 60 s rule
-  /// resolves to `fresh`: false = the other app noted this event already (it shows the pop up, not this one)
-  function note(pane: number, kind: NoticeKind, detail = "", ref?: string | number): Promise<boolean> {
+  /// a History row; both apps may note the same event, the daemon keeps one (`fresh` is for History only)
+  function note(pane: number, kind: NoticeKind, detail = "", ref?: string | number) {
     const reason = detail.replace(/^reason\./, "");
-    return call("notes.add", { pane, kind, reason: /^[\w-]{0,40}$/.test(reason) ? reason : "", ref }).then(
-      (r: { id?: number; fresh?: boolean }) => (r?.id && onScreen(pane) && seeNotes([r.id]), !!r?.fresh),
-      () => false,
-    );
+    call("notes.add", { pane, kind, reason: /^[\w-]{0,40}$/.test(reason) ? reason : "", ref })
+      .then((r: { id?: number }) => r?.id && onScreen(pane) && seeNotes([r.id]))
+      .catch(() => {});
   }
+  /// one pop up per event in this app: the same pane, kind and ref (a repeated status poll, a second msg.event) = none
+  const popped = new Set<string>();
+  const firstTime = (pane: number, kind: NoticeKind, ref?: string | number) =>
+    ref === undefined || (!popped.has(`${pane}:${kind}:${ref}`) && !!popped.add(`${pane}:${kind}:${ref}`));
   // FR-128 pen 191/193: pop ups while a Gembala window is looked at but the event's pane isn't on screen (placeOf)
   let popups = $state<Popup[]>([]);
   let popId = 0;
@@ -3698,6 +3707,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   const unseen = $derived(noteRows.filter((n) => !n.seen).length);
   // FR-128 pen 194: read away_since before telling the daemon we're back (that resets it); once per return
+  /// FR-128 "Diemin 1 jam" (notify.mute, unix s): pop ups, banners and sounds wait; sidebar marks and the tray count don't
+  let muteUntil = $state(0);
   let away = $state<{ since: number; now: number; lanes: Lane[] } | null>(null);
   async function awayCheck() {
     const since: number = (await call("daemon.info").catch(() => null))?.away_since ?? 0;
@@ -4024,6 +4035,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       }
       // FR-93: the daemon verified a limit signal from the agent's own hook; the pane's buttons wait for a mockup
       if (payload.event === "notes.changed") loadNotes(); // FR-128: either app noted or saw something
+      if (payload.event === "notify.mute") muteUntil = payload.params?.until ?? 0; // FR-128 "Diemin": holds pop ups too
       if (payload.event === "pane.limit") {
         syncHold(payload.params.pane, payload.params.limit ?? null, meta[payload.params.pane]?.loginStep ?? null);
         if (payload.params.limit) notice(payload.params.pane, "limit");
