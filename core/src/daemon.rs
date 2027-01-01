@@ -1258,6 +1258,8 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
                     let hashes = codex_hook_hashes(st).ok_or("codex_hooks_unavailable")?;
                     set("hooks_trusted", json!(hashes))?;
                     set("hooks_exe", json!(st.hooks.exe))?;
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                    set("hooks_at", json!(now as i64))?;
                     reload_config(st);
                 }
                 Some(false) => {
@@ -1267,7 +1269,7 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
                 None => {}
             }
             let v = st.config.lock().unwrap()["values"]["codex"].clone();
-            Ok(json!({"state": codex_hooks_state(&v, &st.hooks.exe).0}))
+            Ok(json!({"state": codex_hooks_state(&v, &st.hooks.exe).0, "at": v["hooks_at"]}))
         }
         "agents.detect" => {
             // FR-28: hasil tersimpan; "Periksa ulang" = refresh
