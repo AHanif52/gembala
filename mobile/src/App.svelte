@@ -294,8 +294,7 @@
           {#each net.machines as m (m.id)}
             <button class="card row mcard" onclick={() => (m.id === net.cur && net.up ? go("machine") : (void open(m.id), go("", true)))}>
               <Icon n="machine" />
-              <span class="grow"><b>{m.name}</b><span class="mute block">{m.id !== net.cur ? t("m.tap") : net.up ? t("m.now", { n: net.ms }) : t("m.off")}</span>
-</span>
+              <span class="grow"><b>{m.name}</b><span class="mute block">{m.id !== net.cur ? t("m.tap") : net.up ? t("m.now", { n: net.ms }) : t("m.off")}</span></span>
               {#if m.id === net.cur && st && !mine}<span class="mute">{t("m.agents", { n: st.panes.filter((p) => p.agent).length })}</span>{/if}
               {#if m.id === net.cur && st && mine}
                 <span class="nums"><span><b>{st.panes.filter((p) => p.agent).length}</b>{t("m.col")}</span><span><b class={need.length ? "blocked" : ""}>{need.length}</b>{t("m.need")}</span><span><b>{cpu}</b>CPU</span></span>
