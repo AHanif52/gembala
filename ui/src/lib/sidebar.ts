@@ -1,5 +1,5 @@
 // FR-119: types and pure parts shared by the page and Sidebar.svelte (TECH 70.3).
-import type { Node } from "./layout.ts";
+import { panes, type Node } from "./layout.ts";
 
 export type Tab = { id: string; title: string; tree: Node; focus: number; color?: string; parent?: string; opener?: number; helpersOpen?: boolean; shellsOpen?: boolean; grid?: string[]; gridRows?: boolean; gridRatio?: { x: number; y: number } };
 export type Ws = { id: string; name: string; root: string; tabs: Tab[]; collapsed?: boolean; accounts?: Record<string, string>; color?: string | null; brief?: string; host?: string }; // FR-61: default account per agent; FR-44: block color; FR-13: brief; FR-114: on an SSH host
@@ -42,4 +42,12 @@ export function stageBar(run: { state: string; current: number | null; gate: num
   const all = run.state === "done";
   const now = all ? run.steps.length - 1 : Math.max(0, run.gate ?? run.current ?? 0);
   return { at: now + 1, marks: run.steps.map((_, i) => (all || i < now ? "done" : i === now ? "now" : "todo")) };
+}
+
+/// Gembala Chat (user's decision 1 Jan 2027): the sidebar lists agents only. A tab stays when one of its panes is an
+/// agent (`agent` also answers for a pane that ran one while Chat had it on screen), or when it owns a helper that is.
+/// The layout itself is unchanged: only what is shown.
+export function agentTabs<T extends { id: string; parent?: string; tree: Node }>(tabs: T[], agent: (pane: number) => boolean): T[] {
+  const has = (t: T) => panes(t.tree).some(agent);
+  return tabs.filter((t) => has(t) || (!t.parent && tabs.some((k) => k.parent === t.id && has(k))));
 }

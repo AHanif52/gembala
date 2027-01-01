@@ -22,7 +22,7 @@
   let {
     wss = $bindable(), editing = $bindable(), updOpen = $bindable(), bell = $bindable(), notes,
     at, meta, hosts, hostGroups, hostState, hostTry, hostUpd, hostEdit = $bindable(), runs, needList, order, rtabs, showKey, previews, showPreview, labels, loads, loadOpen, dragging,
-    latestHelper, helperTip, asking, mdPane, simple, full, now, upd, updNew, appVer, width, foot, fn,
+    latestHelper, helperTip, asking, mdPane, simple, full, now, upd, updNew, appVer, width, foot, fn, chat = false,
   }: {
     wss: Ws[];
     editing: { kind: "tab" | "ws" | "pane"; id: string; value: string } | null;
@@ -62,6 +62,8 @@
     width: number;
     foot: FootProps;
     fn: Record<string, (...a: any[]) => any>; // the page's own functions; they never change
+    /// Gembala Chat: agents only (fn.shownTabs), its name in the corner, an empty workspace starts a conversation
+    chat?: boolean;
   } = $props();
   let needAll = $state(false);
 
@@ -72,11 +74,11 @@
     dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostName, jumpTo, needCountIn, needIcon,
     noteTitle, noteWho, noteText, openNote, seeNotes, noteMark,
     needSub, needTitle, needWho, newTab, newTask, openFlow, openLoad, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowEnd, rowParams, saveEdit, sendNow,
-    showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, tabMenu, tabStatus, title, wsMenu, wsPane,
+    newChat, shownTabs, showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, tabMenu, tabStatus, title, wsMenu, wsPane,
   } = fn;
   const ws = $derived(wss[at.ws]);
   const stateOf = (p: number) => paneState({ status: stat(p), limit: !!meta[p]?.limit, cut: paneCut(p) });
-  const head = $derived(statusCounts(wss.flatMap((w) => w.tabs.flatMap((t) => panes(t.tree))).filter((p) => meta[p]).map(stateOf)));
+  const head = $derived(statusCounts(wss.flatMap((w) => (shownTabs(w) as Tab[]).flatMap((t) => panes(t.tree))).filter((p) => meta[p]).map(stateOf)));
   const pc = (n: number | null) => (n === null ? "" : `${Math.round(n)}%`);
   /// "2 working, 1 done": the helpers that don't need a look, in one line
   const calm = (kids: Tab[]) => statusCounts(kids.map((k) => stateOf(k.focus))).counts.map((c) => tt(`side.n.${c.word}`, { n: c.n })).join(", ");
@@ -160,7 +162,7 @@
 <!-- FR-98: the `.full` padding also applies with a native frame (Linux), where there are no macOS window buttons -->
 <aside class="side" aria-label={tt("menu.tab")} style:width="{width}px" style:--side-w="{width}px" class:dragging={!!dragging} class:full={full || !isMac}>
   <!-- transparent title bar: window button area + window drag -->
-  <div class="drag" data-tauri-drag-region></div>
+  <div class="drag" data-tauri-drag-region>{#if chat}<b class="app" data-tauri-drag-region>Chat</b>{/if}</div>
   {#if head.bars.length}
     <div class="herd">
       <div class="bars" aria-hidden="true">{#each head.bars as b, i (i)}<i class={b}></i>{/each}</div>
@@ -229,14 +231,14 @@
                     <span class="wsgit" title={tt("ws.git", { branch: g.branch, files: g.files ?? 0, ahead: g.ahead ?? 0, behind: g.behind ?? 0 })}><span class="br">{g.branch}</span>{#if g.files}<span>{ttn("side.files", g.files)}</span>{/if}{#if g.ahead}<span>↑{g.ahead}</span>{/if}{#if g.behind}<span>↓{g.behind}</span>{/if}</span>
                   {/if}
                 {:else if w.collapsed && simple}
-                  <span class="wsgit">{ttn("side.tabs", w.tabs.length)}</span>
+                  <span class="wsgit">{ttn("side.tabs", shownTabs(w).length)}</span>
                 {/if}
                 <span class="wsend">
                   {#if w.collapsed && heavy(w) >= 20}<span class="hot"><Icon name="cpu" size={11} />{pc(heavy(w))}</span>{/if}
                   {#if need}<span class="need" title={tt("need.inWs", { n: need })}><Icon name="hand" size={11} />{need}</span>{/if}
                   {#if failed}<span class="nfail">{tt("side.failedN", { n: failed })}</span>{/if}
                   <!-- FR-44: a folded workspace still shows who is in it and what they are doing -->
-                  {#if w.collapsed && !simple}{@const minis = failed ? 2 : 4}{#each w.tabs.slice(0, minis) as t (t.id)}{@const st = tabStatus(t)}<span class="mini-a" title={title(t)}><AgentBox agent={paneAgent(t.focus)} dot={paneAgent(t.focus) || st ? boxDot(t.focus, asDot(st)) : ""} off={paneCut(t.focus)} /></span>{/each}{#if w.tabs.length > minis}<span>+{w.tabs.length - minis}</span>{/if}{/if}
+                  {#if w.collapsed && !simple}{@const minis = failed ? 2 : 4}{#each (shownTabs(w) as Tab[]).slice(0, minis) as t (t.id)}{@const st = tabStatus(t)}<span class="mini-a" title={title(t)}><AgentBox agent={paneAgent(t.focus)} dot={paneAgent(t.focus) || st ? boxDot(t.focus, asDot(st)) : ""} off={paneCut(t.focus)} /></span>{/each}{#if w.tabs.length > minis}<span>+{w.tabs.length - minis}</span>{/if}{/if}
                   <!-- FR-52: new tab in THIS workspace; right click/Option = pick a profile -->
                   <button class="wsadd" title={tt("side.newTabTip", { name: w.name })} aria-label={tt("side.newTabAria", { name: w.name })}
                     onpointerdown={(e) => e.stopPropagation()}
@@ -247,8 +249,8 @@
               {/if}
             </div>
             {#if !w.collapsed}
-              {#if !w.tabs.length}
-                <button class="quiet" data-wi={wi} data-k="{w.id}:e" class:lift={liftWs} onclick={() => newTab(undefined, wi)}><Icon name="plus" />Tab</button>
+              {#if !shownTabs(w).length}
+                <button class="quiet" data-wi={wi} data-k="{w.id}:e" class:lift={liftWs} onclick={() => (chat ? newChat(wi) : newTab(undefined, wi))}><Icon name="plus" />{chat ? tt("chatStart.begin") : "Tab"}</button>
               {/if}
               {#each helperRows(w) as row (`${row.kind}:${row.tab.id}:${row.pane ?? ""}`)}
                 {@const t = row.tab as Tab}
@@ -433,6 +435,14 @@
     position: absolute;
     inset: 0 0 auto 0;
     height: 36px;
+  }
+  /* Gembala Chat says which app this is, right of the window buttons */
+  .app {
+    position: absolute;
+    top: 10px;
+    left: 80px;
+    font-size: 13px;
+    font-weight: 600;
   }
   .list {
     display: flex;

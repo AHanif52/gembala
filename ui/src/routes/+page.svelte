@@ -3,6 +3,7 @@
   import { onMount, tick, untrack } from "svelte";
   import Tile from "$lib/Tile.svelte";
   import ChatView from "$lib/ChatView.svelte";
+  import ChatStart from "$lib/ChatStart.svelte";
   import HookChat from "$lib/HookChat.svelte";
   import Popups from "$lib/Popups.svelte";
   import AwaySummary from "$lib/AwaySummary.svelte";
@@ -15,7 +16,7 @@
 import changelog from "../../../CHANGELOG.md?raw";
 import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew";
   import Sidebar from "$lib/Sidebar.svelte";
-  import { AGENTS, GLYPH, type Tab, type Ws } from "$lib/sidebar";
+  import { AGENTS, GLYPH, agentTabs, type Tab, type Ws } from "$lib/sidebar";
   import { loadOf, sum, type Load, type Stats, type Use } from "$lib/load";
   import LoadCard from "$lib/LoadCard.svelte";
   import SideRail from "$lib/SideRail.svelte";
@@ -132,6 +133,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /// "· Shell"); the pane's own profile first when it is that agent (FR-87 banner, FR-101 split rows)
   /// agent of a pane: typed in a shell or the pane's own agent profile
   const paneAgent = (p: number) => agentOf(p) || (AGENTS.includes(meta[p]?.agent ?? "") ? meta[p].agent : "");
+  const chatPane = (p: number) => !!paneAgent(p) || meta[p]?.kind === "commandcode" || !!agentSeen[p];
+  /// what the sidebar, Cmd+1..9, next/previous, Cari and the head counts see: in Chat only agents
+  const shownTabs = (w: Ws) => (chatApp ? agentTabs(w.tabs, chatPane) : w.tabs);
+  $effect(() => {
+    if (!chatApp) return;
+    for (const id of Object.keys(meta).map(Number)) if (paneAgent(id) && !untrack(() => agentSeen[id])) agentSeen[id] = true;
+  });
   const agentLabel = (p: number) => {
     const m = meta[p];
     if (!m) return "";
@@ -313,6 +321,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   // (tabs and splits belong to Terminal) and shows one agent's conversation instead of the terminal grid
   const appKind = invoke<string>("app_kind").catch(() => "terminal");
   let chatNote = $state("");
+  /// Gembala Chat (user's decision 1 Jan 2027): the sidebar lists agents only; a pane that ran an agent while Chat had it
+  /// stays listed until it closes, so it doesn't vanish when its agent quits. The layout itself is unchanged.
+  let agentSeen = $state<Record<number, true>>({});
+  /// pen 128: the start of a conversation, from the + button (with no agent on screen it shows by itself)
+  let chatStart = $state<{ wi: number } | null>(null);
+  let chatAgents = $state<{ id: string; agent: string; name: string }[]>([]);
   /// FR-121: `ask` is a ui.* call answering `others`; when the other app isn't running, start it (Chat: the bundle it lives
   /// in; Terminal: the Chat bundle inside it) and ask again once it has connected (up to ~10 s)
   /// true = the other app took it
@@ -453,6 +467,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let helperTip = $state((() => { try { return localStorage.getItem(TIP_KEY) !== "done"; } catch { return true; } })());
   const dismissHelperTip = () => { helperTip = false; try { localStorage.setItem(TIP_KEY, "done"); } catch {} };
   const openTab = (wi: number, t: Tab) => {
+    chatStart = null; // opening a tab leaves the start screen
     at = { ws: wi, tab: wss[wi].tabs.indexOf(t) };
     if (latestHelper?.id === t.id) latestHelper = null;
     zoomed = false;
@@ -506,7 +521,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   // FR-101 item 1: a hand-split tab lists its agents and busy shells; a helper hangs under the pane that opened it
   const splitOf = (t: Tab) => (t.parent ? null : splitRows(panes(t.tree), (p) => !!paneAgent(p), (p) => !!meta[p]?.busy || meta[p]?.status === "blocked"));
   const helperRows = (w: Ws) =>
-    subtabRows(w.tabs, (t) => t.id === tab?.id, (t, p) => (simple ? 0 : (meta[p ?? t.focus]?.subagents ?? 0)), splitOf);
+    subtabRows(shownTabs(w), (t) => t.id === tab?.id, (t, p) => (simple ? 0 : (meta[p ?? t.focus]?.subagents ?? 0)), splitOf);
   // FR-101 (4): only tabs on screen hold an xterm; every other tab is detached (the daemon keeps its panes and history),
   // so opening a tab re-attaches it from the daemon snapshot — scroll position and selection start fresh (TECH 24).
   // Phase 2: message drawer, manual send, message engine data from the daemon
@@ -1482,7 +1497,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     return home(m?.cwd) === "~" ? "~" : base(m?.cwd) || "~";
   };
   /// Global tab order for ⌘1–⌘9
-  const order = $derived(wss.flatMap((w, wi) => w.tabs.flatMap((t, ti) => t.parent ? [] : [{ wi, ti, t }])));
+  const order = $derived(wss.flatMap((w, wi) => shownTabs(w).flatMap((t) => t.parent ? [] : [{ wi, ti: w.tabs.indexOf(t), t }])));
 
   async function createPane(opts: Record<string, unknown> = {}): Promise<number> {
     const profile = (opts.profile as string) ?? "shell";
@@ -2139,6 +2154,30 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const onlink = (pane: number, url: string) => (fileKind(url) ? openMd(pane, url) : (linkAsk = url));
 
   /// FR-30: pick a profile; agents not detected can still be picked (the pane shows how to install)
+  /// pen 128: installed agents (no shell) for the start of a conversation
+  async function loadChatAgents() {
+    const found: Agent[] = await call("agents.detect", {}).catch(() => []);
+    const missing = new Set(found.filter((a) => !a.installed).map((a) => a.agent));
+    chatAgents = (cfg?.values.profiles ?? []).filter((p) => p.id !== "shell" && p.agent !== "shell" && !missing.has(p.agent)).map((p) => ({ id: p.id, agent: p.agent, name: p.name }));
+  }
+  let agentsAsked = false;
+  $effect(() => {
+    if (chatApp && cfg && !agentsAsked) ((agentsAsked = true), void loadChatAgents());
+  });
+  function newChat(wi = at.ws) {
+    chatStart = { wi: Math.max(0, Math.min(wi, wss.length - 1)) };
+    void loadChatAgents();
+  }
+  /// the new pane starts in the workspace's folder, not in the folder of whatever pane was open (a shell in ~)
+  async function startChat(profile: string | undefined, wi: number, account: string | undefined, text: string) {
+    chatStart = null;
+    const w = wss[wi];
+    const talk = ["commandcode", "agy", "omp"].includes((cfg?.values.profiles ?? []).find((p) => p.id === profile)?.agent ?? "");
+    const id = await newTab(profile, wi, account, { from_pane: undefined, cwd: w.root, ...(talk ? { kind: "commandcode" } : {}) });
+    if (text) void firstMessage(id, text);
+    return id;
+  }
+
   async function openPicker() {
     const agents: Agent[] = await call("agents.detect", {}).catch(() => []);
     const missing = new Set(agents.filter((a) => !a.installed).map((a) => a.agent));
@@ -2176,6 +2215,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   function goto(i: number) {
     const o = order[i];
     if (!o) return;
+    chatStart = null;
     at = { ws: o.wi, tab: o.ti };
     zoomed = false;
   }
@@ -2206,7 +2246,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     }
     if (id === "md.raw.toggle" && mdPanel) return void (mdRaw = !mdRaw);
     // actions without a tab: a workspace may be empty (FR-44)
-    if (id === "tab.new") return void openPicker();
+    if (id === "tab.new") return void (chatApp ? newChat() : openPicker());
     if (id === "task.new") return void (newTask = true);
     if (id === "tab.sidebar") return void (sidebar = !sidebar);
     if (id === "tab.search") return void openPalette();
@@ -4232,7 +4272,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (st !== "ok" && st !== "connecting") return void setHostOff(name, false);
       if (hostOld(name) && (!hostUpd[name] || hostUpd[name].err)) hostUpdAsk = name;
     },
-    newTask: () => (newTask = true),
+    // Gembala Chat: the + starts a conversation; "Suruh agent" stays in Cari
+    newTask: () => (chatApp ? newChat() : (newTask = true)),
+    newChat, shownTabs,
     openFlow: (wi: number) => {
       const same = at.ws === wi;
       if (!same) at = { ws: wi, tab: 0 };
@@ -4298,7 +4340,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 {/snippet}
 
 {#if sidebar}
-  <Sidebar bind:wss bind:editing bind:updOpen bind:hostEdit bind:bell notes={noteRows} {at} {meta} {hosts} {hostGroups} {hostState} {hostTry} {hostUpd} {runs} {needList} {order} {rtabs} {showKey}
+  <Sidebar bind:wss bind:editing bind:updOpen bind:hostEdit bind:bell notes={noteRows} {at} {meta} {hosts} {hostGroups} {hostState} {hostTry} {hostUpd} {runs} chat={chatApp}
+    needList={chatApp ? needList.filter((r) => r.pane === null || chatPane(r.pane)) : needList} {order} {rtabs} {showKey}
     {previews} showPreview={!!ui.sidebar_preview} {labels} {loads} {loadOpen} {dragging} {latestHelper} {helperTip} asking={!!(confirm || picker || askMode || linkAsk)}
     mdPane={mdPanel && mdDirty ? mdPanel.pane : null} {simple} full={fullscreen} {now} {upd} {updNew} {appVer} width={sideW} foot={sideFoot} fn={sideFn} />
   {#if loadOpen !== null && loads[loadOpen]}
@@ -4309,7 +4352,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       onclosepane={(p) => (jumpTo(p), void askClose(p))} />
   {/if}
 {:else}
-  <SideRail {wss} {at} {meta} {hostGroups} {hostState} {runs} {needList} {rtabs} {showKey} full={fullscreen} {simple} {now} {updNew} foot={sideFoot} fn={sideFn}
+  <SideRail wss={chatApp ? wss.map((w) => ({ ...w, tabs: shownTabs(w) })) : wss} {at} {meta} {hostGroups} {hostState} {runs} {needList} {rtabs} {showKey} full={fullscreen} {simple} {now} {updNew} foot={sideFoot} fn={sideFn}
     onunfold={(card) => ((sidebar = true), card && (updOpen = true))} />
 {/if}
 
@@ -4468,10 +4511,17 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     {/key}
   {/snippet}
   {#if chatApp}
-    {#if tab}
-      {@const p = tab.focus}
+    {@const shownTab = tab && ws && !chatStart && shownTabs(ws).includes(tab) ? tab : null}
+    {#if shownTab}
+      {@const p = chatPane(shownTab.focus) ? shownTab.focus : (panes(shownTab.tree).find(chatPane) ?? shownTab.focus)}
       <ChatView pane={p} info={meta[p]} title={labels[p] || meta[p]?.name} gone={!!dead[p]} note={chatNote} onterminal={showInTerminal} onchanges={showChanges}
         conv={meta[p]?.kind === "commandcode" && !dead[p] ? chatConv : HOOK_CHAT.includes(paneAgent(p)) ? hookConv : undefined} />
+    {:else}
+      <!-- pen 128: no agent on screen (a shell, an empty workspace, the first launch) or the + button -->
+      <ChatStart {wss} wi={chatStart?.wi ?? at.ws} agents={chatAgents} accounts={cfg?.values.accounts ?? []}
+        onstart={(profile, wi, account, text) => void startChat(profile, wi, account, text)}
+        onshell={(wi) => void startChat(undefined, wi, undefined, "").then((id) => showInTerminal(id))}
+        onterminal={() => void invoke("open_terminal").catch(() => {})} />
     {/if}
   {:else}
   {#each wss as w, wi (w.id)}
