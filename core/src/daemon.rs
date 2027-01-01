@@ -4351,7 +4351,7 @@ fn codex_hooks_state(v: &Value, exe: &str) -> (&'static str, Option<Vec<String>>
     let hex = |s: &String| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
     if h.is_empty() {
         ("off", None)
-    } else if v["hooks_exe"] == exe && h.len() == 4 && h.iter().all(hex) {
+    } else if v["hooks_exe"] == exe && h.len() == 3 && h.iter().all(hex) {
         ("on", Some(h))
     } else {
         ("stale", None)
@@ -4995,14 +4995,14 @@ mod tests {
 
     #[test]
     fn codex_hooks_state_needs_every_hash_for_this_gembala() {
-        let h: Vec<String> = (0..4).map(|_| "a".repeat(64)).collect();
+        let h: Vec<String> = (0..3).map(|_| "a".repeat(64)).collect();
         assert_eq!(codex_hooks_state(&json!({}), "/g"), ("off", None));
         assert_eq!(codex_hooks_state(&json!({"hooks_trusted": [], "hooks_exe": "/g"}), "/g"), ("off", None));
         assert_eq!(codex_hooks_state(&json!({"hooks_trusted": h, "hooks_exe": "/g"}), "/g"), ("on", Some(h.clone())));
         // another `gembala` = other hashes: asked again
         assert_eq!(codex_hooks_state(&json!({"hooks_trusted": h, "hooks_exe": "/old"}), "/g").0, "stale");
         // never anything but hex into Codex's flags
-        let bad = [&h[..3], &["a\"}".to_string()]].concat();
+        let bad = [&h[..2], &["a\"}".to_string()]].concat();
         assert_eq!(codex_hooks_state(&json!({"hooks_trusted": bad, "hooks_exe": "/g"}), "/g").0, "stale");
     }
 

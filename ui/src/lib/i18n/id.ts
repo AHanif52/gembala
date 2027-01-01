@@ -535,7 +535,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "chat.openTerminal": "Buka di Terminal",
   "chat.termClosed": "Gembala Terminal lagi nggak kebuka. Buka dulu dari Applications.",
   "chat.hookEmpty": "Obrolan kecatet mulai pesan berikutnya. Isi sebelumnya ada di tampilan terminal. Udah kirim tapi masih kosong? Mulai ulang {agent} di pane ini.",
-  "err.chat_blocked": "Claude lagi nunggu pilihan. Jawab itu dulu, baru kirim pesannya.",
+  "err.chat_blocked": "Agent-nya lagi nunggu pilihan. Jawab itu dulu, baru kirim pesannya.",
   "err.chat_no_agent": "Nggak ada agent yang bisa ditulisin dari Chat di pane ini, jadi pesannya nggak dikirim.",
   "chat.hookLimits": "Dari hook {agent}: teks di antara langkah dan proses mikirnya nggak kelihatan di sini.",
   "chat.hookLimitsAnswer": "Dari {agent}: sampai lu izinin, cuma jawaban akhirnya yang kelihatan di sini.",

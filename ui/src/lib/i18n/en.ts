@@ -540,7 +540,7 @@ export default {
   "chat.openTerminal": "Open in Terminal",
   "chat.termClosed": "Gembala Terminal isn't open. Open it from Applications first.",
   "chat.hookEmpty": "The chat is recorded from the next message. Earlier content is in the terminal view. Still empty after a message? Restart {agent} in this pane.",
-  "err.chat_blocked": "Claude is waiting for a choice. Answer that first, then send this.",
+  "err.chat_blocked": "The agent is waiting for a choice. Answer that first, then send this.",
   "err.chat_no_agent": "No agent that Chat can write to is running in this pane, so the message wasn't sent.",
   "chat.hookLimits": "From {agent}'s hooks: text between steps and its thinking don't show here.",
   "chat.hookLimitsAnswer": "From {agent}: until you allow it, only its final answer shows here.",

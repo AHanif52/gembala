@@ -261,10 +261,6 @@ pub fn hook_status(agent: &str, event: &str, payload: &str) -> Option<&'static s
         ("claude", "notify") => "idle",
         ("codex", "notify") if codex_title_turn(payload) => return None,
         ("codex", "notify") if payload.contains("agent-turn-complete") => "done",
-        // TECH 76.9: Codex's own hooks once the user allowed them; the turn's end stays with `notify` (done, reply, and the
-        // answer in Gembala Chat, allowed or not)
-        ("codex", "prompt" | "tool") => "working",
-        ("codex", "permission") => "blocked",
         // FR-68: omp waiting for tool approval = needs permission; once decided it's working again
         ("omp", "approval") => "blocked",
         ("opencode", "busy") | ("omp", "start" | "resolved") => "working",
@@ -274,8 +270,10 @@ pub fn hook_status(agent: &str, event: &str, payload: &str) -> Option<&'static s
         ("commandcode", "busy") => "working",
         ("commandcode", "end") => "done",
         ("commandcode", "permission") => "blocked",
-        // TECH 76.9: a conversation row only (Gembala Chat), no status change
-        ("opencode", "chat") => "chat",
+        // TECH 76.9: a conversation row only (Gembala Chat), no status change. Codex's status stays read from its screen
+        // (`pane.screen`), so nothing a hook says can leave it `blocked` after a dialog was refused or left with Esc; the turn's
+        // end stays with `notify` (done, reply, and the answer in Gembala Chat, allowed or not)
+        ("opencode", "chat") | ("codex", "prompt" | "tool") => "chat",
         _ => return None,
     })
 }
@@ -317,7 +315,7 @@ pub fn hook_chat(agent: &str, event: &str, payload: &str) -> Option<Value> {
         ("prompt", _) => json!({"who": "me", "text": clip(s("prompt"), 8000)}),
         ("tool", "PreToolUse") => json!({"who": "tool", "id": v["tool_use_id"], "tool": v["tool_name"], "text": tool_what(&v["tool_input"]), "diff": tool_diff(s("tool_name"), &v["tool_input"])}),
         // what a file held isn't kept: Claude's own screen only says how many lines it read, and redaction can't know every format
-        ("tool", "PostToolUse") if matches!(s("tool_name"), "Read" | "NotebookRead" | "Grep") => json!({"who": "tool_end", "id": v["tool_use_id"], "ok": true, "text": ""}),
+        ("tool", "PostToolUse") if QUIET.contains(&s("tool_name")) => json!({"who": "tool_end", "id": v["tool_use_id"], "ok": true, "text": ""}),
         ("tool", "PostToolUse") => json!({"who": "tool_end", "id": v["tool_use_id"], "ok": true, "text": clip(&brief(&v["tool_response"]), 600)}),
         ("toolfail", _) => json!({"who": "tool_end", "id": v["tool_use_id"], "ok": false, "text": clip(s("error"), 600)}),
         ("stop", "Stop") if !s("last_assistant_message").trim().is_empty() => json!({"who": "agent", "text": clip(s("last_assistant_message"), 8000)}),
@@ -331,11 +329,10 @@ pub fn hook_chat(agent: &str, event: &str, payload: &str) -> Option<Value> {
 }
 
 /// TECH 76.9: Codex hooks for Gembala Chat: (Codex event, its name in the trust key, `gembala hook codex <event>`)
-const CODEX_HOOKS: [(&str, &str, &str); 4] = [
+const CODEX_HOOKS: [(&str, &str, &str); 3] = [
     ("UserPromptSubmit", "user_prompt_submit", "prompt"),
     ("PreToolUse", "pre_tool_use", "tool"),
     ("PostToolUse", "post_tool_use", "tool"),
-    ("PermissionRequest", "permission_request", "permission"),
 ];
 
 /// TECH 76.9: `-c` flags adding Gembala's hooks to Codex. Codex never runs a hook nobody trusted, so the user's one-time
@@ -380,18 +377,22 @@ fn opencode_chat(v: &Value) -> Option<Value> {
         "edit" => ("Edit", json!({"file_path": i["filePath"], "old_string": i["oldString"], "new_string": i["newString"]})),
         "write" => ("Write", json!({"file_path": i["filePath"], "content": i["content"]})),
         "read" => ("Read", json!({"file_path": i["filePath"]})),
+        "grep" => ("Grep", i.clone()),
         t => (t, i.clone()),
     };
     Some(match s("kind") {
         "prompt" => json!({"who": "me", "text": clip(s("text"), 8000)}),
         "text" => json!({"who": "agent", "text": clip(s("text"), 8000)}),
         "tool" => json!({"who": "tool", "id": v["id"], "tool": tool, "text": tool_what(&input), "diff": tool_diff(tool, &input)}),
-        // a file's content isn't kept, same as Claude's Read
-        "tool_end" if tool == "Read" => json!({"who": "tool_end", "id": v["id"], "ok": v["ok"].as_bool() == Some(true), "text": ""}),
+        // what a file holds isn't kept, same as Claude's Read and Grep
+        "tool_end" if QUIET.contains(&tool) => json!({"who": "tool_end", "id": v["id"], "ok": v["ok"].as_bool() == Some(true), "text": ""}),
         "tool_end" => json!({"who": "tool_end", "id": v["id"], "ok": v["ok"].as_bool() == Some(true), "text": clip(s("output"), 600)}),
         _ => return None,
     })
 }
+
+/// Steps whose result is what files hold: only that they ran is kept (SEC-15: redaction can't know every format)
+const QUIET: [&str; 3] = ["Read", "NotebookRead", "Grep"];
 
 fn clip(t: &str, n: usize) -> String {
     t.chars().take(n).collect()
@@ -854,18 +855,21 @@ const chat = (row) => {
   const c = spawn(__EXE__, ["hook", "opencode", "chat", "-"], { stdio: ["pipe", "ignore", "ignore"] });
   c.on("error", () => {});
   c.stdin.on("error", () => {});
-  c.stdin.end(JSON.stringify(row).slice(0, 60000));
+  c.stdin.end(JSON.stringify(row));
 };
 const child = new Set(), roles = new Map(), sent = new Set();
 const once = (k) => !sent.has(k) && sent.add(k);
+// each text is cut on its own (`gembala hook` reads 64 KB): a cut JSON would drop the whole row
+const cut = (v, n) => (typeof v === "string" ? v.slice(0, n) : v);
+const args = (o) => Object.fromEntries(Object.entries(o ?? {}).map(([k, v]) => [k, cut(v, 12000)]));
 const part = (pt) => {
   const role = roles.get(pt.messageID);
   if (pt.type === "text" && !pt.synthetic && pt.text?.trim()) {
-    if (role === "user" && once(pt.id)) chat({ kind: "prompt", text: pt.text });
-    else if (role === "assistant" && pt.time?.end && once(pt.id)) chat({ kind: "text", text: pt.text });
+    if (role === "user" && once(pt.id)) chat({ kind: "prompt", text: cut(pt.text, 8000) });
+    else if (role === "assistant" && pt.time?.end && once(pt.id)) chat({ kind: "text", text: cut(pt.text, 8000) });
   } else if (pt.type === "tool") {
     const s = pt.state ?? {}, done = s.status === "completed" || s.status === "error";
-    if ((s.status === "running" || done) && once(pt.id + ":start")) chat({ kind: "tool", id: pt.callID, tool: pt.tool, input: s.input ?? {} });
+    if ((s.status === "running" || done) && once(pt.id + ":start")) chat({ kind: "tool", id: pt.callID, tool: pt.tool, input: args(s.input) });
     if (done && once(pt.id + ":end")) chat({ kind: "tool_end", id: pt.callID, tool: pt.tool, ok: s.status === "completed", output: String((s.status === "completed" ? s.output : s.error) ?? "").slice(0, 4000) });
   }
 };
@@ -1638,7 +1642,7 @@ mod tests {
     fn codex_hooks_carry_the_approval_inline() {
         let exe = "/Apps/Gem bala/gembala";
         let bare = codex_hooks(exe, None);
-        assert_eq!(bare.len(), 8);
+        assert_eq!(bare.len(), 6);
         // each `-c` value is a TOML `key = value`, the command keeps the quoted path
         for v in bare.iter().skip(1).step_by(2) {
             let doc: toml_edit::DocumentMut = v.parse().unwrap_or_else(|e| panic!("{v}: {e}"));
@@ -1646,14 +1650,14 @@ mod tests {
             let cmd = item.as_array().unwrap().get(0).unwrap().as_inline_table().unwrap()["hooks"].as_array().unwrap().get(0).unwrap().as_inline_table().unwrap()["command"].as_str().unwrap().to_string();
             assert!(cmd.starts_with("'/Apps/Gem bala/gembala' hook codex "), "{ev}: {cmd}");
         }
-        let h: Vec<String> = (0..4).map(|i| format!("{i}").repeat(64)).collect();
+        let h: Vec<String> = (0..3).map(|i| format!("{i}").repeat(64)).collect();
         let full = codex_hooks(exe, Some(&h));
-        assert_eq!(&full[..8], &bare[..]);
-        let doc: toml_edit::DocumentMut = full[9].parse().unwrap();
+        assert_eq!(&full[..6], &bare[..]);
+        let doc: toml_edit::DocumentMut = full[7].parse().unwrap();
         let state = doc["hooks"]["state"].as_inline_table().unwrap();
-        assert_eq!(state["/<session-flags>/config.toml:permission_request:0:0"].as_inline_table().unwrap()["trusted_hash"].as_str(), Some(format!("sha256:{}", "3".repeat(64)).as_str()));
+        assert_eq!(state["/<session-flags>/config.toml:post_tool_use:0:0"].as_inline_table().unwrap()["trusted_hash"].as_str(), Some(format!("sha256:{}", "2".repeat(64)).as_str()));
         // the hashes come back in the same order from a `hooks/list` answer; the user's own hooks are left out
-        let ours: Vec<Value> = ["user_prompt_submit", "pre_tool_use", "post_tool_use", "permission_request"]
+        let ours: Vec<Value> = ["user_prompt_submit", "pre_tool_use", "post_tool_use"]
             .iter()
             .zip(&h)
             .map(|(k, x)| json!({"key": format!("/<session-flags>/config.toml:{k}:0:0"), "currentHash": format!("sha256:{x}")}))
@@ -1677,8 +1681,8 @@ mod tests {
         // the answer: from `notify`, with or without the hooks
         assert_eq!(row("notify", r#"{"type":"agent-turn-complete","last-assistant-message":"halo"}"#), json!({"who":"agent","text":"halo"}));
         assert!(hook_chat("codex", "notify", r#"{"type":"agent-turn-complete","last-assistant-message":" "}"#).is_none());
-        assert!(hook_chat("codex", "permission", r#"{"hook_event_name":"PermissionRequest"}"#).is_none());
-        assert_eq!((hook_status("codex", "prompt", ""), hook_status("codex", "tool", ""), hook_status("codex", "permission", "")), (Some("working"), Some("working"), Some("blocked")));
+        // rows only: the status is read from Codex's screen, a refused dialog can't leave the pane `blocked`
+        assert_eq!((hook_status("codex", "prompt", ""), hook_status("codex", "tool", ""), hook_status("codex", "permission", "")), (Some("chat"), Some("chat"), None));
     }
 
     #[test]
@@ -1693,8 +1697,10 @@ mod tests {
         assert_eq!((edit["tool"].as_str(), edit["text"].as_str()), (Some("Edit"), Some("/a/b.rs")));
         assert_eq!(edit["diff"], json!({"file":"/a/b.rs","old":"x < 1","new":"x <= 1"}));
         assert_eq!(row(json!({"kind":"tool_end","id":"call_1","tool":"bash","ok":true,"output":"a.rs\n"})), json!({"who":"tool_end","id":"call_1","ok":true,"text":"a.rs\n"}));
-        // what a file holds isn't kept
+        // what a file holds isn't kept: read and grep results
         assert_eq!(row(json!({"kind":"tool_end","id":"call_3","tool":"read","ok":true,"output":"SECRET=1"}))["text"], "");
+        assert_eq!(row(json!({"kind":"tool_end","id":"call_4","tool":"grep","ok":true,"output":".env:1: SECRET=1"}))["text"], "");
+        assert_eq!(row(json!({"kind":"tool","id":"call_4","tool":"grep","input":{"pattern":"SECRET"}}))["tool"], "Grep");
         assert!(hook_chat("opencode", "idle", "ses_1").is_none());
     }
 
