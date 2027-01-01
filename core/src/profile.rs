@@ -305,6 +305,8 @@ pub fn hook_chat(agent: &str, event: &str, payload: &str) -> Option<Value> {
         ("tool", "PostToolUse") => json!({"who": "tool_end", "id": v["tool_use_id"], "ok": true, "text": clip(&brief(&v["tool_response"]), 600)}),
         ("toolfail", _) => json!({"who": "tool_end", "id": v["tool_use_id"], "ok": false, "text": clip(s("error"), 600)}),
         ("stop", "Stop") if !s("last_assistant_message").trim().is_empty() => json!({"who": "agent", "text": clip(s("last_assistant_message"), 8000)}),
+        // Claude also runs helpers of its own after a turn; those stop without a type and aren't part of the chat
+        ("substart" | "substop", _) if s("agent_type").is_empty() => return None,
         ("substart", _) => json!({"who": "helper", "tool": v["agent_type"], "text": ""}),
         ("substop", _) => json!({"who": "helper_end", "tool": v["agent_type"], "text": clip(s("last_assistant_message"), 2000)}),
         _ => return None,
@@ -1555,7 +1557,9 @@ mod tests {
         assert_eq!(row("stop", r#"{"hook_event_name":"Stop","last_assistant_message":"Selesai."}"#), json!({"who":"agent","text":"Selesai."}));
         assert_eq!(hook_chat("claude", "stop", r#"{"hook_event_name":"Stop","last_assistant_message":"  "}"#), None);
         assert_eq!(hook_chat("claude", "stop", r#"{"hook_event_name":"StopFailure","error":"rate_limit"}"#), None);
-        assert_eq!(hook_chat("claude", "notify", r#"{"hook_event_name":"Notification"}"#), None);
+        assert_eq!(hook_chat("claude", "substop", r#"{"hook_event_name":"SubagentStop","agent_type":"","last_assistant_message":"Silent."}"#), None);
+        assert_eq!(row("substop", r#"{"hook_event_name":"SubagentStop","agent_type":"Explore","last_assistant_message":"ada"}"#)["tool"], "Explore");
+        assert_eq!(hook_chat("claude", "notify",r#"{"hook_event_name":"Notification"}"#), None);
         assert_eq!(hook_chat("codex", "prompt", r#"{"prompt":"x"}"#), None);
         assert_eq!(hook_status("claude", "toolfail", ""), Some("working"));
     }

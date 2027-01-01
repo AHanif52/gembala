@@ -131,6 +131,7 @@
   {#if refused}<p class="refused" role="alert">{refused}</p>{/if}
   <div class="input">
     <textarea bind:value={text} rows="2" disabled={gone} placeholder={t("chat.placeholder")} aria-label={t("chat.placeholder")}
+      oninput={() => (refused = "")}
       onkeydown={(e) => {
         if (e.key === "Enter" && !e.shiftKey && !e.isComposing) (e.preventDefault(), send());
       }}></textarea>
