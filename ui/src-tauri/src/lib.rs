@@ -397,7 +397,7 @@ async fn host_forget(app: tauri::AppHandle, name: String) -> Result<(), String> 
 
 /// FR-114 / SEC-44: pair this Mac with a remote SSH host (`gembala pair`).
 #[tauri::command]
-async fn host_pair(name: String, bin: Option<String>) -> Result<String, String> {
+async fn host_pair(name: String, bin: Option<String>) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || daemon::pair_host(&name, bin.as_deref()).map_err(|e| e.to_string()))
         .await
         .map_err(|e| e.to_string())?

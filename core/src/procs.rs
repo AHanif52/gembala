@@ -12,6 +12,13 @@ pub struct Proc {
     cpu: u64,
 }
 
+impl Proc {
+    /// a process started by `parent` that leads a session of its own: under the daemon that is a pane's shell or agent
+    pub fn child_session_of(&self, parent: i32) -> bool {
+        self.ppid == parent && self.sid == self.pid
+    }
+}
+
 /// Memory (bytes) and CPU time (ms) of everything under each root (a pane's shell pid, which is also its session id).
 /// The parent is followed too: a tool that starts a session of its own (Claude Code's Bash) still belongs to its pane.
 pub fn by_root(procs: &[Proc], roots: &[i32]) -> HashMap<i32, (u64, u64)> {

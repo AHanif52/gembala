@@ -467,6 +467,9 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
     write_hook_files(&st.hooks);
     reload_config(&st);
     telegram::start_saved(&st);
+    // SEC-44 (8): `pairs reset` holds this lock from emptying the lists until the old daemon is dead and the phone door's
+    // file is gone. A daemon started in between waits here, so it never opens with the phones that were just revoked.
+    let _ = crate::pair::locked(&crate::pair::path(), || Ok(()));
     mobile::start_saved(&st);
     update::start(&st);
     usage::start(&st);
@@ -4371,6 +4374,7 @@ fn on_sigterm(st: Arc<State>, set: libc::sigset_t) {
     if unsafe { libc::sigwait(&set, &mut sig) } == 0 {
         eprintln!("daemon exit: SIGTERM");
         save_logs(&st, &mut HashMap::new());
+        hostpanes::save(&st); // TECH 79.5: `pairs reset` stops a host's daemon this way; its panes are asleep after the next start
         structured::shutdown(&st);
         std::process::exit(0);
     }

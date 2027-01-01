@@ -655,12 +655,17 @@ fn machine_name() -> String {
     "gembala".into()
 }
 
-fn parse_pair_response(stdout: &[u8]) -> io::Result<String> {
+/// `{"status", "active": [{"name", "since"}]}`. `active` (TECH 79.5) names the Macs a waiting one needs approval from; it
+/// comes from the host, so only a short name and a number are kept, and a host older than this sends none.
+fn parse_pair_response(stdout: &[u8]) -> io::Result<Value> {
     let text = String::from_utf8_lossy(stdout);
     let first = text.lines().next().unwrap_or("");
     let v: Value = serde_json::from_str(first).map_err(|_| err("invalid_pair_response"))?;
     if let Some(status) = v["status"].as_str() {
-        return Ok(status.to_string());
+        let active: Vec<Value> = v["active"].as_array().into_iter().flatten().take(16)
+            .map(|p| json!({"name": p["name"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(64).collect::<String>(), "since": p["since"].as_u64().unwrap_or(0)}))
+            .collect();
+        return Ok(json!({"status": if status == "pending" { "pending" } else { "paired" }, "active": active}));
     }
     if let Some(code) = v["error"].as_str() {
         return Err(err(code));
@@ -669,8 +674,8 @@ fn parse_pair_response(stdout: &[u8]) -> io::Result<String> {
 }
 
 /// FR-114 / SEC-44: register this Mac's public key on `name` via `ssh -T <name> <bin> pair`.
-/// Returns `"paired"` or `"pending"`. Private key never leaves the login store / memory.
-pub fn pair_host(name: &str, bin: Option<&str>) -> io::Result<String> {
+/// Returns `{"status": "paired" | "pending", "active": […]}`. Private key never leaves the login store / memory.
+pub fn pair_host(name: &str, bin: Option<&str>) -> io::Result<Value> {
     if !host_name_ok(name) {
         return Err(err("invalid_host"));
     }
@@ -1125,8 +1130,11 @@ mod tests {
         for bad in ["", "local", "-oProxyCommand=id", "dev box", "dev\nbox"] {
             assert!(!host_name_ok(bad), "{bad}");
         }
-        assert_eq!(parse_pair_response(b"{\"status\":\"paired\"}\n").unwrap(), "paired");
-        assert_eq!(parse_pair_response(b"{\"status\":\"pending\"}\n").unwrap(), "pending");
+        assert_eq!(parse_pair_response(b"{\"status\":\"paired\"}\n").unwrap(), json!({"status": "paired", "active": []}));
+        assert_eq!(parse_pair_response(b"{\"status\":\"pending\"}\n").unwrap(), json!({"status": "pending", "active": []}));
+        // TECH 79.5: who the waiting Mac needs approval from; anything else the host adds is dropped
+        let r = parse_pair_response(br#"{"status":"pending","active":[{"name":"MacBook\u0007 lama","since":1798400000,"key":"AAAA","id":"00000000000000a1"},{"since":"x"}]}"#).unwrap();
+        assert_eq!(r, json!({"status": "pending", "active": [{"name": "MacBook lama", "since": 1798400000u64}, {"name": "", "since": 0}]}));
         assert_eq!(parse_pair_response(b"{\"error\":\"bad_key\"}\n").err().unwrap().to_string(), "bad_key");
         assert_eq!(parse_pair_response(b"{\"error\":\"bad_id\"}\n").err().unwrap().to_string(), "bad_id");
         assert!(parse_pair_response(b"not-json").is_err());
