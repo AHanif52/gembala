@@ -303,9 +303,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let chatNote = $state("");
   async function showInTerminal(pane: number) {
     chatNote = "";
-    const r = await call("ui.show", { pane, app: "terminal" }).catch(() => null);
-    // ponytail: starting Gembala Terminal from here comes with the nested bundle (TECH 76.3 stage a2)
-    if (!r?.others) chatNote = tt("chat.termClosed");
+    const show = () => call("ui.show", { pane, app: "terminal" }).then((r) => r?.others > 0, () => false);
+    if (await show()) return;
+    // Terminal isn't running: start the bundle this Chat lives in, then ask again once it has connected (up to ~10 s)
+    if (await invoke("open_terminal").then(() => true, () => false))
+      for (let i = 0; i < 20; i++) {
+        await new Promise((r) => setTimeout(r, 500));
+        if (await show()) return;
+      }
+    chatNote = tt("chat.termClosed");
   }
   function saveSeenVersion(version: string) {
     seenVersion = version;

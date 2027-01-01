@@ -816,6 +816,16 @@ fn system_lang() -> Vec<String> {
     i18n::system_langs()
 }
 
+/// FR-121 (TECH 76.3 stage a): Gembala Chat starts Gembala Terminal, the bundle it lives in
+/// (`Gembala.app/Contents/Helpers/Gembala Chat.app/Contents/MacOS/gembala-chat`); a Chat outside it has nothing to start
+#[tauri::command]
+fn open_terminal() -> Result<(), String> {
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let outer = me.ancestors().nth(6).filter(|p| p.extension().is_some_and(|e| e == "app") && p.join("Contents/Helpers/Gembala Chat.app").is_dir()).ok_or("not_nested")?;
+    let ok = std::process::Command::new("/usr/bin/open").arg(outer).status().map_err(|e| e.to_string())?.success();
+    if ok { Ok(()) } else { Err("open_failed".into()) }
+}
+
 /// FR-121 (TECH 76.2): the same UI runs as Gembala Terminal or, under its own identifier, as Gembala Chat
 #[tauri::command]
 fn app_kind(app: tauri::AppHandle) -> &'static str {
@@ -1076,7 +1086,7 @@ pub fn run() {
                 w.app_handle().exit(0);
             }
         })
-        .invoke_handler(tauri::generate_handler![daemon_call, host_check, host_names, host_install, host_forget, host_pair, host_connect, host_disconnect, quit, open_url, md_file_action, reveal_dir, shortcuts, badge, attention, forget_secret, save_paste, forget_paste, notify_pane, withdraw, pick_files, pick_folder, resolve_paths, copy_text, paste_text, shot_window, list_dir, list_commands, shell_history, git_branches, npm_scripts, proc_list, system_lang, take_opened, app_kind])
+        .invoke_handler(tauri::generate_handler![daemon_call, host_check, host_names, host_install, host_forget, host_pair, host_connect, host_disconnect, quit, open_url, md_file_action, reveal_dir, shortcuts, badge, attention, forget_secret, save_paste, forget_paste, notify_pane, withdraw, pick_files, pick_folder, resolve_paths, copy_text, paste_text, shot_window, list_dir, list_commands, shell_history, git_branches, npm_scripts, proc_list, system_lang, take_opened, app_kind, open_terminal])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|app, ev| {
