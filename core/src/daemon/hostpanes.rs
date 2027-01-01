@@ -235,7 +235,7 @@ fn start(st: &Arc<State>, rec: &Value, p: &Value) -> Res {
 
 /// The record leaves the list before its pane starts, so two requests at once can't start it twice; it returns when
 /// the start fails.
-fn wake(st: &Arc<State>, key: &str, p: &Value) -> Res {
+pub(super) fn wake(st: &Arc<State>, key: &str, p: &Value) -> Res {
     let rec = {
         let mut asleep = st.asleep.lock().unwrap();
         let i = asleep.iter().position(|r| r["key"] == key).ok_or("no_such_pane")?;

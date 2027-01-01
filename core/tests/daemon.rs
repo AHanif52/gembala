@@ -4084,8 +4084,13 @@ struct Bridge {
 
 impl Bridge {
     fn open(dir: &std::path::Path) -> Bridge {
+        Bridge::open_env(dir, &[])
+    }
+
+    fn open_env(dir: &std::path::Path, env: &[(&str, &PathBuf)]) -> Bridge {
         let mut child = Command::new(env!("CARGO_BIN_EXE_gembala"))
             .arg("bridge")
+            .envs(env.iter().map(|(k, v)| (*k, v.as_os_str())))
             .env("GEMBALA_RUNDIR", dir)
             .env("GEMBALA_CONFIG", dir.join("cfg/config.toml"))
             .env("GEMBALA_IDLE_SECS", "1")
@@ -4555,6 +4560,72 @@ fn mobile_until(ui: &mut Cli, what: &str, ok: impl Fn(&Value) -> bool) -> Value 
         assert!(t0.elapsed() < Duration::from_secs(20), "{what}: {}", v["error"]);
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// TECH 74.9, pen 167/174: a phone paired with a host sees the panes asleep there, and a message wakes one. A shell
+/// stays asleep, and a view-only phone wakes nothing.
+#[test]
+fn fr123_phone_wakes_a_host_pane() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("gbl-{}-hpwake", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::DirBuilder::new().mode(0o700).recursive(true).create(dir.join("cfg")).unwrap();
+    let a = "00000000000000a1";
+    assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
+    let run = dir.join("run.sh");
+    std::fs::write(&run, "#!/bin/sh\nsleep 60\n").unwrap();
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(dir.join("cfg/config.toml"), format!("[[profile]]\nid = \"codex\"\ncommand = {}\n", json!(run.to_string_lossy()))).unwrap();
+    let (ka, ks) = ("00000000000000c1", "00000000000000c2");
+    std::fs::write(dir.join("cfg/panes.json"), json!({"panes": [
+        {"key": ka, "name": "codex-1", "agent": "codex", "workspace": "w1", "session": "s-1", "status": "idle", "policy": "auto", "born": {"profile": "codex"}},
+        {"key": ks, "name": "shell-2", "agent": "shell", "workspace": "w1", "status": "idle", "born": {}},
+    ]}).to_string()).unwrap();
+    let ts = fake_tailscale("hpwake");
+    let mut x = Bridge::open_env(&dir, &[("GEMBALA_TAILSCALE", &ts)]);
+    assert!(x.hello(1, a).get("result").is_some());
+    let until = |x: &mut Bridge, what: &str, ok: &dyn Fn(&Value) -> bool| -> Value {
+        let t0 = Instant::now();
+        loop {
+            let v = x.call("mobile.status", json!({}))["result"].clone();
+            if ok(&v) {
+                return v;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(20), "{what}: {v}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    x.call("mobile.on", json!({"on": true}));
+    until(&mut x, "door", &|v| v["open"] == true && v["busy"] == false);
+    x.call("mobile.invite", json!({}));
+    let inv = gembala_link::Invite::parse(until(&mut x, "invite", &|v| !v["invite"].is_null())["invite"]["url"].as_str().unwrap()).unwrap();
+    let (private, _) = gembala_link::keypair().unwrap();
+    let mut p = Phone::dial(&inv, &private);
+    p.send(json!({"method": "pair", "params": {"code": inv.code, "name": "Pixel uji"}}));
+    p.event("words", |_| true);
+    p.send(json!({"method": "confirm"}));
+    until(&mut x, "phone confirm", &|v| v["pending"]["phone"] == true);
+    x.call("mobile.approve", json!({"words": p.l.words}));
+    p.event("paired", |v| v["ok"] == true);
+
+    let mut p = Phone::hello(&inv, &private);
+    let state = p.event("state", |_| true);
+    let asleep: Vec<&Value> = state["panes"].as_array().unwrap().iter().filter(|r| r["status"] == "asleep").collect();
+    assert_eq!(asleep.len(), 2, "{state}");
+    assert!(asleep.iter().all(|r| r["id"].is_null()) && asleep.iter().any(|r| r["key"] == ka && r["agent"] == "codex"), "{state}");
+    x.call("mobile.write", json!({"on": false}));
+    assert_eq!(p.call("wake", json!({"key": ka, "text": "halo"}))["error"], "view_only");
+    x.call("mobile.write", json!({"on": true}));
+    assert_eq!(p.call("wake", json!({"key": ks, "text": "ls"}))["error"], "shell");
+    assert_eq!(p.call("wake", json!({"key": ka, "text": "halo", "cwd": "/"}))["error"], "not_allowed");
+    assert_eq!(p.call("wake", json!({"key": "00000000000000ff", "text": "halo"}))["error"], "no_such_pane");
+    let woke = p.call("wake", json!({"key": ka, "text": "halo"}));
+    let id = woke["result"]["pane"].as_u64().unwrap_or_else(|| panic!("{woke}"));
+    let left = x.call("host.panes", json!({}))["result"]["asleep"].clone();
+    assert_eq!(left.as_array().map(|l| l.iter().map(|r| r["key"].clone()).collect::<Vec<_>>()), Some(vec![json!(ks)]), "{left}");
+    p.event("state", |v| v["panes"].as_array().is_some_and(|l| l.iter().any(|r| r["id"] == id)));
+    let _ = x.call("daemon.stop", json!({}));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn pair_phone(ui: &mut Cli, private: &[u8]) -> (gembala_link::Invite, Phone) {
