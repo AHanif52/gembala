@@ -140,7 +140,7 @@ export default {
   "set.apps.shown": "Shown in Applications",
   "set.apps.chat": "Gembala Chat",
   "set.apps.chatSub": "Conversation, permissions as buttons, changes per step.",
-  "set.apps.notYet": "Not in this version yet.",
+  "set.apps.notYet": "Hiding an app from Applications isn't in this version yet.",
   "set.apps.terminal": "Gembala Terminal",
   "set.apps.terminalSub": "The agent's own screen, shells, and split panes.",
   "set.apps.opens": "Opens from",

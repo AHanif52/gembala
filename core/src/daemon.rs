@@ -309,6 +309,10 @@ struct State {
     /// because its queue was full; `ui_broadcast` then sends `resync` as soon as there is room.
     ui_txs: Mutex<Vec<(u64, SyncSender<String>, bool)>>,
     ui_next: AtomicU64,
+    /// FR-121 stage d, FR-128 (TECH 76.4, 77.2): per UI client, which app it is and whether its window is in front (`ui.focus`)
+    ui_apps: Mutex<HashMap<u64, (&'static str, bool)>>,
+    /// the app whose window was in front last (a notification opens it, pen 155 "App terakhir")
+    last_app: Mutex<&'static str>,
     /// Config in effect + its errors (FR-42). Broken file = the last valid values stay in use.
     config: Mutex<Value>,
     profiles: Mutex<Vec<profile::Profile>>,
@@ -364,6 +368,7 @@ impl Drop for UiClient {
     fn drop(&mut self) {
         self.0.ui_clients.fetch_sub(1, Ordering::Relaxed);
         self.0.ui_txs.lock().unwrap().retain(|(id, _, _)| *id != self.1);
+        self.0.ui_apps.lock().unwrap().remove(&self.1);
     }
 }
 
@@ -439,6 +444,8 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
         ui_clients: AtomicUsize::new(0),
         ui_txs: Mutex::default(),
         ui_next: AtomicU64::new(1),
+        ui_apps: Mutex::default(),
+        last_app: Mutex::new("terminal"),
         config: Mutex::new(Value::Null),
         profiles: Mutex::new(profile::builtin()),
         accounts: Mutex::default(),
@@ -884,6 +891,27 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
             reply(&tx, id, structured::detach(&st, p, conn));
             continue;
         }
+        if method == "ui.focus" {
+            // FR-121 stage d, FR-128 (TECH 76.4, 77.2): which app this connection is and whether its window is in front
+            let app = match p["app"].as_str() {
+                Some("chat") => Some("chat"),
+                Some("terminal") => Some("terminal"),
+                _ => None,
+            };
+            let r = match (app, _ui.as_ref()) {
+                (Some(app), Some(me)) => {
+                    let on = p["on"].as_bool().unwrap_or(false);
+                    st.ui_apps.lock().unwrap().insert(me.1, (app, on));
+                    if on {
+                        *st.last_app.lock().unwrap() = app;
+                    }
+                    Ok(json!({}))
+                }
+                _ => Err("bad_params"),
+            };
+            reply(&tx, id, r);
+            continue;
+        }
         let r = ui_method(&st, peer, method, p);
         if method == "pane.write" && st.headless && r.is_ok() {
             console::typed(&st, p); // FR-127: whoever typed last decides the pane's size
@@ -1113,7 +1141,15 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
         // `msg` is used by Settings > Security so the brake numbers aren't written twice in the UI
         "daemon.info" => {
             // `uis`: connected UIs (FR-121: Gembala Chat leaves OS notifications to Terminal while it is connected)
+            // `apps`: the apps connected (after their `ui.focus`), `focused`: one of their windows is in front, `last_app`
+            let (mut apps, focused) = {
+                let a = st.ui_apps.lock().unwrap();
+                (a.values().map(|(app, _)| *app).collect::<Vec<_>>(), a.values().any(|(_, on)| *on))
+            };
+            apps.sort_unstable();
+            apps.dedup();
             let info = json!({"boot": st.boot, "daemon": env!("CARGO_PKG_VERSION"), "proto": PROTO, "uis": st.ui_clients.load(Ordering::Relaxed),
+                              "apps": apps, "focused": focused, "last_app": *st.last_app.lock().unwrap(),
                               "msg": {"rate_per_min": crate::msg::RATE_PER_MIN, "hop_max": crate::msg::HOP_MAX}});
             // SEC-20 lapis 3: Diagnostik says whether rule changes ask for the login password here
             #[cfg(target_os = "linux")]

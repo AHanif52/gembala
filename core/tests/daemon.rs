@@ -336,6 +336,14 @@ fn ui_show_reaches_the_other_app() {
         term.call("pane.list", json!({}));
     }
     assert_eq!(chat.call("ui.adopt", json!({"pane": pane, "workspace": "w1"}))["error"]["code"], "bad_params");
+    // FR-121 stage d: each app says when its window is in front; the last one is kept, a closed app leaves the list
+    assert_eq!(chat.call("ui.focus", json!({"app": "web", "on": true}))["error"]["code"], "bad_params");
+    chat.call("ui.focus", json!({"app": "chat", "on": true}));
+    term.call("ui.focus", json!({"app": "terminal", "on": false}));
+    let info = chat.call("daemon.info", json!({}))["result"].clone();
+    assert_eq!((info["apps"].clone(), info["focused"].clone(), info["last_app"].clone()), (json!(["chat", "terminal"]), json!(true), json!("chat")));
+    chat.call("ui.focus", json!({"app": "chat", "on": false}));
+    assert_eq!(chat.call("daemon.info", json!({}))["result"]["focused"], false);
     // Terminal saving its layout tells Chat to reload it
     assert!(term.call("layout.save", json!({"layout": {"workspaces": []}}))["result"].is_object());
     let t0 = Instant::now();

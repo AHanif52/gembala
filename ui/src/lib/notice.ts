@@ -100,3 +100,13 @@ export function clear(st: NoticeState): string[] {
   st.batch = null;
   return titles;
 }
+
+export type AppName = "terminal" | "chat";
+/// FR-121 pen 155 (TECH 76.4): the one app that posts an OS banner, so a notice comes once with both apps open. It is the
+/// app a notification should open (`opens`; "last" = the app whose window was in front last), or the running one when
+/// that app isn't connected. `apps` empty = a daemon that doesn't report them: the wanted app.
+export function bannerApp(opens: string | undefined, last: string | undefined, apps: string[]): AppName {
+  const want: AppName = opens === "chat" || opens === "terminal" ? opens : last === "chat" ? "chat" : "terminal";
+  if (!apps.length || apps.includes(want)) return want;
+  return apps.includes("terminal") ? "terminal" : "chat";
+}

@@ -60,7 +60,7 @@ const UI: &[(&str, Kind)] = &[
     // FR-86: minutes a helper pane (FR-75) may sit quiet after its first reply before it's closed; 0 = never
     ("helper_idle_close", Int(0, 240, 15)),
     // FR-121 (pen 155): which of the two apps shows in Applications (at least one stays on) and which one a notification
-    // opens. Saved only for now: Gembala Chat is not built yet, so nothing acts on them
+    // opens. `notify_opens` is in effect (TECH 76.4 stage d); the two switches are saved only until bundles can be moved
     ("chat_app", Bool(true)),
     ("terminal_app", Bool(true)),
     ("notify_opens", Enum(&["last", "chat", "terminal"], "last")),

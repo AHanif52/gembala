@@ -54,7 +54,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { safeResume, suggestion } from "$lib/resume";
   import { newer, noteLines, upgradeCmd, type Upd } from "$lib/update";
   import { cleanTitle, mentionLabel } from "$lib/label";
-  import { KINDS, actKey, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind } from "$lib/notice";
+  import { KINDS, actKey, bannerApp, blockedKind, clear, enabled, newState, plan, settle, soundOn, where as whereOf, wordKey, type Event as NoticeEvent, type NoticeKind } from "$lib/notice";
   import { frontCard, needPanes, needRows, type GateNeed, type HeldNeed, type MsgNeed, type NeedRow, type OpenNeed, type PaneNeed, type ReplyNeed, type StuckNeed } from "$lib/attention";
   import type { UsageRow } from "$lib/usage";
   import { cleanGrid, crossLink, GRID_MAX, type GridLine, gridInsert, gridLines, gridMove, gridRatio, gridRects, ownerDot, relRows, splitRows, subtabRows, type HelperDot } from "$lib/subtabs";
@@ -309,22 +309,25 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   // (tabs and splits belong to Terminal) and shows one agent's conversation instead of the terminal grid
   const appKind = invoke<string>("app_kind").catch(() => "terminal");
   let chatNote = $state("");
-  /// FR-121: `ask` is a ui.* call answering `others`; when Terminal isn't running, start the bundle this Chat lives in and
-  /// ask again once it has connected (up to ~10 s)
-  async function withTerminal(ask: () => Promise<any>) {
+  /// FR-121: `ask` is a ui.* call answering `others`; when the other app isn't running, start it (Chat: the bundle it lives
+  /// in; Terminal: the Chat bundle inside it) and ask again once it has connected (up to ~10 s)
+  async function withOther(ask: () => Promise<any>) {
     chatNote = "";
     const once = () => ask().then((r) => r?.others > 0, () => false);
     if (await once()) return;
-    if (await invoke("open_terminal").then(() => true, () => false))
+    if (await invoke(chatApp ? "open_terminal" : "open_chat").then(() => true, () => false))
       for (let i = 0; i < 20; i++) {
         await new Promise((r) => setTimeout(r, 500));
         if (await once()) return;
       }
     chatNote = tt("chat.termClosed");
   }
-  const showInTerminal = (pane: number) => withTerminal(() => call("ui.show", { pane, app: "terminal" }));
+  const showInTerminal = (pane: number) => withOther(() => call("ui.show", { pane, app: "terminal" }));
+  const showInChat = (pane: number) => withOther(() => call("ui.show", { pane, app: "chat" }));
+  /// FR-121 stage d, FR-128: the daemon hears which app this is and whether its window is in front (banner routing)
+  const tellFocus = () => call("ui.focus", { app: chatApp ? "chat" : "terminal", on: document.hasFocus() }).catch(() => {});
   /// TECH 76.3 b1: a pane opened in Chat gets its tab in Terminal's layout (Chat saves none); Chat shows it meanwhile
-  const adoptInTerminal = (pane: number, workspace: string) => withTerminal(() => call("ui.adopt", { pane, workspace, meta: $state.snapshot(meta[pane]) }));
+  const adoptInTerminal = (pane: number, workspace: string) => withOther(() => call("ui.adopt", { pane, workspace, meta: $state.snapshot(meta[pane]) }));
   function saveSeenVersion(version: string) {
     seenVersion = version;
     try { localStorage.setItem(SEEN_VERSION, version); } catch {}
@@ -2043,6 +2046,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (same) {
       // a new connection has no pane subscriptions: attach again (status and cwd follow from the 2 s poll)
       cfg = await call("config.get").catch(() => cfg);
+      tellFocus();
       for (const p of again) tiles[p]?.reattach();
       lost = false;
       return;
@@ -2050,6 +2054,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     try {
       boot = (await call("daemon.info")).boot;
       cfg = await call("config.get");
+      tellFocus();
     } catch (e) {
       error = tt("main.daemonRestartFailed", { why: errText(e) });
     }
@@ -3051,6 +3056,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   async function restore() {
     chatApp = (await appKind) === "chat";
     boot = (await call("daemon.info")).boot;
+    tellFocus();
     const saved = await call("layout.load");
     const alive = new Set<number>(await call("pane.list"));
     hosts = cleanHosts(saved?.hosts);
@@ -3609,9 +3615,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (show.bounce) invoke("attention").catch(() => {}); // the Dock bounces only when action is needed
       invoke("notify_pane", { title: show.title, body: show.body, sound: show.sound, pane: show.pane || undefined, replace: p.remove }).catch(() => {});
     };
-    // FR-121: with both apps open only Terminal posts, otherwise every notice comes twice
-    if (chatApp) void call("daemon.info").then((i) => i?.uis <= 1 && post(), () => {});
-    else post();
+    // FR-121 pen 155: one app posts, the one a notification should open (or the running one), so it never comes twice
+    const me = chatApp ? "chat" : "terminal";
+    void call("daemon.info").then((i) => bannerApp(ui.notify_opens, i?.last_app, i?.apps ?? []) === me && post(), () => post());
   }
   /// FR-87: a card waiting for your OK (kiriman antar agent, Buka dan kirim) or a message that was refused or expired.
   /// `msg.event` carries pane names, not ids (names are unique, FR-79); a name that matches no pane = no banner.
@@ -3887,6 +3893,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     // FR-40: banner clicked = go to its pane; that pane's bell entries get marked seen too
     const unlistenClick = listen<number>("notify-click", ({ payload: p }) => {
       notes.forEach((n) => n.pane === p && (n.seen = true));
+      // pen 155: "Chat"/"Terminal" chosen and that app was closed (this one posted): start it and show the pane there
+      const want = ui.notify_opens;
+      if ((want === "chat" || want === "terminal") && want !== (chatApp ? "chat" : "terminal") && meta[p] && !dead[p]) return void (chatApp ? showInTerminal(p) : showInChat(p));
       if (meta[p] && !dead[p]) jumpTo(p);
     });
     const unlistenFinder = listen("finder-open", () => openFinder());
@@ -3987,8 +3996,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (editorShown(pane)) invoke<string[]>("resolve_paths", { paths: payload.paths }).then((p) => insertPaths(pane, p)).catch(() => {});
       else attach(pane, payload.paths);
     });
-    const onFocus = () => ((seen = true), withdrawTitles(clear(nst))); // FR-87: looked at = the banners are done with
-    const onBlur = () => (seen = false);
+    const onFocus = () => ((seen = true), tellFocus(), withdrawTitles(clear(nst))); // FR-87: looked at = the banners are done with
+    const onBlur = () => ((seen = false), tellFocus());
     window.addEventListener("focus", onFocus);
     window.addEventListener("blur", onBlur);
     (async () => {

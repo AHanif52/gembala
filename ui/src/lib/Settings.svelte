@@ -1767,19 +1767,20 @@
           <p class="warnbox">⚠ {t("set.tg.risk")}</p>
         {/if}
       {:else if sec === "apps"}
-        <!-- FR-121 pen 155, TECH 75 (user's pick B): Gembala Chat isn't built yet (FR-122), so its switch and the "Chat"
-             choice are locked and Terminal stays on; flip CHAT_BUILT when the second app ships -->
-        {@const CHAT_BUILT = false}
+        <!-- FR-121 pen 155, TECH 75 (user's pick B), 76.4 stage d: Gembala Chat exists and notifications follow the choice
+             (bannerApp). Hiding an app from Applications needs its bundle moved, not built yet: both switches stay on and
+             locked until HIDE_BUILT -->
+        {@const HIDE_BUILT = false}
         <h4>{t("set.apps.shown")}</h4>
         <section>
           {#each [["chat_app", "chat", "message"], ["terminal_app", "terminal", "terminal"]] as const as [key, name, badge]}
-            {@const on = CHAT_BUILT ? ui[key] : key === "terminal_app"}
+            {@const on = HIDE_BUILT ? ui[key] : true}
             <div class="row lead">
               <span class="appico"><img src={appIcon} alt="" /><i><Icon name={badge} size={9} /></i></span>
-              <span class="grow">{t(`set.apps.${name}`)}<small>{!CHAT_BUILT && key === "chat_app" ? t("set.apps.notYet") : t(`set.apps.${name}Sub`)}</small></span>
+              <span class="grow">{t(`set.apps.${name}`)}<small>{t(`set.apps.${name}Sub`)}{#if !HIDE_BUILT && key === "chat_app"} {t("set.apps.notYet")}{/if}</small></span>
               <!-- at least one stays on -->
               <input type="checkbox" role="switch" aria-label={t(`set.apps.${name}`)} checked={on}
-                disabled={!CHAT_BUILT || (on && !ui[key === "chat_app" ? "terminal_app" : "chat_app"])} onchange={(e) => set(key, e.currentTarget.checked)} />
+                disabled={!HIDE_BUILT || (on && !ui[key === "chat_app" ? "terminal_app" : "chat_app"])} onchange={(e) => set(key, e.currentTarget.checked)} />
             </div>
           {/each}
         </section>
@@ -1789,7 +1790,7 @@
             <span class="grow">{t("set.apps.notif")}<small>{t("set.apps.notifSub")}</small></span>
             <span class="seg" role="group" aria-label={t("set.apps.notif")}>
               {#each ["last", "chat", "terminal"] as const as v}
-                <button class:on={ui.notify_opens === v} disabled={!CHAT_BUILT && v === "chat"} onclick={() => set("notify_opens", v)}>{t(`set.apps.open.${v}`)}</button>
+                <button class:on={ui.notify_opens === v} onclick={() => set("notify_opens", v)}>{t(`set.apps.open.${v}`)}</button>
               {/each}
             </span>
           </div>

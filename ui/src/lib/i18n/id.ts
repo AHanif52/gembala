@@ -141,7 +141,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "set.apps.shown": "Muncul di Applications",
   "set.apps.chat": "Gembala Chat",
   "set.apps.chatSub": "Obrolan, izin jadi tombol, perubahan per langkah.",
-  "set.apps.notYet": "Belum ada di versi ini.",
+  "set.apps.notYet": "Nyembunyiin app dari Applications belum bisa di versi ini.",
   "set.apps.terminal": "Gembala Terminal",
   "set.apps.terminalSub": "Tampilan asli agent, shell, dan pane terbelah.",
   "set.apps.opens": "Kebuka lewat",

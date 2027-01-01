@@ -21,7 +21,7 @@ export type Ui = {
   omp_structured: boolean;
   on_quit: "keep" | "stop";
   helper_idle_close: number; // FR-86: minutes a replied helper may sit quiet before it's closed; 0 = never
-  chat_app: boolean; // FR-121 pen 155: saved only, Gembala Chat isn't built yet
+  chat_app: boolean; // FR-121 pen 155: saved only until an app can be hidden from Applications
   terminal_app: boolean;
   notify_opens: "last" | "chat" | "terminal";
 };

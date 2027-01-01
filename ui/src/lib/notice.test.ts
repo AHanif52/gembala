@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { KINDS, blockedKind, clear, enabled, newState, plan, settle, soundOn, where } from "./notice.ts";
+import { KINDS, bannerApp, blockedKind, clear, enabled, newState, plan, settle, soundOn, where } from "./notice.ts";
 
 const ev = (pane, kind, now, over = {}) => ({
   pane,
@@ -102,4 +102,14 @@ test("jendela dilihat: semua banner ditarik dan mulai segar", () => {
   assert.deepEqual(clear(st).sort(), ["2 done", "p3 · Codex"]);
   assert.ok(plan(st, ev(3, "permission", 2_000)).show);
   assert.equal(plan(st, ev(9, "done", 2_100)).show.title, "p9 · Codex");
+});
+
+test("one app posts the banner: the chosen or last app, else the one running", () => {
+  assert.equal(bannerApp("last", "chat", ["chat", "terminal"]), "chat");
+  assert.equal(bannerApp("last", "terminal", ["chat", "terminal"]), "terminal");
+  assert.equal(bannerApp("last", undefined, ["chat", "terminal"]), "terminal");
+  assert.equal(bannerApp("chat", "terminal", ["chat", "terminal"]), "chat");
+  assert.equal(bannerApp("chat", "chat", ["terminal"]), "terminal"); // Chat closed: Terminal posts, the click starts Chat
+  assert.equal(bannerApp("terminal", "terminal", ["chat"]), "chat");
+  assert.equal(bannerApp("last", "terminal", []), "terminal"); // an older daemon reports no apps
 });
