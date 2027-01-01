@@ -900,10 +900,10 @@
     <div class="row">
       <span class="grow">{t("set.prof.codexHooks")}<small>{on ? t("set.prof.codexHooksSub", { date: new Date(codexAt * 1000).toLocaleDateString(loc(), { day: "numeric", month: "short" }) }) : t("set.prof.codexHooksSubOff")}</small></span>
       {#if on}
-        <span class="ok">✓ {t("set.prof.codexHooksOn")}</span>
+        <span class="ok state">✓ {t("set.prof.codexHooksOn")}</span>
         <button class="mini danger" onclick={() => setCodexHooks(false)}>{t("set.prof.codexHooksOff")}</button>
       {:else if codexHooks}
-        <span class="m">{t("set.prof.codexHooksOffState")}</span>
+        <span class="state">{t("set.prof.codexHooksOffState")}</span>
         <button class="mini pri" onclick={() => setCodexHooks(true)}>{t("chat.codexAllow")}</button>
       {/if}
     </div>
@@ -3097,6 +3097,10 @@
     background: var(--bg);
     font: 12px "SF Mono", Menlo, monospace;
     white-space: pre-wrap;
+  }
+  .state {
+    white-space: nowrap;
+    color: var(--muted);
   }
   .rdiff .add,
   .ok {
