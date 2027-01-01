@@ -4643,6 +4643,112 @@ fn fr123_phone_wakes_a_host_pane() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// TECH 74.14: a headless daemon has no layout (only the desktop app writes one), so the phone gets one workspace named
+/// after the host, in ~/gembala: made 0700 when an agent first starts there, refused when the path is a symlink or a
+/// file, used as it is when the folder is already there. Panes under the Mac's workspace ids group under it; the
+/// layout is never written; with a layout of its own the daemon offers only that.
+#[test]
+fn fr123_headless_default_workspace() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let dir = std::env::temp_dir().join(format!("gbl-{}-hlws", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::DirBuilder::new().mode(0o700).recursive(true).create(dir.join("cfg")).unwrap();
+    let home = dir.join("home");
+    std::fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
+    let a = "00000000000000a1";
+    assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
+    // the agent writes where it started
+    let run = dir.join("run.sh");
+    std::fs::write(&run, format!("#!/bin/sh\npwd -P >> '{}'\nsleep 60\n", dir.join("cwd").display())).unwrap();
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(dir.join("cfg/config.toml"), format!("[[profile]]\nid = \"codex\"\ncommand = {}\n", json!(run.to_string_lossy()))).unwrap();
+    std::fs::write(dir.join("cfg/panes.json"), json!({"panes": [
+        {"key": "00000000000000c1", "name": "codex-1", "agent": "codex", "workspace": "mac-ws-9", "session": "s-1", "status": "idle", "policy": "auto", "born": {"profile": "codex"}},
+    ]}).to_string()).unwrap();
+    let ts = fake_tailscale("hlws");
+    let mut x = Bridge::open_env(&dir, &[("GEMBALA_TAILSCALE", &ts), ("HOME", &home)]);
+    assert!(x.hello(1, a).get("result").is_some());
+    let until = |x: &mut Bridge, what: &str, ok: &dyn Fn(&Value) -> bool| -> Value {
+        let t0 = Instant::now();
+        loop {
+            let v = x.call("mobile.status", json!({}))["result"].clone();
+            if ok(&v) {
+                return v;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(20), "{what}: {v}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    x.call("mobile.on", json!({"on": true}));
+    until(&mut x, "door", &|v| v["open"] == true && v["busy"] == false);
+    x.call("mobile.invite", json!({}));
+    let inv = gembala_link::Invite::parse(until(&mut x, "invite", &|v| !v["invite"].is_null())["invite"]["url"].as_str().unwrap()).unwrap();
+    let (private, _) = gembala_link::keypair().unwrap();
+    let mut p = Phone::dial(&inv, &private);
+    p.send(json!({"method": "pair", "params": {"code": inv.code, "name": "Pixel uji"}}));
+    p.event("words", |_| true);
+    p.send(json!({"method": "confirm"}));
+    until(&mut x, "phone confirm", &|v| v["pending"]["phone"] == true);
+    x.call("mobile.approve", json!({"words": p.l.words}));
+    p.event("paired", |v| v["ok"] == true);
+    let mut p = Phone::hello(&inv, &private);
+
+    // one workspace named after the host; the pane made under a Mac workspace id groups under it
+    let state = p.event("state", |_| true);
+    let host = state["machine"].as_str().unwrap().to_string();
+    assert_eq!(state["names"]["headless"], json!(host), "{state}");
+    let rows = state["panes"].as_array().unwrap();
+    assert!(!rows.is_empty() && rows.iter().all(|r| r["ws"] == "headless"), "{state}");
+    assert_eq!(p.call("options", json!({}))["result"]["workspaces"], json!([{"id": "headless", "name": host, "color": null}]));
+    // the phone still names no folder
+    assert_eq!(p.call("start", json!({"ws": "headless", "agent": "codex", "text": "halo", "cwd": "/"}))["error"], "not_allowed");
+
+    // a symlink there is refused and not followed; so is a file
+    let g = home.join("gembala");
+    let away = dir.join("away");
+    std::os::unix::fs::symlink(&away, &g).unwrap();
+    assert_eq!(p.call("start", json!({"ws": "headless", "agent": "codex", "text": "halo"}))["error"], "ws_folder");
+    assert!(!away.exists(), "the symlink was followed");
+    std::fs::remove_file(&g).unwrap();
+    std::fs::write(&g, "x").unwrap();
+    assert_eq!(p.call("start", json!({"ws": "headless", "agent": "codex", "text": "halo"}))["error"], "ws_folder");
+    std::fs::remove_file(&g).unwrap();
+
+    // a folder already there keeps its mode and contents
+    std::fs::DirBuilder::new().mode(0o755).create(&g).unwrap();
+    std::fs::write(g.join("punya-user.txt"), "isi").unwrap();
+    let r = p.call("start", json!({"ws": "headless", "agent": "codex", "text": "halo"}));
+    assert!(r["result"]["pane"].as_u64().is_some(), "{r}");
+    assert_eq!(std::fs::metadata(&g).unwrap().permissions().mode() & 0o777, 0o755);
+    assert_eq!(std::fs::read_to_string(g.join("punya-user.txt")).unwrap(), "isi");
+    let started = |n: usize| {
+        let t0 = Instant::now();
+        while std::fs::read_to_string(dir.join("cwd")).unwrap_or_default().lines().count() < n {
+            assert!(t0.elapsed() < Duration::from_secs(10), "agents started in {:?}", std::fs::read_to_string(dir.join("cwd")));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::fs::read_to_string(dir.join("cwd")).unwrap()
+    };
+    let want = std::fs::canonicalize(&g).unwrap().to_string_lossy().into_owned();
+    assert_eq!(started(1).lines().last(), Some(want.as_str()));
+
+    // none there: made 0700 on the first start, and the agent runs in it
+    std::fs::remove_dir_all(&g).unwrap();
+    let r = p.call("start", json!({"ws": "headless", "agent": "codex", "text": "halo"}));
+    let id = r["result"]["pane"].as_u64().unwrap_or_else(|| panic!("{r}"));
+    assert_eq!(std::fs::metadata(&g).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(started(2).lines().last(), Some(want.as_str()));
+    p.event("state", |v| v["panes"].as_array().is_some_and(|l| l.iter().any(|r| r["id"] == id && r["ws"] == "headless")));
+    assert!(!dir.join("cfg/layout.json").exists(), "the layout was written");
+
+    // a layout of its own: only that is offered
+    std::fs::write(dir.join("cfg/layout.json"), json!({"workspaces": [{"id": "w1", "name": "proyek", "root": "~", "tabs": []}]}).to_string()).unwrap();
+    assert_eq!(p.call("options", json!({}))["result"]["workspaces"], json!([{"id": "w1", "name": "proyek", "color": null}]));
+    assert_eq!(p.call("start", json!({"ws": "headless", "agent": "codex", "text": "halo"}))["error"], "no_such_ws");
+    let _ = x.call("daemon.stop", json!({}));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// FR-124 (4), pen 146: Settings > Tailscale asks with `ping` and gets path + latency per online device from
 /// `tailscale ping`; a device that never answers costs at most the 3 s deadline, one that is off is not pinged, and
 /// without `ping` (the add-a-machine list, the Mobile page) nothing is pinged at all.
@@ -4789,6 +4895,9 @@ fn fr123_phone_pairs_answers_and_is_revoked() {
     assert_eq!(p.call("answer", json!({"pane": agent, "key": "1", "seq": seq + 9}))["result"]["reason"], "changed");
     assert_eq!(p.call("answer", json!({"pane": agent, "key": "1", "seq": seq}))["result"]["sent"], true);
 
+    // TECH 74.14: a desktop daemon without a layout offers nothing to start in; the default workspace is headless only
+    assert_eq!(p.call("options", json!({}))["result"]["workspaces"], json!([]));
+    assert_eq!(p.call("start", json!({"ws": "headless", "agent": "codex", "text": "halo"}))["error"], "no_such_ws");
     // FR-123 (8): a new agent only in a known workspace, with this machine's own folder and permission mode
     std::fs::write(d.dir.join("cfg/layout.json"), json!({"workspaces": [{"id": "w1", "name": "gembala", "root": d.dir, "tabs": []}]}).to_string()).unwrap();
     assert_eq!(p.call("options", json!({}))["result"]["workspaces"][0]["name"], "gembala");
