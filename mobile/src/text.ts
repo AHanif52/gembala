@@ -80,6 +80,8 @@ const T: Record<string, [string, string]> = {
   "ask.changed": ["Pertanyaannya udah ganti. Baca lagi, ya.", "The question changed. Please read it again."],
   "ask.gone": ["Udah dijawab dari tempat lain.", "Already answered elsewhere."],
   "ask.sent": ["Kejawab", "Answered"],
+  "ask.other": ["Atau tulis jawaban lain", "Or write another answer"],
+  "ask.send": ["Kirim jawaban", "Send answer"],
   "diff.files": ["{n} file berubah", "{n} files changed"],
   "diff.none": ["Belum ada yang berubah.", "Nothing changed."],
   "diff.norepo": ["Folder ini bukan repo git.", "This folder is not a git repo."],
