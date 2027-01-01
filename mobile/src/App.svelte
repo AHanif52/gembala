@@ -370,6 +370,8 @@
             <div class="card">{#each g.panes as p (p.id ?? p.key)}{@render item(p)}{/each}</div>
           {/each}
           {#if net.up && st && !st.panes.length}<p class="mute">{t("home.none", { m: cur?.name ?? "" })}</p>{/if}
+          <!-- room under the list, so "Obrolan baru" never covers the last row -->
+          {#if net.up && st?.write}<div class="under-fab"></div>{/if}
         </div>
       {/if}
     </div>
@@ -424,6 +426,7 @@
   nav span { display: grid; place-items: center; width: 60px; height: 30px; border-radius: 15px; }
   nav .on { color: var(--fg); font-weight: 600; }
   nav .on span { background: color-mix(in srgb, var(--pri) 30%, transparent); color: var(--blue); }
+  .under-fab { height: 80px; }
   .fab { position: fixed; right: 16px; bottom: calc(92px + env(safe-area-inset-bottom)); display: flex; align-items: center; gap: 10px; height: 56px; padding: 0 20px; border-radius: 16px; background: var(--pri); color: #fff; font-weight: 600; box-shadow: 0 4px 16px #0006; }
   .aim { align-items: center; justify-content: center; gap: 20px; padding: 24px; }
   .aim p { padding: 8px 14px; border-radius: 10px; background: #000a; color: #fff; }
