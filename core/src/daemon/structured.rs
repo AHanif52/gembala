@@ -1680,7 +1680,8 @@ fn pump(st: &State, id: u64, pane: &super::Pane, mut child: Child) {
         // Descendants holding pipes cannot keep close/cancel or a dead child alive forever.
         if exited_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(1)) {
             unsafe { libc::killpg(pid, libc::SIGKILL); }
-            failure.get_or_insert_with(|| "output drain timed out".into());
+            // the answer already came: a program the agent left running (a dev server) only holds the pipe, nothing is missing
+            if result.is_none() { failure.get_or_insert_with(|| "output drain timed out".into()); }
             break;
         }
         if !moved { thread::sleep(Duration::from_millis(5)); }

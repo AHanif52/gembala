@@ -71,6 +71,10 @@ elif p == 'ring':
     for _ in range(150):
         emit(dict(type='event', event=dict(type='text_delta', delta='x' * 65536)))
     result()
+elif p == 'leftover':
+    import subprocess
+    subprocess.Popen(['sleep', '4'], start_new_session=True)
+    result(text='the answer')
 elif p == 'spoof':
     root = Path.cwd()
     address = (root/'ui.addr').read_text().strip() if (root/'ui.addr').exists() else str(root/'ui.sock')
@@ -172,6 +176,7 @@ impl Client {
         loop {
             let r = self.call("cc.attach", json!({"pane":pane}));
             let state = &r["result"]["snapshot"]["state"];
+            if state == "protocol_error" { eprintln!("protocol_error: {} exit {} {}", r["result"]["snapshot"]["diagnostic"], r["result"]["snapshot"]["exitCode"], r["result"]["snapshot"]["stderr"]); }
             if state != "working" { return r["result"].clone(); }
             assert!(start.elapsed() < Duration::from_secs(15), "run did not finish");
             std::thread::sleep(Duration::from_millis(20));
@@ -371,13 +376,24 @@ fn ring_eviction_preserves_reduced_snapshot() {
     assert!(bytes <= 8 << 20);
 }
 
+/// A program the agent left running (a dev server) keeps its pipe open: the answer that already came is kept.
+#[test]
+fn a_leftover_program_holding_the_pipe_keeps_the_answer() {
+    let d = start("leftover"); let mut c = Client::ui(&d); let pane = c.create(&d);
+    c.run(pane, "leftover", "leftover");
+    let snap = c.finish(pane)["snapshot"].clone();
+    assert_eq!(snap["state"], "done", "{snap}");
+    assert_eq!(snap["result"]["finalText"], "the answer", "{snap}");
+}
+
 #[test]
 fn child_cannot_authenticate_as_ui_even_with_secret() {
     let d = start("spoof"); let mut c = Client::ui(&d); let pane = c.create(&d);
     c.run(pane, "spoof", "spoof");
-    let text = c.finish(pane)["snapshot"]["result"]["finalText"].clone();
+    let snap = c.finish(pane)["snapshot"].clone();
+    let text = &snap["result"]["finalText"];
     // "unauthorized": it reached the socket and was refused; "unreachable": the Linux jail never let it connect
-    assert!(text == "unauthorized" || text == "unreachable", "{text}");
+    assert!(text == "unauthorized" || text == "unreachable", "{snap}");
 }
 
 fn wait_pid(d: &Daemon) -> i32 {
@@ -575,9 +591,12 @@ fn term_agent(d: &Daemon, c: &mut Client) -> u64 {
     let g = env!("CARGO_BIN_EXE_gembala");
     let dir = d.dir.display();
     // a copied system binary only runs on macOS once it's signed again (ad hoc); `/bin/sh` there is a shim that execs bash
-    std::fs::copy("/bin/bash", d.dir.join("commandcode")).unwrap();
-    #[cfg(target_os = "macos")]
-    assert!(Command::new("codesign").args(["-f", "-s", "-"]).arg(d.dir.join("commandcode")).stderr(Stdio::null()).status().unwrap().success());
+    // (codesign now and then fails with "Attribute not found": a fresh copy each time)
+    until("codesign of the fake agent", || {
+        let _ = std::fs::remove_file(d.dir.join("commandcode"));
+        std::fs::copy("/bin/bash", d.dir.join("commandcode")).unwrap();
+        !cfg!(target_os = "macos") || Command::new("codesign").args(["-f", "-s", "-"]).arg(d.dir.join("commandcode")).stderr(Stdio::null()).status().unwrap().success()
+    });
     std::fs::write(d.dir.join("agent.sh"), format!("trap '' HUP\necho $$ > '{dir}/agent.pid'\nh() {{ printf '%s' '{{\"session_id\":\"fixture-session\"}}' | '{g}' hook commandcode \"$1\" -; }}\nwhile :; do if read l; then eval \"$l\"; else sleep 0.2; fi; done\n")).unwrap();
     // (a file, not `sh -c`: the profile's hook flags come before its arguments)
     let wrap = d.dir.join("fake-term");
@@ -589,7 +608,10 @@ fn term_agent(d: &Daemon, c: &mut Client) -> u64 {
         assert!(t0.elapsed() < Duration::from_secs(10), "config not reloaded");
         std::thread::sleep(Duration::from_millis(100));
     }
-    c.call("pane.create", json!({"profile":"commandcode", "workspace":"test", "cwd":d.dir}))["result"]["pane"].as_u64().unwrap()
+    let pane = c.call("pane.create", json!({"profile":"commandcode", "workspace":"test", "cwd":d.dir}))["result"]["pane"].as_u64().unwrap();
+    // typed before the agent reads, a line can be lost (the shell's start flushes its input; a slow CI Mac showed it)
+    until("the fake agent didn't start", || std::fs::read_to_string(d.dir.join("agent.pid")).is_ok_and(|p| p.ends_with('\n')));
+    pane
 }
 
 fn type_in(c: &mut Client, pane: u64, line: &str) {
@@ -600,7 +622,7 @@ fn type_in(c: &mut Client, pane: u64, line: &str) {
 fn until(what: &str, mut f: impl FnMut() -> bool) {
     let t0 = Instant::now();
     while !f() {
-        assert!(t0.elapsed() < Duration::from_secs(10), "{what}");
+        assert!(t0.elapsed() < Duration::from_secs(30), "{what}");
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -660,6 +682,7 @@ fn an_agent_back_at_its_shell_holds_no_session() {
     until("hook", || c.call("pane.info", json!({"pane":term}))["result"]["session"] == "fixture-session");
     assert_eq!(c.call("cc.resume", json!({"pane":pane, "sessionId":"fixture-session"}))["error"]["code"], "session_in_use");
     type_in(&mut c, term, "exit");
+    until("the agent didn't exit", || c.call("pane.info", json!({"pane":term}))["result"]["name"] != "commandcode");
     type_in(&mut c, term, "sleep 30");
     until("sleep in front", || c.call("pane.info", json!({"pane":term}))["result"]["name"] == "sleep");
     assert_eq!(c.call("cc.resume", json!({"pane":pane, "sessionId":"fixture-session", "takeover":term}))["error"]["code"], "holder_changed");
