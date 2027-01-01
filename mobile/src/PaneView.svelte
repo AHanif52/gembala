@@ -5,6 +5,7 @@
   import { files, type File } from "./diff";
   import { answer } from "./answer";
   import { chosen, same, type Mark } from "./pick";
+  import { closeOnBack } from "./back";
   import { call, net, watch, type Pane } from "./net.svelte";
   import { ago, clock, err, t } from "./text";
 
@@ -66,6 +67,11 @@
       busy = false;
     }
   }
+  // Android back: the restore sheet first, then the chat peeked at from a permission
+  $effect(() => {
+    if (back) return closeOnBack(() => (back = null));
+    if (peek) return closeOnBack(() => (peek = false));
+  });
   const question = $derived(pane.dialog?.ask ? "" : (pane.dialog?.question ?? ""));
   // a new dialog drops what was picked or written for the old one
   $effect(() => {

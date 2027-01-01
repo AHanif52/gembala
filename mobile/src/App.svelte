@@ -10,6 +10,7 @@
   import { setTheme, theme, type Theme } from "./theme";
   import { answer } from "./answer";
   import { quickOf } from "./quick";
+  import { closeOnBack } from "./back";
   import { gbTotal, gbUsed, loadOf, mb, parts, upFor, type Load, type MachineStats } from "./mesin";
 
   // the hash is the route, so Android's back button (webview history) walks the screens
@@ -109,6 +110,9 @@
   // pen 166 "Tampilan"
   let shade = $state<Theme>(theme());
   let looking = $state(false);
+  $effect(() => {
+    if (looking) return closeOnBack(() => (looking = false));
+  });
   const THEMES: [Theme, string][] = [["", "set.follow"], ["dark", "set.dark"], ["light", "set.light"]];
 
   // "Obrolan baru" (A168)
