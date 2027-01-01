@@ -607,7 +607,7 @@ fn state(st: &State, id_l: bool) -> Value {
     // TECH 74.9, pen 167: a host's panes asleep (FR-125) are listed too; they have no id until they wake
     let rows: Vec<Value> = rows.into_iter().chain(st.asleep.lock().unwrap().iter().map(|r| json!({
         "key": r["key"], "name": r["name"], "title": r["name"], "ws": r["workspace"],
-        "agent": if r["agent"] == "shell" { Value::Null } else { r["agent"].clone() }, "status": "asleep",
+        "agent": if r["agent"] == "shell" { Value::Null } else { r["agent"].clone() }, "status": "asleep", "at": r["since"],
     }))).collect();
     let (write, names) = (st.mobile.lock().unwrap().write, telegram::ws_names());
     json!({"machine": host_name().trim_end_matches(".local"), "boot": st.boot, "write": write, "names": names, "panes": rows})

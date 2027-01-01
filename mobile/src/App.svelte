@@ -147,7 +147,7 @@
   <button class="row" onclick={() => go(p.status === "asleep" ? `sleep/${p.key}` : `pane/${p.id}/${p.agent ? "chat" : "term"}`)}>
     <span class="ag">{p.agent ? (ICON[p.agent] ?? "◇") : ">_"}</span>
     <span class="grow"><span class="b cut block">{p.title}</span><span class="mute cut block">{p.status === "asleep" ? t("sleep.sub") : (p.last ?? p.name)}</span></span>
-    <span class="right {rank(p)}"><span class="block small"><span class="dot"></span>{t(`st.${p.status}`)}</span>{#if p.status !== "asleep"}<span class="mute block">{rss === undefined ? ago(p.at, now) : `${mb(rss)} MB`}</span>{/if}</span>
+    <span class="right {rank(p)}"><span class="block small"><span class="dot"></span>{t(`st.${p.status}`)}</span>{#if p.status !== "asleep" || p.at}<span class="mute block">{rss === undefined || p.status === "asleep" ? ago(p.at, now) : `${mb(rss)} MB`}</span>{/if}</span>
   </button>
 {/snippet}
 
