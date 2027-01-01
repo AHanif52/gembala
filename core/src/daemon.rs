@@ -1810,7 +1810,7 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
         "telegram.status" => Ok(telegram::status(st)),
         "user.here" => Ok(telegram::here(st)),
         // FR-123, FR-124: Settings > Gembala Mobile and Tailscale
-        "tailscale.check" | "tailscale.open" | "mobile.status" | "mobile.on" | "mobile.write" | "mobile.invite" | "mobile.cancel" | "mobile.approve" | "mobile.remove" => mobile::method(st, m, p),
+        "tailscale.check" | "tailscale.open" | "mobile.status" | "mobile.on" | "mobile.write" | "mobile.invite" | "mobile.cancel" | "mobile.approve" | "mobile.remove" | "mobile.card" | "mobile.enroll" | "mobile.machines" => mobile::method(st, m, p),
         // FR-102: allowance left per agent login; new numbers arrive as `usage.changed`
         "usage.list" => {
             usage::claude_refresh(st);

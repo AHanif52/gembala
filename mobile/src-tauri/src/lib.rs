@@ -98,6 +98,16 @@ fn pump(app: AppHandle, conn: u64, mut rx: link::Rx, mut s: TcpStream, quiet: Du
                 all.push(m.clone());
                 v["params"] = json!({"ok": save(&app, &all).is_ok(), "id": m["id"]});
             }
+            // TECH 79.7: machines the user added from the computer, through the one this phone is paired with
+            if v["event"] == "machines" && paired.is_none() {
+                let cards: Vec<Value> = v["params"]["cards"].as_array().into_iter().flatten().filter_map(card).collect();
+                let _g = net.file.lock().unwrap();
+                let mut all = load(&app);
+                let new: Vec<Value> = cards.into_iter().filter(|c| !all.iter().any(|m| m["key"] == c["key"])).collect();
+                all.extend(new.iter().cloned());
+                let ok = new.is_empty() || save(&app, &all).is_ok();
+                v["params"] = json!({"added": if ok { new.iter().map(|m| m["name"].clone()).collect() } else { Vec::new() }});
+            }
             let _ = app.emit("link", json!({"conn": conn, "msg": v}));
         }
         if live(&net) {
@@ -105,6 +115,16 @@ fn pump(app: AppHandle, conn: u64, mut rx: link::Rx, mut s: TcpStream, quiet: Du
             let _ = app.emit("link", json!({"conn": conn, "msg": {"event": "closed"}}));
         }
     });
+}
+
+/// A machine sent by another machine: kept only if it can be one of the user's own on the tailnet (100.64.0.0/10)
+fn card(c: &Value) -> Option<Value> {
+    let host: std::net::Ipv4Addr = c["host"].as_str()?.parse().ok()?;
+    let o = host.octets();
+    let port = c["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p != 0)?;
+    let key = link::encode(&c["key"].as_str().and_then(link::decode).filter(|k| k.len() == 32)?);
+    let name: String = c["name"].as_str()?.chars().filter(|c| !c.is_control()).take(64).collect();
+    (o[0] == 100 && o[1] & 0xc0 == 64 && !name.trim().is_empty()).then(|| json!({"id": key[..16], "name": name.trim(), "host": host.to_string(), "port": port, "key": key}))
 }
 
 #[tauri::command(async)]
@@ -180,4 +200,24 @@ pub fn run() {
     b.invoke_handler(tauri::generate_handler![machines, pair, connect, send, hang_up, forget, vpn, open_tailscale])
         .run(tauri::generate_context!())
         .expect("error while running Gembala Mobile");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sent_machine_must_be_on_the_tailnet() {
+        let key = link::encode(&[7; 32]);
+        let c = |host: &str, port: u64, key: &str, name: &str| card(&json!({"host": host, "port": port, "key": key, "name": name}));
+        assert_eq!(c("100.101.1.2", 47600, &key, " vps\n"), Some(json!({"id": key[..16], "name": "vps", "host": "100.101.1.2", "port": 47600, "key": key})));
+        for host in ["100.128.0.1", "192.168.1.5", "evil.example", "100.64.0.1.evil.example", ""] {
+            assert_eq!(c(host, 47600, &key, "x"), None, "{host}");
+        }
+        assert_eq!(c("100.64.0.1", 0, &key, "x"), None);
+        assert_eq!(c("100.64.0.1", 70000, &key, "x"), None);
+        assert_eq!(c("100.64.0.1", 47600, "??", "x"), None);
+        assert_eq!(c("100.64.0.1", 47600, &link::encode(&[7; 8]), "x"), None);
+        assert_eq!(c("100.64.0.1", 47600, &key, " "), None);
+    }
 }

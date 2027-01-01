@@ -30,6 +30,7 @@ export const net = $state({
   screen: { pane: 0, text: "" },
   words: null as { words: string[]; name: string; sent: boolean } | null,
   pairErr: "",
+  added: [] as string[], // machines just added from the computer (TECH 79.7), for one notice
 });
 
 let conn = -1;
@@ -113,6 +114,10 @@ function onMsg(c: number, v: any) {
     localStorage.setItem(cache(net.cur), JSON.stringify({ at: net.seen, state: v.params }));
   }
   if (v.event === "screen" && v.params.pane === watched) net.screen = v.params;
+  if (v.event === "machines" && v.params.added?.length) {
+    net.added = v.params.added;
+    void invoke<Machine[]>("machines").then((m) => (net.machines = m), () => {});
+  }
   if (v.event === "closed") {
     net.up = false;
     drop("offline");

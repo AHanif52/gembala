@@ -4899,6 +4899,46 @@ fn fr123_phone_pairs_answers_and_is_revoked() {
     assert_eq!(ui.call("mobile.approve", json!({"words": p.l.words}))["result"]["phones"][0]["name"], "Pixel uji");
     p.event("paired", |v| v["ok"] == true);
 
+    // TECH 79.7: one scan for every machine. The app reads the phone's public key here, asks a machine for its card,
+    // registers the key there, and the cards reach the phone through the machine it is paired with.
+    let pk = gembala_link::encode(&public);
+    assert_eq!(ui.call("mobile.status", json!({}))["result"]["phones"][0]["key"], json!(pk));
+    let asked = ui.call("mobile.card", json!({}));
+    assert!(asked["error"].is_null(), "{asked}");
+    let card = loop {
+        let v = ui.recv();
+        assert!(!v.is_null(), "no card came");
+        if v["event"] == "mobile.card" {
+            break v["params"].clone();
+        }
+    };
+    assert_eq!(card, json!({"host": inv.host, "port": inv.port, "key": gembala_link::encode(&inv.key), "name": inv.name}), "a card is the invitation without its code");
+    let (_, other) = gembala_link::keypair().unwrap();
+    let other = gembala_link::encode(&other);
+    assert_eq!(ui.call("mobile.enroll", json!({"name": "HP kedua", "key": "??"}))["error"]["code"], "bad_params");
+    let two = ui.call("mobile.enroll", json!({"name": "HP kedua\n", "key": other}))["result"]["phones"].clone();
+    assert_eq!((two.as_array().unwrap().len(), &two[1]["name"], &two[1]["key"]), (2, &json!("HP kedua"), &json!(other)));
+    assert_eq!(ui.call("mobile.enroll", json!({"name": "lagi", "key": other}))["result"]["phones"].as_array().unwrap().len(), 2, "the same key is not listed twice");
+    assert_eq!(ui.call("mobile.enroll", json!({"name": "Pixel uji", "key": pk}))["result"]["phones"].as_array().unwrap().len(), 2);
+    let gone = two[1]["id"].as_str().unwrap().to_string();
+    let mut online = Phone::hello(&inv, &private);
+    online.event("state", |_| true);
+    let me = two[0]["id"].as_str().unwrap();
+    // a long machine name (a CI runner's) reaches the phone whole, up to the invitation's 64
+    let long = json!({"host": "100.64.0.8", "port": 47602, "key": pk, "name": "m".repeat(70)});
+    let mut cut = long.clone();
+    cut["name"] = json!("m".repeat(64));
+    let cards = json!([card, long, {"host": "x", "port": 0, "key": pk, "name": "port salah"}, {"host": "100.64.0.9", "port": 47601, "key": "??", "name": "kunci salah"}]);
+    assert_eq!(ui.call("mobile.machines", json!({"phone": gone, "cards": cards}))["result"]["sent"], 0, "a phone that is not connected gets nothing");
+    assert_eq!(ui.call("mobile.machines", json!({"phone": me, "cards": cards}))["result"]["sent"], 1);
+    assert_eq!(online.event("machines", |_| true)["cards"], json!([card, cut]), "cards that can't be dialled are dropped here");
+    // a phone can't ask for any of it
+    for m in ["mobile.card", "mobile.enroll", "mobile.machines"] {
+        assert_eq!(online.call(m, json!({"key": other, "name": "x", "phone": me, "cards": []}))["error"], "not_allowed", "{m}");
+    }
+    drop(online);
+    ui.call("mobile.remove", json!({"id": gone}));
+
     // TECH 79.4: a paired phone that speaks another version is told which one this machine speaks
     let mut newer = Phone::dial(&inv, &private);
     newer.send(json!({"method": "hello", "params": {"proto": 99, "lang": "id"}}));

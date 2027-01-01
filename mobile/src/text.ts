@@ -118,6 +118,7 @@ const T: Record<string, [string, string]> = {
   "m.off": ["putus", "disconnected"],
   "m.tap": ["ketuk buat pindah", "tap to switch"],
   "m.seen": ["terakhir nyambung {t}", "last connected {t}"],
+  "m.added": ["Ditambahin dari komputer: {m}. Ada di tab Mesin.", "Added from the computer: {m}. See the Machines tab."],
   "m.add": ["Sambungin komputer lain", "Connect another computer"],
   "m.agents": ["{n} agent", "{n} agents"],
   "m.need": ["butuh lu", "need you"],

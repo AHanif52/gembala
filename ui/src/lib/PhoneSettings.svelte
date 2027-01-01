@@ -12,7 +12,7 @@
   let { page, onpage, ontelegram, machines = [] }: { page: "mobile" | "tailscale"; onpage: (p: "mobile" | "tailscale") => void; ontelegram: () => void; machines?: { name: string; label: string }[] } = $props();
   let on = $state(""); // "" = this Mac
 
-  type Phone = { id: string; name: string; since: number; seen: number; online: boolean };
+  type Phone = { id: string; name: string; key: string; since: number; seen: number; online: boolean };
   type Door = { on: boolean; open: boolean; busy: boolean; write: boolean; port: number; error: string | null; phones: Phone[]; invite: { url: string; qr: string[]; secs: number } | null; pending: { name: string; words: string[]; mac: boolean; phone: boolean } | null };
   type Peer = { name: string; os: string; online: boolean; path: "" | "direct" | "relay"; ms?: number };
   type Ts = { state: "missing" | "stopped" | "login" | "on"; name?: string; ip?: string; user?: string; serve?: boolean; peers?: Peer[] };
@@ -24,6 +24,62 @@
   let now = $state(Date.now());
   let dropAsk = $state("");
   let copied = $state(false);
+
+  // TECH 79.7, pen 304: a phone paired here goes to the other machines without another scan
+  type Card = { host: string; port: number; key: string; name: string };
+  const others = $derived([{ name: "", label: t("host.thisMac") }, ...machines].filter((m) => m.name !== on));
+  let shareOf = $state(""); // phone id whose "other machines" list is open
+  let picks = $state<Record<string, boolean>>({});
+  let shared = $state<Record<string, string>>({}); // machine name -> "ok" | why not
+  let sharing = $state(false);
+  let sentNote = $state("");
+  /** cards the phone hasn't got yet: sent again when it connects. Memory only. */
+  let waiting: { host: string; phone: string; cards: Card[] } | null = null;
+
+  /** the card comes as an event: the daemon asks Tailscale for its address off the request thread */
+  async function cardOf(host: string): Promise<Card> {
+    let off = () => {};
+    const got = new Promise<Card>((ok, no) => {
+      const timer = setTimeout(() => no("timeout"), 8000);
+      void listen<any>("daemon", ({ payload }) => {
+        if (payload.event !== "mobile.card" || (payload.host && payload.host !== "local" ? payload.host : "") !== host) return;
+        clearTimeout(timer);
+        payload.params?.error ? no(payload.params.error) : ok(payload.params);
+      }).then((f) => (off = f));
+    });
+    try {
+      await call("mobile.card", {}, host || undefined);
+      return await got;
+    } finally {
+      off();
+    }
+  }
+  async function deliver() {
+    const w = waiting;
+    if (!w) return;
+    const r = await call("mobile.machines", { phone: w.phone, cards: w.cards }, w.host || undefined).catch(() => null);
+    if (r?.sent) (waiting = null), (sentNote = t("set.mob.shareSent"));
+    else sentNote = t("set.mob.shareWait");
+  }
+  async function share(p: Phone) {
+    const host = on;
+    sharing = true;
+    sentNote = "";
+    const cards: Card[] = [];
+    for (const m of others.filter((m) => picks[m.name])) {
+      try {
+        const c = await cardOf(m.name);
+        await call("mobile.enroll", { name: p.name, key: p.key }, m.name || undefined);
+        cards.push(c);
+        shared[m.name] = "ok";
+      } catch (e) {
+        // one machine failing doesn't stop the rest
+        shared[m.name] = errText(String(e));
+      }
+    }
+    if (cards.length) (waiting = { host, phone: p.id, cards }), await deliver();
+    sharing = false;
+  }
 
   const left = $derived(door?.invite ? Math.max(0, Math.round((until - now) / 1000)) : 0);
   const ready = $derived(ts?.state === "on");
@@ -67,6 +123,7 @@
   function pick(name: string) {
     if (door?.invite || door?.pending) void call("mobile.cancel", {}, on || undefined).catch(() => {});
     on = name;
+    shareOf = "";
     door = null;
     ts = null;
     void act("mobile.status");
@@ -80,6 +137,7 @@
         const opened = payload.params?.open !== door?.open;
         take(payload.params);
         if (opened) void check();
+        if (waiting?.host === on && payload.params?.phones?.some((p: Phone) => p.id === waiting?.phone && p.online)) void deliver();
       }
       if (payload.event === "tailscale.changed") ts = payload.params;
     });
@@ -178,8 +236,24 @@
       {#each door.phones as p (p.id)}
         <div class="row">
           <span>{p.name}<small>{p.online ? t("set.mob.online") : t("set.mob.seen", { d: day(p.seen) })} · {t("set.mob.since", { d: day(p.since) })}</small></span>
-          <button class="mini danger" onclick={() => (dropAsk === p.id ? act("mobile.remove", { id: p.id }) : (dropAsk = p.id))}>{t(dropAsk === p.id ? "set.mob.dropSure" : "set.mob.drop")}</button>
+          <span class="acts">
+            {#if others.length}<button class="mini" aria-expanded={shareOf === p.id} onclick={() => ((shareOf = shareOf === p.id ? "" : p.id), (picks = {}), (shared = {}), (sentNote = ""))}>{t("set.mob.share")}</button>{/if}
+            <button class="mini danger" onclick={() => (dropAsk === p.id ? act("mobile.remove", { id: p.id }) : (dropAsk = p.id))}>{t(dropAsk === p.id ? "set.mob.dropSure" : "set.mob.drop")}</button>
+          </span>
         </div>
+        {#if shareOf === p.id}
+          <div class="pend">
+            <b>{t("set.mob.shareTitle", { name: p.name })}</b>
+            <small>{t("set.mob.shareSub")}</small>
+            {#each others as m (m.name)}
+              <label class="pick"><input type="checkbox" bind:checked={picks[m.name]} disabled={sharing} /> {m.label}{#if shared[m.name]}<small class:bad={shared[m.name] !== "ok"}>{shared[m.name] === "ok" ? t("set.mob.shareOk") : shared[m.name]}</small>{/if}</label>
+            {/each}
+            {#if sentNote}<small role="status">{sentNote}</small>{/if}
+            <div class="acts">
+              <button class="mini pri" disabled={sharing || !others.some((m) => picks[m.name])} onclick={() => share(p)}>{t(sharing ? "set.mob.busy" : "set.mob.shareGo")}</button>
+            </div>
+          </div>
+        {/if}
       {/each}
     </section>
   {/if}
@@ -344,6 +418,17 @@
     border-radius: 6px;
   }
   .qr > div,
+  .pick {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .pick small {
+    margin-left: auto;
+  }
+  .pick small.bad {
+    color: var(--red);
+  }
   .pend {
     display: flex;
     flex-direction: column;
