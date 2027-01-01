@@ -195,7 +195,7 @@ export function awayLanes(rows: StatusRow[], fails: { key: string; pane: number;
   const lanes: Lane[] = [];
   for (const key of keys) {
     const rs = rows.filter((r) => r.key === key).sort((a, b) => a.at - b.at);
-    const fs = fails.filter((f) => f.key === key && f.at > since && f.at <= now).map((f) => f.at);
+    const fs = fails.filter((f) => f.key === key && f.at > since && f.at <= now).map((f) => f.at).sort((a, b) => a - b);
     const inside = rs.filter((r) => r.at > since && r.at <= now);
     if (!inside.length && !fs.length) continue;
     const before = rs.filter((r) => r.at <= since).at(-1);

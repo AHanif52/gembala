@@ -203,4 +203,7 @@ test("FR-128 pen 194: away lanes per agent, coloured by how the work ended", () 
   // the failure and the status change that follows it land seconds apart: still a failed end
   assert.equal(awayLanes([r("f", "working", 1100), r("f", "done", 1300)], [{ key: "f", pane: 1, at: 1297 }], 1000, 2000)[0].end.tone, "failed");
   assert.deepEqual(awayLanes([r("d", "idle", 500)], [], 1000, 2000), []);
+  // notes.list comes newest first: the end is still the latest failure
+  const two = awayLanes([], [{ key: "g", pane: 2, at: 1800 }, { key: "g", pane: 2, at: 1200 }], 1000, 2000);
+  assert.deepEqual(two[0].end, { tone: "failed", at: 1800 });
 });

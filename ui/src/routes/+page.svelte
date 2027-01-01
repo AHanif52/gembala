@@ -3069,7 +3069,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     loadNotes();
     chatApp = (await appKind) === "chat";
     boot = (await call("daemon.info")).boot;
-    tellFocus();
+    void awayCheck().finally(tellFocus); // a freshly opened app also shows what happened while no Gembala was looked at
     const saved = await call("layout.load");
     const alive = new Set<number>(await call("pane.list"));
     hosts = cleanHosts(saved?.hosts);
@@ -3702,9 +3702,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   async function awayCheck() {
     const since: number = (await call("daemon.info").catch(() => null))?.away_since ?? 0;
     const at = Math.floor(Date.now() / 1000);
-    if (away || !since || at - since < AWAY_MIN_S) return;
-    const rows = await call("status.log", { since: 0 }).catch(() => []);
-    const lanes = awayLanes(rows, noteRows.filter((n) => n.kind === "failed"), since, at);
+    if (away || !since || at - since < AWAY_MIN_S || !document.hasFocus()) return;
+    const [rows, notes] = await Promise.all([call("status.log", { since: 0 }).catch(() => []), call("notes.list").catch(() => [])]);
+    const lanes = awayLanes(rows, (notes as NoteRow[]).filter((n) => n.kind === "failed"), since, at);
     if (lanes.length) away = { since, now: at, lanes };
   }
   const lanePane = (l: Lane) => paneOfNote(l);

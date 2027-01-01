@@ -19,6 +19,20 @@
     onclose: () => void;
   } = $props();
 
+  // it opens by itself while the terminal has focus: take focus to the box (not a button, so Enter presses nothing),
+  // keep Tab inside, and catch Esc before xterm, or it would reach the agent (cancel its work, reject a permission)
+  let box = $state<HTMLDivElement>();
+  $effect(() => box?.focus());
+  function keys(e: KeyboardEvent) {
+    if (e.key === "Escape") return void (e.preventDefault(), e.stopPropagation(), onclose());
+    if (e.key !== "Tab" || !box) return;
+    const all = [...box.querySelectorAll<HTMLElement>("button:not(:disabled)")];
+    const i = all.indexOf(document.activeElement as HTMLElement);
+    if (!box.contains(document.activeElement) || (e.shiftKey ? i <= 0 : i === all.length - 1)) {
+      e.preventDefault();
+      (e.shiftKey ? all.at(-1) : all[0])?.focus();
+    }
+  }
   const span = $derived(Math.max(1, now - since));
   const pct = (s: number) => `${(Math.min(Math.max(s, since), now) - since) / span * 100}%`;
   const DOT = { wait: "blocked", failed: "stuck", done: "done", work: "working" } as const;
@@ -30,9 +44,9 @@
     : t("away.working");
 </script>
 
-<svelte:window onkeydown={(e) => e.key === "Escape" && (e.preventDefault(), onclose())} />
+<svelte:window onkeydowncapture={keys} />
 <div class="scrim" role="presentation" onclick={(e) => e.target === e.currentTarget && onclose()}>
-  <div class="box" role="dialog" aria-modal="true" aria-labelledby="away-h">
+  <div class="box" role="dialog" aria-modal="true" aria-labelledby="away-h" tabindex="-1" bind:this={box}>
     <header>
       <span>
         <h2 id="away-h">{t("away.title")}</h2>
@@ -89,6 +103,9 @@
     background: var(--card);
     color: var(--fg);
     box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
+  }
+  .box:focus {
+    outline: none;
   }
   header {
     display: flex;
