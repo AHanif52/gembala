@@ -64,6 +64,13 @@ jobs:
           node-version: 24
       - working-directory: ui
         run: npm ci --ignore-scripts && npm run check && npm test && npm audit --omit=dev --audit-level=high
+      - name: Mobile version follows the app (TECH 74.7; versionCode comes from it)
+        run: |
+          v=$(node -p "require('./ui/src-tauri/tauri.conf.json').version")
+          for f in mobile/package.json mobile/src-tauri/tauri.conf.json; do
+            [ "$(node -p "require('./$f').version")" = "$v" ] || { echo "$f is not $v"; exit 1; }
+          done
+          grep -qx "version = \"$v\"" mobile/src-tauri/Cargo.toml || { echo "mobile/src-tauri/Cargo.toml is not $v"; exit 1; }
       - working-directory: mobile
         run: npm ci --ignore-scripts && npm run check && npm test && npm run build && npm audit --omit=dev --audit-level=high
   host-linux:
