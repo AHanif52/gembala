@@ -167,7 +167,8 @@
           {/if}
         {:else}
           {#each d.options as o, i (o.key)}
-            <button class={["btn", { warn: i === 0, no: o.key === "esc" }]} disabled={busy} onclick={() => reply(o.key)}>{o.label.replace(/^\d+\. /, "")}</button>
+            <!-- words typed below go with the deny button too, not only with the keyboard's send -->
+            <button class={["btn", { warn: i === 0, no: o.key === "esc" }]} disabled={busy} onclick={() => (o.key === "esc" && why.trim() ? refuse() : reply(o.key))}>{o.label.replace(/^\d+\. /, "")}</button>
           {/each}
         {/if}
         {#if !asks && d.options.some((o) => o.key === "esc")}
