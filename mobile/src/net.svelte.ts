@@ -194,7 +194,8 @@ export async function forget(m: string) {
 }
 
 /// Android puts the model in the user agent: "(Linux; Android 16; Pixel 8 Build/…)"
-const phoneName = () => /Android [^;]+; ([^;)]+?)(?: Build|;|\))/.exec(navigator.userAgent)?.[1] ?? "HP";
+// the name the computer lists this phone under: sent once when pairing, the daemon keeps the first 40 characters
+export const phoneName = () => /Android [^;]+; ([^;)]+?)(?: Build|;|\))/.exec(navigator.userAgent)?.[1] ?? "HP";
 
 export function start() {
   void listen<{ conn: number; msg: any }>("link", ({ payload: p }) => (held ? held.push(p) : onMsg(p.conn, p.msg))).then(() => reload());

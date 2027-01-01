@@ -129,6 +129,7 @@ const T: Record<string, [string, string]> = {
   "m.asleep": ["{n} agent lagi tidur", "{n} agents asleep"],
   "m.old": ["Komputer ini belum bisa kirim angka beban. Perbarui Gembala di sana.", "This computer can't send its load yet. Update Gembala there."],
   "set.phone": ["HP ini", "This phone"],
+  "set.name": ["Nama di komputer", "Name on the computer"],
   "set.lock": ["Kunci sebelum jawab izin", "Lock before answering"],
   "set.always": ["selalu", "always"],
   "set.theme": ["Tampilan", "Theme"],
