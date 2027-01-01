@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { KINDS, trayRest, awayLanes, bannerApp, deliver, blockedKind, clear, enabled, newState, noteGroups, placeOf, plan, popChoices, popQuick, popReady, rowMark, stillOpen, settle, soundOn, where } from "./notice.ts";
+import { KINDS, popStack, trayRest, awayLanes, bannerApp, deliver, blockedKind, clear, enabled, newState, noteGroups, placeOf, plan, popChoices, popQuick, popReady, rowMark, stillOpen, settle, soundOn, where } from "./notice.ts";
 
 const ev = (pane, kind, now, over = {}) => ({
   pane,
@@ -234,4 +234,13 @@ test("FR-128 pen 195: the tray panel adds up to the icon's number", () => {
   assert.equal(trayRest(8, 5 + 2), 1); // 5 panes and 2 messages answered in the panel, 1 more in Gembala
   assert.equal(trayRest(7, 7), 0);
   assert.equal(trayRest(3, 5), 0); // the icon lags a poll behind: never a negative line
+});
+
+test("FR-128 pen 193: done pop ups within 5 s are one card; a lone one and the others stay themselves", () => {
+  const d = (id, at) => ({ id, kind: "done", at });
+  const w = { id: 9, kind: "permission", at: 500 };
+  const out = popStack([d(1, 0), w, d(2, 1000), d(3, 4000), d(4, 9000)], false);
+  assert.deepEqual(out, [{ group: [d(1, 0), d(2, 1000), d(3, 4000)] }, w, d(4, 9000)]);
+  assert.deepEqual(popStack([d(1, 0), w], false), [d(1, 0), w]);
+  assert.equal(popStack([d(1, 0), d(2, 100)], true).length, 2);
 });

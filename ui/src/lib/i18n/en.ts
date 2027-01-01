@@ -1519,6 +1519,8 @@ export default {
   "tray.rest": "{n} more waiting in Gembala",
   "pop.done": "done",
   "pop.files": "{n} files changed",
+  "pop.doneN": "{n} agents done",
+  "pop.oneByOne": "See one by one",
   "bell.empty": "Nothing yet. It shows up here when an agent needs permission or is done.",
   "chip.more": "More",
   "chip.copyCwd": "Copy folder",

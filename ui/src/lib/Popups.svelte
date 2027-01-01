@@ -4,7 +4,7 @@
   // so Enter in a terminal never answers a pop up. Nothing is answered from a pop up that isn't shown whole (BRD FR-128
   // item 3): a cut command, an unreadable dialog or a cut question only opens the pane.
   import AgentBox from "./AgentBox.svelte";
-  import { KINDS, popChoices, popQuick, popReady, type PopDialog, type Popup } from "./notice";
+  import { KINDS, popChoices, popQuick, popReady, popStack, type PopDialog, type Popup } from "./notice";
   import { t } from "./i18n/state.svelte";
 
   let { items, left, titleOf, agentOf, textOf, dialogOf, msgOf, ageOf, onanswer, onopen, onapprove, onreject, onchanges, onclose }: {
@@ -26,6 +26,10 @@
   } = $props();
 
   const W = 380;
+  // "Lihat satu-satu" on a merged done card; back to merging once those pop ups are gone
+  let spread = $state(false);
+  const stack = $derived(popStack(items, spread));
+  $effect(() => void (items.some((x) => x.kind === "done") || (spread = false)));
   const DOT: Record<string, string> = { done: "done", failed: "stuck", approve: "approve" };
   // below any permission bar in the same columns, so a pop up never covers the buttons of the pane being answered
   let top = $state(90);
@@ -55,7 +59,25 @@
 
 {#if items.length}
   <div class="pops" style:left="{left}px" style:top="{top}px" style:width="{W}px" role="region" aria-label={t("pop.region")}>
-    {#each items as p (p.id)}
+    {#each stack as s ("group" in s ? "g" + s.group[0].id : s.id)}
+      {#if "group" in s}
+        <div class="pop done" role="status">
+          <div class="top">
+            <span class="boxes">{#each s.group.slice(0, 3) as g (g.id)}<AgentBox agent={agentOf(g.pane)} dot="done" />{/each}</span>
+            <span class="txt">
+              <b>{t("pop.doneN", { n: s.group.length })}</b>
+              <small>{s.group.map((g) => titleOf(g.pane)).join(", ")}</small>
+            </span>
+            <span class="age">{ageOf(s.group.at(-1)!.at)}</span>
+          </div>
+          <div class="acts">
+            <button class="plain" onclick={() => s.group.forEach(onclose)}>{t("common.close")}</button>
+            <span class="grow"></span>
+            <button class="btn" onclick={() => (spread = true)}>{t("pop.oneByOne")}</button>
+          </div>
+        </div>
+      {:else}
+      {@const p = s}
       {@const d = dialogOf(p.pane)}
       {@const quick = p.kind === "permission" ? popQuick(d) : null}
       {@const choices = p.kind === "answer" ? popChoices(d) : null}
@@ -105,6 +127,7 @@
           {/if}
         </div>
       </div>
+      {/if}
     {/each}
   </div>
 {/if}
@@ -154,6 +177,12 @@
   .txt small,
   .age {
     color: var(--muted);
+  }
+  .boxes {
+    display: flex;
+  }
+  .boxes > :global(*:not(:first-child)) {
+    margin-left: -8px;
   }
   .age {
     font-size: 12px;

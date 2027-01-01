@@ -1505,6 +1505,8 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "tray.rest": "{n} lainnya nunggu di Gembala",
   "pop.done": "selesai",
   "pop.files": "{n} file berubah",
+  "pop.doneN": "{n} agent selesai",
+  "pop.oneByOne": "Lihat satu-satu",
   "bell.empty": "Belum ada kabar. Nanti muncul di sini kalau agent butuh izin atau udah kelar.",
   "chip.more": "Lainnya",
   "chip.copyCwd": "Salin folder",

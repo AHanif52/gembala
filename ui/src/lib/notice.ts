@@ -244,3 +244,17 @@ export function deliver(o: {
 /// FR-128 pen 195: the panel adds up to the icon's number. It answers waiting panes and messages itself; the rest of
 /// what the strip counts (an agent asking to open one, a recipe stage, a cut-off agent…) is one "N lainnya" line.
 export const trayRest = (total: number, shown: number) => Math.max(0, total - shown);
+
+/// FR-128 pen 193 (FR-87 item 5, the banner rule MERGE_MS): done pop ups that came within 5 s of each other show as
+/// one "N agent selesai" card, in the place of the first; `open` = "Lihat satu-satu" was pressed. One alone stays itself.
+export function popStack<T extends { kind: string; at: number }>(items: T[], open: boolean): (T | { group: T[] })[] {
+  if (open) return items;
+  const out: (T | { group: T[] })[] = [];
+  let g: T[] | null = null;
+  for (const x of items) {
+    if (x.kind === "done" && g && x.at - g[0].at < MERGE_MS) g.push(x);
+    else if (x.kind === "done") out.push({ group: (g = [x]) });
+    else out.push(x);
+  }
+  return out.map((x) => ("group" in x && x.group.length === 1 ? x.group[0] : x));
+}
