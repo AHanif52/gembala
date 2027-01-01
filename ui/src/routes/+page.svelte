@@ -3829,6 +3829,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (status === "working") workFrom[pane] ??= statusAt[pane];
     else if (status === "done" || status === "idle") {
       if (workFrom[pane] !== undefined) lastWork[pane] = statusAt[pane] - workFrom[pane];
+      else if (status === "done") delete lastWork[pane]; // its start was not seen: no time, not the last turn's
       delete workFrom[pane];
     }
     delete ack[pane];
