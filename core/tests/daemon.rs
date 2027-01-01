@@ -910,6 +910,15 @@ fn addon_dari_pengaturan() {
     assert!(!d.dir.join("cfg/mcp/w1.json").exists());
 }
 
+/// `gembala status | head -1`: the reader leaves first, the CLI ends without a panic.
+#[test]
+fn cli_ends_quietly_when_its_reader_is_gone() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = Command::new(env!("CARGO_BIN_EXE_gembala")).arg("--version").stdout(writer).output().unwrap();
+    assert_eq!((out.status.code(), String::from_utf8_lossy(&out.stderr).as_ref()), (Some(141), ""));
+}
+
 /// FR-28: detection through the login shell; every supported agent has a row.
 #[test]
 fn deteksi_agent() {
@@ -3752,8 +3761,9 @@ fn fr90_antrean_tahan_restart() {
     // Kirim: the label keeps the original sender and the kind
     let r = ui.call("msg.resend", json!({"id": m1}));
     assert_eq!(r["result"]["result"], "accepted", "{r}");
+    // the first message may still be on its way in, then this one waits its turn; it must arrive either way
     let r = ui.call("msg.resend", json!({"id": m2}));
-    assert_eq!(r["result"]["result"], "accepted", "{r}");
+    assert!(r["result"]["result"] == "accepted" || r["result"]["result"] == "queued", "{r}");
     assert_eq!(ui.call("msg.discard", json!({"id": m3}))["result"]["result"], "discarded");
     let out = ui.attach_until(b2, &["catatan dua"]);
     assert!(out.contains(&format!("[Gembala · from pa-1 · {m1}]")) && out.contains("antre satu"), "{out}");
