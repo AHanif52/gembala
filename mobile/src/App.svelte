@@ -288,11 +288,14 @@
         <h1>{t("tab.machine")}</h1>
         <div class="stack gap">
           {#each net.machines as m (m.id)}
-            <button class="card row" onclick={() => (m.id === net.cur && net.up ? go("machine") : (void open(m.id), go("", true)))}>
+            <button class="card row mcard" onclick={() => (m.id === net.cur && net.up ? go("machine") : (void open(m.id), go("", true)))}>
               <Icon n="machine" />
               <span class="grow"><b>{m.name}</b><span class="mute block">{m.id !== net.cur ? t("m.tap") : net.up ? t("m.now", { n: net.ms }) : t("m.off")}</span>
-                {#if m.id === net.cur && st && mine}<span class="mute block small">{t("m.agents", { n: st.panes.filter((p) => p.agent).length })}, {need.length} {t("m.need")}, CPU {cpu}</span>{/if}</span>
+</span>
               {#if m.id === net.cur && st && !mine}<span class="mute">{t("m.agents", { n: st.panes.filter((p) => p.agent).length })}</span>{/if}
+              {#if m.id === net.cur && st && mine}
+                <span class="nums"><span><b>{st.panes.filter((p) => p.agent).length}</b>{t("m.col")}</span><span><b class={need.length ? "blocked" : ""}>{need.length}</b>{t("m.need")}</span><span><b>{cpu}</b>CPU</span></span>
+              {/if}
             </button>
           {/each}
           <button class="btn" onclick={() => ((net.pairErr = ""), go("add"))}>{t("m.add")}</button>
@@ -394,6 +397,11 @@
   .sum { display: flex; justify-content: space-between; font-size: 13px; }
   .need { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; padding: 14px; border-color: var(--yellow-line); background: var(--yellow-bg); }
   .top { display: flex; align-items: center; gap: 12px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+  .mcard { flex-wrap: wrap; }
+  .nums { flex-basis: 100%; display: grid; grid-template-columns: repeat(3, 1fr); padding-left: 32px; }
+  .nums > span { display: flex; flex-direction: column; color: var(--mute); font-size: 13px; }
+  .nums b { font-size: 17px; }
+  .nums b:not(.blocked) { color: var(--fg); }
   .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .code { padding: 10px 12px; border-radius: 10px; background: var(--term); font-size: 14px; }
   .sel { background: color-mix(in srgb, var(--pri) 18%, transparent); }

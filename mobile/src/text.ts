@@ -110,6 +110,7 @@ const T: Record<string, [string, string]> = {
   "m.add": ["Sambungin komputer lain", "Connect another computer"],
   "m.agents": ["{n} agent", "{n} agents"],
   "m.need": ["butuh lu", "need you"],
+  "m.col": ["agent", "agents"],
   "m.ram": ["RAM {u} dari {t} GB", "RAM {u} of {t} GB"],
   "m.system": ["Sistem {n} MB", "System {n} MB"],
   "m.gembala": ["Gembala {n} MB", "Gembala {n} MB"],
