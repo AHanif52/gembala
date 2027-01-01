@@ -3683,7 +3683,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /// never leave focus on a pop up: Enter in the terminal must not answer one
   const backToTerminal = () => void (tab && tiles[tab.focus]?.focus());
   const popText = (p: Popup) => ((s) => s.charAt(0).toUpperCase() + s.slice(1))(kindText(p.kind, p.kind === "permission" || p.kind === "answer" ? (waitingReasonKey(meta[p.pane]?.reason ?? "") ?? "") : ""));
-  const popMsg = (id?: string) => ((m) => (m ? { from: m.from, to: m.to, body: m.body ?? m.preview ?? "" } : null))(id ? (msgData?.pending ?? []).find((m: any) => m.id === id) : undefined);
+  const popMsg = (id?: string) => ((m) => (m?.body ? { from: m.from, to: m.to, body: m.body } : null))(id ? (msgData?.pending ?? []).find((m: any) => m.id === id) : undefined);
   /// a message that failed to go stays on screen with why, it never looks sent
   async function popSend(p: Popup, method: "msg.approve" | "msg.reject") {
     try {

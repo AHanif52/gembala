@@ -38,8 +38,11 @@
     }
     if (y !== top) (top = y), (movedAt = Date.now());
   }
+  /// what is on the stack: changes when a pop up comes, goes, or its pane asks something else (the buttons stay in place
+  /// then, so a click must wait too); a string, so a poll that changes nothing doesn't hold the clicks
+  const shown = $derived(items.map((x) => `${x.id} ${dialogOf(x.pane)?.ask ?? ""} ${dialogOf(x.pane)?.question ?? ""}`).join("\n"));
   $effect(() => {
-    void items.map((x) => x.id).join();
+    void shown;
     void left;
     movedAt = Date.now();
     place();
