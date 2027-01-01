@@ -35,7 +35,11 @@
   $effect(() => {
     void [pane.id, pane.status, pane.at, net.up, view];
     if (!net.up) return;
-    if (view === "chat") call("chat", { pane: pane.id }).then((r) => (rows = r)).catch(() => {});
+    if (view === "chat") {
+      call("chat", { pane: pane.id }).then((r) => (rows = r)).catch(() => {});
+      // pen A133: the files the last turn touched, as a card that opens Perubahan
+      call("turns", { pane: pane.id }).then((r) => (turns = r.filter((x: Turn) => x.files))).catch(() => (turns = []));
+    }
     if (view === "diff") {
       call("diff", { pane: pane.id }).then((r) => (diff = { repo: r.repo, files: files(r.diff ?? ""), fresh: r.untracked ?? [], cut: !!r.truncated })).catch((e) => say(err(e)));
       call("turns", { pane: pane.id }).then((r) => (turns = r.filter((x: Turn) => x.files))).catch(() => (turns = []));
@@ -183,6 +187,13 @@
         {:else}
           <p class="mute">{t("pane.empty")}</p>
         {/each}
+        {#if turns.length}
+          {@const r = turns.reduce((a, b) => (b.start > a.start ? b : a))}
+          <button class="card row" onclick={() => ontab("diff")}>
+            <span class="grow"><div>{t("diff.files", { n: r.files })}</div><div class="mute cut sub">{clock(r.start)} · {r.summary || r.title}</div></span>
+            <span class="mono"><span class="done">+{r.add}</span> <span class="del">-{r.del}</span></span><Icon n="go" />
+          </button>
+        {/if}
         {#if pane.status === "working"}<div class="working">{pane.last || t("st.working")}…</div>{/if}
         <div bind:this={end}></div>
       </div>
@@ -284,6 +295,7 @@
   .sel { background: color-mix(in srgb, var(--pri) 18%, transparent); }
   /* many choices scroll inside the card, so the question above stays on screen */
   .picks { max-height: 40vh; overflow-y: auto; }
+  .sub { font-size: 13px; }
   .row.small { min-height: 44px; font-size: 13px; overflow-wrap: anywhere; }
   .note { padding: 12px 14px; color: var(--mute); font-size: 14px; }
   .edge { margin: 8px 16px; }
