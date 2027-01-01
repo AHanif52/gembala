@@ -1856,7 +1856,7 @@ mod tests {
         assert!(super::super::deliver(&st, &m, &pane));
         let eng = st.engine.lock().unwrap();
         let q = eng.queues.get(&id).unwrap();
-        assert!(q.len() == 1 && q[0].msg.id == "race" && q[0].approved);
+        assert!(q.len() == 1 && q[0].msg.id == "race" && !q[0].approved, "must be decided again: access can change while it waits");
     }
 
     #[test]

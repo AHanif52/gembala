@@ -3231,10 +3231,10 @@ fn structured_deliver(st: &State, m: &bus::Msg) -> bool {
     let prompt = format!("[Gembala · {label} {from}]\n{}", m.body);
     match st.me.upgrade().ok_or("io").and_then(|arc| structured::run(&arc, &json!({"pane": m.to, "requestId": m.id, "prompt": prompt}))) {
         Ok(_) => { record(st, "sent", m, None); true }
-        // the user started a run between the decision and here: back to the head of the queue, like `target_busy`. It
-        // got here through `decide`, so a confirm (if any) is already behind it
+        // the user started a run between the decision and here: back to the head of the queue, like `target_busy`. Not
+        // marked approved: the user may turn full access on while it waits, and then it must ask (asking twice is harmless)
         Err("busy") => {
-            st.engine.lock().unwrap().queues.entry(m.to).or_default().push_front(bus::Queued { msg: m.clone(), since: std::time::Instant::now(), approved: true });
+            st.engine.lock().unwrap().queues.entry(m.to).or_default().push_front(bus::Queued { msg: m.clone(), since: std::time::Instant::now(), approved: false });
             record(st, "queued", m, None);
             true
         }
