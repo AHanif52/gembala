@@ -1679,6 +1679,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /// FR-22: the docked panel follows the focused pane; the old diff stays until the new one arrives
   async function loadChanges(pane: number) {
     const same = changes?.pane === pane;
+    if (same && paneCut(pane)) return; // FR-114 (12): the machine is unreachable, what was last read stays
     // FR-23: an open card (commit message being typed) survives the refresh after an agent's turn
     changes = { pane, diff: same ? changes!.diff : null, turns: same ? changes!.turns : [], turn: same ? changes!.turn : null, act: same ? changes!.act : null };
     refreshGit(pane);
@@ -1691,7 +1692,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   /// FR-70: pick a turn (null = everything since the commit)
   function pickTurn(i: number | null) {
-    if (!changes) return;
+    if (!changes || paneCut(changes.pane)) return;
     changes.turn = i;
     changes.diff = null;
     loadChanges(changes.pane);
@@ -5041,7 +5042,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       pname={meta[changes.pane]?.name ?? ""} {simple} tabName={tabNameOf(changes.pane)} turns={changes.turns ?? []} turn={changes.turn ?? null} ask={changes.ask ?? null}
       onturn={pickTurn} onrestore={askRestore} onconfirm={doRestore} oncancel={() => changes && (changes.ask = null)}
       act={changes.act ?? null} onact={askFiles} onactdo={doFiles} onactcancel={() => changes && (changes.act = null)}
-      onreload={() => changes && loadChanges(changes.pane)} onmd={(path: string) => changes && openMd(changes.pane, path)} onclose={() => (changes = null)} />
+      onreload={() => changes && loadChanges(changes.pane)} onmd={(path: string) => changes && openMd(changes.pane, path)} onclose={() => (changes = null)}
+      host={hostOf(changes.pane) ? hostName(changes.pane) : ""} cut={paneCut(changes.pane)} />
   {/if}
   {#if mdPanel}
     <MdPanel pane={mdPanel.pane} path={mdPanel.path} width={mdEditing ? Math.min(innerWidth * 0.7, 900) : panelW} raw={mdRaw} switchAsk={mdSwitchAsk} onswitch={(choice: "save" | "discard" | "cancel", save: () => Promise<boolean>, discard: () => void) => resolveMdSwitch(choice, save, discard)} onmode={(edit: boolean) => (mdEditing = edit)} onraw={() => (mdRaw = !mdRaw)} ondirty={(dirty: boolean) => (mdDirty = dirty)} onopen={(path: string) => openMd(mdPanel!.pane, path)} onsend={() => mdPanel && attach(mdPanel.pane, [mdPanel.path], true)} onclose={() => ((mdPanel = null), (mdRaw = false), (mdEditing = false))} />
