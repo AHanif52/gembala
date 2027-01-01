@@ -5,12 +5,12 @@ import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
 const src = new URL("../", import.meta.url);
-const page = readFileSync(new URL("routes/+page.svelte", src), "utf8");
+const css = readFileSync(new URL("lib/theme.css", src), "utf8"); // the tokens, shared by the main window and the tray panel
 
 function block(selector: string): Record<string, string> {
-  const at = page.indexOf(`:global(${selector}) {`);
+  const at = css.indexOf(`${selector} {`);
   assert.notEqual(at, -1, `no ${selector} block`);
-  const body = page.slice(at, page.indexOf("\n  }", at));
+  const body = css.slice(at, css.indexOf("\n}", at));
   return Object.fromEntries([...body.matchAll(/^\s*(--[\w-]+):\s*([^;]+);/gm)].map((m) => [m[1], m[2]]));
 }
 const themes = { dark: block(":root"), light: block(':root[data-theme="light"]') };

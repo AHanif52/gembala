@@ -841,6 +841,101 @@ fn app_kind(app: tauri::AppHandle) -> &'static str {
     if app.config().identifier == "dev.gembala.chat" { "chat" } else { "terminal" }
 }
 
+/// FR-128 pen 195 (TECH 77.3): the menu bar icon, from Gembala Terminal only (Chat alone has none). Its title is the count
+/// waiting on you (`tray_title`). A left click opens a small panel under the icon (the `tray` route); Linux sends no click
+/// events, so the menu has the same entries. The panel hides when it loses focus and is never destroyed.
+const TRAY_W: f64 = 380.0;
+const TRAY_H: f64 = 480.0;
+
+fn tray_setup<R: tauri::Runtime>(app: &tauri::AppHandle<R>, lang: &str) -> tauri::Result<()> {
+    use tauri::menu::{MenuBuilder, MenuItemBuilder};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    let menu = MenuBuilder::new(app)
+        .item(&MenuItemBuilder::with_id("tray.panel", i18n::tr(lang, "tray.panel")).build(app)?)
+        .item(&MenuItemBuilder::with_id("tray.open", i18n::tr(lang, "tray.open")).build(app)?)
+        .build()?;
+    TrayIconBuilder::with_id("gembala")
+        .icon(tauri::include_image!("icons/tray.png"))
+        .icon_as_template(true)
+        .tooltip("Gembala")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, ev| match ev.id().as_ref() {
+            "tray.panel" => tray_panel(app, None),
+            "tray.open" => show_main(app, None),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, ev| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. } = ev {
+                tray_panel(tray.app_handle(), Some(rect));
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+/// the panel under the icon (`at` = the icon's rect; none = centred, from the menu)
+fn tray_panel<R: tauri::Runtime>(app: &tauri::AppHandle<R>, at: Option<tauri::Rect>) {
+    let w = match app.get_webview_window("tray") {
+        Some(w) => w,
+        None => match tauri::WebviewWindowBuilder::new(app, "tray", tauri::WebviewUrl::App("tray".into()))
+            .title("Gembala")
+            .inner_size(TRAY_W, TRAY_H)
+            .decorations(false)
+            .resizable(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .visible(false)
+            .build()
+        {
+            Ok(w) => w,
+            Err(_) => return,
+        },
+    };
+    match at {
+        Some(r) => {
+            let scale = w.scale_factor().unwrap_or(1.0);
+            let (p, s) = (r.position.to_physical::<f64>(scale), r.size.to_physical::<f64>(scale));
+            let x = p.x + s.width / 2.0 - TRAY_W * scale / 2.0;
+            let _ = w.set_position(tauri::PhysicalPosition::new(x.max(0.0), p.y + s.height + 4.0 * scale));
+        }
+        None => {
+            let _ = w.center();
+        }
+    }
+    let _ = w.show();
+    let _ = w.set_focus();
+}
+
+/// "Buka Gembala" from the tray; with a pane, the main window moves to it (the same event a banner click sends)
+fn show_main<R: tauri::Runtime>(app: &tauri::AppHandle<R>, pane: Option<u64>) {
+    if let Some(t) = app.get_webview_window("tray") {
+        let _ = t.hide();
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+    if let Some(p) = pane {
+        let _ = app.emit_to("main", "notify-click", p);
+    }
+}
+
+/// FR-128: the count waiting on you beside the icon (macOS, Linux); Windows shows it in the tooltip
+#[tauri::command]
+fn tray_title(app: tauri::AppHandle, n: u32) {
+    if let Some(t) = app.tray_by_id("gembala") {
+        let _ = t.set_title((n > 0).then(|| n.to_string()));
+        let _ = t.set_tooltip(Some(if n > 0 { format!("Gembala · {n}") } else { "Gembala".into() }));
+    }
+}
+
+#[tauri::command]
+fn tray_open(app: tauri::AppHandle, pane: Option<u64>) {
+    show_main(&app, pane);
+}
+
 #[tauri::command]
 fn quit(app: tauri::AppHandle) {
     app.exit(0);
@@ -1067,8 +1162,11 @@ pub fn run() {
         .manage(OpenedQ(Mutex::new(Opened::default())))
         // FR-40: clicking a banner = window shows + moves to its pane (notification id = pane id, see `notify_pane`).
         // ponytail: the plugin waits for clicks on one thread per banner until the banner leaves Notification Center
-        .setup(|app| {
+        .setup(move |app| {
             use tauri_plugin_notification::NotificationExt;
+            if app_kind(app.handle().clone()) == "terminal" {
+                tray_setup(app.handle(), lang0)?;
+            }
             let h = app.handle().clone();
             app.notification().on_action(move |a| {
                 let Some(pane) = a.notification().map(|n| n.id()).filter(|id| a.action_id() == "tap" && *id > 0) else { return };
@@ -1090,12 +1188,19 @@ pub fn run() {
             }
         })
         // FR-46: closing the window = the UI exits (doesn't linger in the background without a window); agents keep running in the daemon (FR-20)
-        .on_window_event(|w, ev| {
-            if let tauri::WindowEvent::Destroyed = ev {
-                w.app_handle().exit(0);
+        // FR-128: the tray panel only hides (losing focus, or ⌘W), it never ends the app
+        .on_window_event(|w, ev| match ev {
+            tauri::WindowEvent::Destroyed if w.label() == "main" => w.app_handle().exit(0),
+            tauri::WindowEvent::Focused(false) if w.label() == "tray" => {
+                let _ = w.hide();
             }
+            tauri::WindowEvent::CloseRequested { api, .. } if w.label() == "tray" => {
+                api.prevent_close();
+                let _ = w.hide();
+            }
+            _ => {}
         })
-        .invoke_handler(tauri::generate_handler![daemon_call, host_check, host_names, host_install, host_forget, host_pair, host_connect, host_disconnect, quit, open_url, md_file_action, reveal_dir, shortcuts, badge, attention, forget_secret, save_paste, forget_paste, notify_pane, withdraw, pick_files, pick_folder, resolve_paths, copy_text, paste_text, shot_window, list_dir, list_commands, shell_history, git_branches, npm_scripts, proc_list, system_lang, take_opened, app_kind, open_terminal, open_chat])
+        .invoke_handler(tauri::generate_handler![daemon_call, host_check, host_names, host_install, host_forget, host_pair, host_connect, host_disconnect, quit, open_url, md_file_action, reveal_dir, shortcuts, badge, attention, forget_secret, save_paste, forget_paste, notify_pane, withdraw, pick_files, pick_folder, resolve_paths, copy_text, paste_text, shot_window, list_dir, list_commands, shell_history, git_branches, npm_scripts, proc_list, system_lang, take_opened, app_kind, open_terminal, open_chat, tray_title, tray_open])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|app, ev| {

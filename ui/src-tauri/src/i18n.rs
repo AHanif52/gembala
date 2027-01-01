@@ -59,6 +59,8 @@ const TEXT: &[(&str, &str, &str)] = &[
     ("menu.msg", "Messages", "Pesan"),
     ("menu.window", "Window", "Jendela"),
     ("menu.about", "About Gembala", "Tentang Gembala"),
+    ("tray.panel", "What's waiting on you", "Yang nunggu lu"),
+    ("tray.open", "Open Gembala", "Buka Gembala"),
     ("menu.settings", "Settings…", "Pengaturan…"),
     ("menu.hide", "Hide Gembala", "Sembunyikan Gembala"),
     ("menu.hide_others", "Hide Others", "Sembunyikan yang Lain"),
