@@ -123,6 +123,9 @@
         <div class="mute">{net.state?.names[pane.ws] ?? ""}</div>
       </div>
       {#if d?.why}<div><div class="mute">{t("ask.why")}</div>{d.why}</div>{/if}
+      {#if d?.steps?.length}
+        <div><div class="mute">{t("ask.before")}</div><div class="card">{#each d.steps as s, i (i)}<div class="row mono small">{s}</div>{/each}</div></div>
+      {/if}
       <button class="btn plain" onclick={() => ((peek = true), ontab("chat"))}>{t("ask.chat")}</button>
     </div>
     <div class="stack foot">
@@ -281,6 +284,7 @@
   .sel { background: color-mix(in srgb, var(--pri) 18%, transparent); }
   /* many choices scroll inside the card, so the question above stays on screen */
   .picks { max-height: 40vh; overflow-y: auto; }
+  .row.small { min-height: 44px; font-size: 13px; overflow-wrap: anywhere; }
   .note { padding: 12px 14px; color: var(--mute); font-size: 14px; }
   .edge { margin: 8px 16px; }
   .chat { gap: 14px; }

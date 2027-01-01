@@ -615,6 +615,24 @@ fn why_of(screen: &str) -> String {
     screen.lines().map(unbox).filter_map(|r| r.strip_prefix("Reason: ")).next_back().unwrap_or_default().to_string()
 }
 
+/// FR-123 (pen A132 "Sebelum ini"): the agent's last steps above the dialog, the rows its TUI marks with a bullet
+/// (Claude `⏺`, omp `●`, Codex `•`), newest last, at most three. Above the dialog's top rule only, so its own options
+/// never count.
+fn steps_of(screen: &str) -> Vec<String> {
+    let rows: Vec<&str> = screen.lines().collect();
+    let top = rows.iter().rposition(|r| rule_row(r.trim(), '─')).unwrap_or(rows.len());
+    let mut steps: Vec<String> = rows[..top]
+        .iter()
+        .rev()
+        .filter_map(|r| ["⏺ ", "● ", "• "].iter().find_map(|b| r.trim_start().strip_prefix(b)))
+        .map(|s| short(&mask_secrets(s.trim()), 80))
+        .filter(|s| !s.is_empty())
+        .take(3)
+        .collect();
+    steps.reverse();
+    steps
+}
+
 /// FR-99 P2: the question above a numbered dialog's options (Claude's "Which database…"), so the answer bar can show it
 /// with the options under it. Empty when nothing readable sits above the options.
 fn question_of(screen: &str) -> String {
@@ -658,6 +676,7 @@ pub fn dialog_view(agent: &str, screen: &str, reason: &str, id_l: bool) -> Value
         "ask": short(&mask_secrets(&ask_of(agent, screen)), 200),
         "why": short(&mask_secrets(&why_of(screen)), 160),
         "question": short(&mask_secrets(&question_of(screen)), 200),
+        "steps": steps_of(screen),
         "trust": trust,
         "options": options.iter().map(|(k, l)| json!({"key": k, "label": l})).collect::<Vec<_>>(),
     })
@@ -3072,6 +3091,18 @@ mod tests {
 
     /// FR-99 P2: the bar above the pane reads the same dialog as the bot: same ask line, same buttons and words. Folder
     /// trust and an agent whose dialog was never recorded offer no button, so the app shows "Buka buat jawab" instead.
+    #[test]
+    fn langkah_sebelum_dialog() {
+        let s = "⏺ Read(core/src/bus.rs)\n  ⎿  Read 412 lines\n⏺ Search(pattern: \"queued\")\n⏺ Gw cek dulu testnya.\n\
+                 ⏺ Bash(npm test)\n────────────────────\n Bash command\n ● Yes\n Do you want to proceed?\n ❯ 1. Yes";
+        // newest last, three at most, nothing from inside the dialog
+        assert_eq!(steps_of(s), ["Search(pattern: \"queued\")", "Gw cek dulu testnya.", "Bash(npm test)"]);
+        assert_eq!(steps_of("• Ran curl -sI https://example.com\n• Running curl"), ["Ran curl -sI https://example.com", "Running curl"]);
+        assert!(steps_of(" Do you want to proceed?\n ❯ 1. Yes").is_empty());
+        let dlg = std::fs::read_to_string(format!("{}/tests/dialogs/claude-2.1.311-bash-k3.txt", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        assert!(dialog_view("claude", &dlg, "", true)["steps"].as_array().unwrap().is_empty());
+    }
+
     #[test]
     fn dialog_view_untuk_bar_izin() {
         let dlg = |f: &str| std::fs::read_to_string(format!("{}/tests/dialogs/{f}.txt", env!("CARGO_MANIFEST_DIR"))).unwrap();

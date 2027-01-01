@@ -80,6 +80,7 @@ const T: Record<string, [string, string]> = {
   "ask.changed": ["Pertanyaannya udah ganti. Baca lagi, ya.", "The question changed. Please read it again."],
   "ask.gone": ["Udah dijawab dari tempat lain.", "Already answered elsewhere."],
   "ask.sent": ["Kejawab", "Answered"],
+  "ask.before": ["Sebelum ini", "Before this"],
   "ask.other": ["Atau tulis jawaban lain", "Or write another answer"],
   "ask.send": ["Kirim jawaban", "Send answer"],
   "diff.files": ["{n} file berubah", "{n} files changed"],
