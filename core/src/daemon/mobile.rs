@@ -49,6 +49,7 @@ struct Live {
     conn: u64,
     phone: String,
     sock: TcpStream,
+    out: Out,
 }
 
 #[derive(Default)]
@@ -174,7 +175,8 @@ fn status(st: &State) -> Value {
     json!({
         "on": d.on, "open": d.open.is_some(), "busy": d.busy, "write": d.write, "port": d.port,
         "error": (!d.error.is_empty()).then_some(d.error),
-        "phones": d.phones.iter().map(|p| json!({"id": p.id, "name": p.name, "since": p.since, "seen": p.seen, "online": d.live.iter().any(|l| l.phone == p.id)})).collect::<Vec<_>>(),
+        // `key` is the phone's public key: the app hands it to another machine (`mobile.enroll`, TECH 79.7)
+        "phones": d.phones.iter().map(|p| json!({"id": p.id, "name": p.name, "key": p.key, "since": p.since, "seen": p.seen, "online": d.live.iter().any(|l| l.phone == p.id)})).collect::<Vec<_>>(),
         "invite": invite,
         "pending": d.pending.as_ref().map(|p| json!({"name": p.name, "words": p.words, "mac": p.mac, "phone": p.phone})),
     })
@@ -354,6 +356,57 @@ pub(super) fn method(st: &Arc<State>, m: &str, p: &Value) -> Res {
             w.mac = true;
             settle(&mut d)?;
         }
+        // TECH 79.7, SEC-45 (10): one scan for every machine. The app asks each machine for its card (an invitation
+        // without a code), registers the phone's public key there, and sends the cards to the phone through the
+        // machine it is already paired with. All three are the UI channel's only.
+        "mobile.card" => {
+            if !st.mobile.lock().unwrap().check_file() {
+                return Err("mobile_off");
+            }
+            let st = st.clone();
+            thread::spawn(move || {
+                let ip = tailscale::ip();
+                let d = st.mobile.lock().unwrap();
+                let v = match ip.ok_or("ts_off").and_then(|ip| invite(&d, ip)) {
+                    Ok(url) => link::Invite::parse(&url).map_or(json!({"error": "io"}), |i| json!({"host": i.host, "port": i.port, "key": link::encode(&i.key), "name": i.name})),
+                    Err(e) => json!({"error": e}),
+                };
+                drop(d);
+                ui_broadcast(&st, &line(json!({"event": "mobile.card", "params": v})));
+            });
+            return Ok(json!({}));
+        }
+        "mobile.enroll" => {
+            let key = p["key"].as_str().filter(|k| link::decode(k).is_some_and(|b| b.len() == 32)).ok_or("bad_params")?;
+            let mut d = st.mobile.lock().unwrap();
+            if !d.check_file() {
+                return Err("mobile_off");
+            }
+            // the same phone again is not listed twice
+            if !d.phones.iter().any(|q| q.key == key) {
+                if d.phones.len() >= PHONES_MAX {
+                    return Err("mobile_full");
+                }
+                let name = clean_name(&p["name"]);
+                d.phones.push(Phone { id: new_secret().map_err(|_| "io")?[..16].to_string(), name: name.clone(), key: key.into(), since: history::now(), seen: 0 });
+                d.save()?;
+                if let Some(a) = &st.audit {
+                    let m = bus::Msg { id: String::new(), from: 0, from_name: "ui".into(), to: 0, to_name: format!("mobile:{name}"), body: key.into(), reply_to: None, hop: 0, is_reply: false, at: std::time::SystemTime::now(), tag: Default::default() };
+                    a.write("mobile_enroll", &m, None);
+                }
+            }
+        }
+        "mobile.machines" => {
+            let id = p["phone"].as_str().ok_or("bad_params")?;
+            let cards: Vec<Value> = p["cards"].as_array().ok_or("bad_params")?.iter().take(16)
+                .filter(|c| c["host"].as_str().is_some_and(|h| h.len() <= 253) && c["port"].as_u64().is_some_and(|n| n != 0 && n <= 65535) && c["key"].as_str().and_then(link::decode).is_some())
+                .map(|c| json!({"host": c["host"], "port": c["port"], "key": c["key"], "name": clean_name(&c["name"])}))
+                .collect();
+            let outs: Vec<Out> = st.mobile.lock().unwrap().live.iter().filter(|l| l.phone == id).map(|l| l.out.clone()).collect();
+            // 0 = that phone is not connected now: the app sends again when it is
+            let sent = outs.iter().filter(|o| push(o, &json!({"event": "machines", "params": {"cards": cards}})).is_ok()).count();
+            return Ok(json!({"sent": sent}));
+        }
         "mobile.remove" => {
             let id = p["id"].as_str().ok_or("bad_params")?;
             let mut d = st.mobile.lock().unwrap();
@@ -516,7 +569,7 @@ fn session(st: &Arc<State>, conn: u64, sock: TcpStream) -> io::Result<()> {
                 d.phones[i].seen = history::now();
                 let (id, name) = (d.phones[i].id.clone(), d.phones[i].name.clone());
                 let _ = d.save();
-                d.live.push(Live { conn, phone: id, sock: sock.try_clone()? });
+                d.live.push(Live { conn, phone: id, sock: sock.try_clone()?, out: out.clone() });
                 name
             };
             changed(st);

@@ -28,6 +28,8 @@ const ALLOWED: &[&str] =
       "harness.preflight", "harness.start", "harness.restart", "harness.artifact", "harness.state", "harness.runs", "harness.stop", "harness.gate", "harness.takeover", "harness.release", "harness.close_panes",
       "telegram.status", "user.here", "telegram.pair", "telegram.unpair",
       "tailscale.check", "tailscale.open", "mobile.status", "mobile.on", "mobile.write", "mobile.invite", "mobile.cancel", "mobile.approve", "mobile.remove",
+      // TECH 79.7: a phone paired with one machine goes to the others without another scan
+      "mobile.card", "mobile.enroll", "mobile.machines",
       "usage.list", "pane.limit_retry", "pane.limit_move", "pane.limit_brief","msg.enter_now", "pane.limit_at_reset", "models.list", "pane.dialogs", "pane.answer",
       // PLAN-CC-PANE: structured Command Code pane (UI channel only; the daemon guards kind and access itself)
       "cc.create", "cc.run", "cc.attach", "cc.detach", "cc.cancel", "cc.answer", "cc.sessions", "cc.resume", "cc.access", "cc.stale",

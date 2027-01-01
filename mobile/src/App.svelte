@@ -36,6 +36,10 @@
 
   const st = $derived(net.state);
   const cur = $derived(net.machines.find((m) => m.id === net.cur));
+  // TECH 79.7: machines the computer added for this phone
+  $effect(() => {
+    if (net.added.length) say(t("m.added", { m: net.added.join(", ") })), (net.added = []);
+  });
   // TECH 79.9: while the machine is out of reach, ask the system each retry tick whether this phone is on a VPN at all
   let vpn = $state("unknown");
   $effect(() => {
