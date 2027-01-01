@@ -47,6 +47,7 @@
   const shown = $derived(items.map((x) => `${x.id} ${dialogOf(x.pane)?.ask ?? ""} ${dialogOf(x.pane)?.question ?? ""}`).join("\n"));
   $effect(() => {
     void shown;
+    void spread; // "Lihat satu-satu" moves the cards under it too
     void left;
     movedAt = Date.now();
     place();
