@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import test from "node:test";
 import assert from "node:assert/strict";
-import { initials, keepTab, paneState, sideOf, stageBar, statusCounts } from "./sidebar.ts";
+import { initials, keepTab, muted, muteEnd, paneState, shown, sideOf, stageBar, statusCounts } from "./sidebar.ts";
 
 const p = (status, more = {}) => paneState({ status, limit: false, cut: false, ...more });
 
@@ -44,4 +44,23 @@ test("FR-129 'Yang butuh lu aja': a waiting pane or helper keeps its tab, the op
   assert.equal(keepTab(tab("b", 1, 2), [], need, undefined), true, "the second pane of a split waits");
   assert.equal(keepTab(tab("c", 3), [tab("h", 7)], need, undefined), true, "a helper under it waits");
   assert.equal(keepTab(tab("d", 4), [], need, "d"), true, "the tab on screen");
+});
+
+test("FR-129: pinned tabs come first, each group keeps its array order", () => {
+  const tabs = [{ id: "a" }, { id: "b", pinned: true }, { id: "c" }, { id: "d", pinned: true }];
+  assert.deepEqual(shown(tabs).map((t) => t.id), ["b", "d", "a", "c"]);
+  assert.deepEqual(tabs.map((t) => t.id), ["a", "b", "c", "d"]);
+});
+
+test("FR-129: quiet for an hour, until tomorrow 08.00, until turned on", () => {
+  const night = new Date(2027, 0, 1, 23, 30).getTime();
+  assert.equal(muteEnd("hour", night), night + 3_600_000);
+  assert.equal(muteEnd("morning", night), new Date(2027, 0, 2, 8, 0).getTime());
+  const early = new Date(2027, 0, 1, 6, 0).getTime();
+  assert.equal(muteEnd("morning", early), new Date(2027, 0, 1, 8, 0).getTime());
+  assert.equal(muteEnd("on", night), -1);
+  assert.equal(muted({ mute: -1 }, night), true);
+  assert.equal(muted({ mute: night + 1 }, night), true);
+  assert.equal(muted({ mute: night }, night), false);
+  assert.equal(muted({}, night), false);
 });

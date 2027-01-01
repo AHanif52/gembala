@@ -148,6 +148,11 @@
     {:else if name === "account"}<circle cx="8" cy="5" r="2.8" /><path d="M2.5 14c.6-3 2.8-4.5 5.5-4.5s4.9 1.5 5.5 4.5" />
     {:else if name === "collapse"}<path d="M4.5 7L8 3.5 11.5 7M4.5 12.5L8 9l3.5 3.5" />
     {:else if name === "plus"}<path d="M8 3v10M3 8h10" />
+    {:else if name === "split"}<rect x="2.5" y="3" width="11" height="10" rx="1.5" /><path d="M8 3v10" />
+    {:else if name === "diff"}<path d="M5 3v6M2 6h6M3 12.5h10M11 3v6" />
+    {:else if name === "pin"}<path d="M6 2.5h4M7 2.5v4L4.5 9h7L9 6.5v-4M8 9v4.5" />
+    {:else if name === "bell"}<path d="M4 7a4 4 0 0 1 8 0c0 4.5 2 6 2 6H2s2-1.5 2-6M6.8 14a1.3 1.3 0 0 0 2.4 0" />
+    {:else if name === "bellOff"}<path d="M4 7a4 4 0 0 1 8 0c0 4.5 2 6 2 6H2s2-1.5 2-6M6.8 14a1.3 1.3 0 0 0 2.4 0M2 2l12 12" />
     {:else if name === "hand"}<path d="M5.5 8.5V3.5a1 1 0 0 1 2 0V8M7.5 7.5V2.5a1 1 0 0 1 2 0V8M9.5 7.5V3.5a1 1 0 0 1 2 0v5.5c0 2.5-1.6 4.5-4 4.5-1.7 0-2.7-.8-3.6-2.2L2.5 8.6a1 1 0 0 1 1.6-1.2l1.4 1.6" />
     {:else if name === "delete"}<path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4" />{/if}
   </svg>
@@ -199,6 +204,8 @@
           </button>
         {/if}
       {/each}
+      <!-- FR-129: a submenu may say what its choice does (Diemin = this app only) -->
+      {#if L.hint}<div class="swh note">{L.hint}</div>{/if}
     {/if}
   </div>
 {/each}
@@ -401,5 +408,10 @@
     max-width: 200px;
     color: var(--muted);
     font-size: 11px;
+  }
+  .swh.note {
+    padding: 6px 10px 4px;
+    border-top: 1px solid var(--line);
+    margin-top: 4px;
   }
 </style>

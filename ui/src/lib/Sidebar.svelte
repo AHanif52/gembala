@@ -13,7 +13,7 @@
   import { panes } from "$lib/layout";
   import type { RTab } from "$lib/recipe-builder";
   import type { Host, HostState } from "$lib/remote";
-  import { AGENTS, keepTab, paneState, stageBar, statusCounts, type SideShow, type Tab, type Ws } from "$lib/sidebar";
+  import { AGENTS, keepTab, muted, paneState, stageBar, statusCounts, type SideShow, type Tab, type Ws } from "$lib/sidebar";
   import { gb, sum, type Load } from "$lib/load";
   import { crossLink, needsUser, ownerDot, relRows } from "$lib/subtabs";
   import { noteLines, upgradeCmd, type Upd } from "$lib/update";
@@ -77,6 +77,8 @@
   const kept = (w: Ws, t: Tab) => !needOnly || keepTab(t, w.tabs.filter((x) => x.parent === t.id), needSet, ws?.tabs[at.tab]?.id);
   /// FR-129 (2): the empty part of the sidebar has its own menu; nothing in the sidebar ever gets the webview's ("Reload")
   function sideClick(e: MouseEvent) {
+    // a text field (rename) keeps the system menu: Paste, Cut
+    if ((e.target as Element).closest("input, textarea")) return;
     e.preventDefault();
     if (!(e.target as Element).closest(".tab, .ws, .hostg, button, input, [role='button']")) sideMenu(e);
   }
@@ -130,7 +132,7 @@
       <span class="line">
         <AgentBox agent={ag} icon={ps.length > 1 ? "columns" : "terminal"} dot={ag || ps.length > 1 || o.dot !== "idle" ? boxDot(p, o.dot) : ""} big={card} off={paneCut(p)} />
         <span class="names" class:off={paneCut(p)}>
-          <span class="name">{#if hasGridOf(t)}<span class="gico" title={tt("grid.tabTip")}><Icon name="grid" size={10} /></span>{/if}<b>{name}</b>{#if mdPane !== null && ps.includes(mdPane)}<span class="md-dot">● md</span>{/if}</span>
+          <span class="name">{#if hasGridOf(t)}<span class="gico" title={tt("grid.tabTip")}><Icon name="grid" size={10} /></span>{/if}<b>{name}</b>{#if t.pinned}<span class="tmark" title={tt("side.pinned")}><Icon name="pin" size={10} /></span>{/if}{#if muted(t, now)}<span class="tmark" title={tt("side.muted")}><Icon name="bellOff" size={10} /></span>{/if}{#if mdPane !== null && ps.includes(mdPane)}<span class="md-dot">● md</span>{/if}</span>
           {#if card}<span class="code">{[simple ? (ag ? agentLabel(p) : "") : sub, acctOf(p)].filter(Boolean).join(" · ")}</span>{:else if sub && !compact}<span class="code">{sub}</span>{/if}
         </span>
         {#if o.link}<span class="away" role="img" title={tt("rel.link", { from: o.link.from, to: o.link.to })} aria-label={tt("rel.link", { from: o.link.from, to: o.link.to })}><Icon name={o.link.host && o.link.to === tt("host.thisMac") ? "laptop" : "server"} size={11} /></span>{/if}
@@ -601,6 +603,13 @@
   }
   .filt span {
     flex: 1;
+  }
+
+  .tmark {
+    display: inline-flex;
+    margin-left: 4px;
+    color: var(--muted);
+    vertical-align: -1px;
   }
 
   .hostg {

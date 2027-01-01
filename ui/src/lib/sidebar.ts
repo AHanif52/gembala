@@ -1,7 +1,7 @@
 // FR-119: types and pure parts shared by the page and Sidebar.svelte (TECH 70.3).
 import { panes, type Node } from "./layout.ts";
 
-export type Tab = { id: string; title: string; tree: Node; focus: number; color?: string; parent?: string; opener?: number; helpersOpen?: boolean; shellsOpen?: boolean; grid?: string[]; gridRows?: boolean; gridRatio?: { x: number; y: number } };
+export type Tab = { id: string; title: string; tree: Node; focus: number; color?: string; parent?: string; opener?: number; helpersOpen?: boolean; shellsOpen?: boolean; grid?: string[]; gridRows?: boolean; gridRatio?: { x: number; y: number }; pinned?: boolean; mute?: number };
 export type Ws = { id: string; name: string; root: string; tabs: Tab[]; collapsed?: boolean; accounts?: Record<string, string>; color?: string | null; brief?: string; host?: string }; // FR-61: default account per agent; FR-44: block color; FR-13: brief; FR-114: on an SSH host
 
 export const AGENTS = ["claude", "codex", "opencode", "omp", "commandcode", "gemini", "agy"];
@@ -57,4 +57,25 @@ export function sideOf(saved: { side_size?: unknown; side_show?: unknown }): { s
 /// screen always stays (review g-vps)
 export function keepTab(t: Tab, kids: Tab[], need: Set<number>, open: string | undefined): boolean {
   return t.id === open || [t, ...kids].some((x) => panes(x.tree).some((p) => need.has(p)));
+}
+
+/// FR-129 (3), TECH 78.3b: the visible order of a workspace's tabs — pinned first, then the rest, each in array order.
+/// ⌘1–⌘9, next/previous and the sidebar all use it; the array itself is never reordered by a pin.
+export function shown<T extends { pinned?: boolean }>(tabs: T[]): T[] {
+  return [...tabs.filter((t) => t.pinned), ...tabs.filter((t) => !t.pinned)];
+}
+
+/// FR-129 (3): `mute` = end of quiet (ms epoch), -1 = until turned on again
+export function muted(t: { mute?: number }, now: number): boolean {
+  return t.mute === -1 || (t.mute !== undefined && t.mute > now);
+}
+
+/// "1 jam", "sampai besok pagi" (the next 08.00 local time), "sampai gw nyalain"
+export function muteEnd(kind: "hour" | "morning" | "on", now: number): number {
+  if (kind === "on") return -1;
+  if (kind === "hour") return now + 3_600_000;
+  const d = new Date(now);
+  d.setHours(8, 0, 0, 0);
+  if (d.getTime() <= now) d.setDate(d.getDate() + 1);
+  return d.getTime();
 }
