@@ -605,6 +605,46 @@ fn wait_name(ui: &mut Cli, pane: u64, name: &str, within: Duration) -> Value {
     }
 }
 
+/// FR-133 (TECH 84.4, SEC-49): a worktree gets the files the user picked, the choice is kept in Gembala's folder, a file
+/// inside the repo is never one, and an agent in a pane can't reach any of it.
+#[test]
+fn fr133_worktree_setup() {
+    let d = start("wtsetup");
+    let repo = d.dir.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap().status.success(), "{args:?}");
+    git(&["init", "-q"]);
+    std::fs::write(repo.join(".gitignore"), ".env*\n").unwrap();
+    std::fs::write(repo.join(".env"), "umpan-rahasia-133").unwrap();
+    std::fs::write(repo.join("worktree.toml"), "[repo.\"x\"]\ncmd = \"touch kena\"\n").unwrap();
+    git(&["add", ".gitignore", "worktree.toml"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a"]);
+    let mut ui = Cli::ui(&d);
+    let pane = ui.call("pane.create", json!({"cwd": repo.to_str().unwrap()}))["result"]["pane"].as_u64().unwrap();
+
+    let plan = ui.call("git.worktree_plan", json!({"pane": pane}));
+    assert_eq!(plan["result"]["files"][0]["path"], ".env", "{plan}");
+    assert!(plan["result"]["saved"].is_null() && !plan.to_string().contains("umpan"), "{plan}");
+    // nothing remembered: nothing is copied and there is no command, whatever the repo carries
+    let r = ui.call("git.worktree_setup", json!({"pane": pane, "name": "satu"}));
+    assert_eq!((&r["result"]["copy"], &r["result"]["cmd"]), (&json!([]), &json!("")), "{r}");
+    let r = ui.call("git.worktree_setup", json!({"pane": pane, "name": "dua", "copy": [".env"], "cmd": " npm ci ", "remember": true}));
+    assert_eq!((&r["result"]["cmd"], &r["result"]["remembered"]), (&json!("npm ci"), &json!(true)), "{r}");
+    let dir = |r: &Value| PathBuf::from(r["result"]["dir"].as_str().unwrap());
+    assert!(dir(&r).join(".env").exists());
+    assert!(d.dir.join("cfg/worktree.toml").exists());
+    let r = ui.call("git.worktree_setup", json!({"pane": pane, "name": "tiga"}));
+    assert!(dir(&r).join(".env").exists() && r["result"]["cmd"] == "npm ci", "a helper uses what was remembered: {r}");
+    let r = ui.call("git.worktree_setup", json!({"pane": pane, "name": "empat", "copy": [], "cmd": "", "remember": false}));
+    assert!(!dir(&r).join(".env").exists() && ui.call("git.worktree_plan", json!({"pane": pane}))["result"]["saved"].is_null(), "{r}");
+    assert!(ui.call("git.worktree_setup", json!({"pane": pane, "name": "lima", "copy": [5]}))["error"].to_string().contains("bad_params"));
+
+    let script = r#"(printf '%s\n' '{"id":1,"method":"hello","params":{"proto":1}}' '{"id":2,"method":"git.worktree_plan","params":{"pane":1}}' '{"id":3,"method":"git.worktree_setup","params":{"pane":1,"name":"x","copy":[],"cmd":"id"}}'; sleep 1) | nc -U "$GEMBALA_SOCKET"; echo SELESAI-133"#;
+    let p = ui.call("pane.create", json!({"cmd": script}))["result"]["pane"].as_u64().unwrap();
+    let out = ui.attach_until(p, &["SELESAI-133"]);
+    assert!(out.contains(r#"{"error":{"code":"not_allowed"},"id":2}"#) && out.contains(r#"{"error":{"code":"not_allowed"},"id":3}"#), "{out}");
+}
+
 /// FR-38 process name for the close confirmation; FR-50 stop: TERM first, KILL after 3 seconds, shell stays.
 #[test]
 fn info_dan_hentikan_proses() {

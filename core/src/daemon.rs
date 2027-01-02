@@ -1183,6 +1183,22 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
             let cwd = pty::cwd_of(pane.terminal()?.sid).ok_or("io")?;
             git::worktree_add(&cwd, p["name"].as_str().unwrap_or_default(), p["dir"].as_str())
         }
+        // FR-133 (SEC-49): the same channel; files and the first command come from the user's choice, never from the repo
+        "git.worktree_plan" | "git.worktree_setup" => {
+            let pane = st.pane(p)?;
+            let cwd = pty::cwd_of(pane.terminal()?.sid).ok_or("io")?;
+            if m == "git.worktree_plan" {
+                return git::worktree_plan(&cwd);
+            }
+            let choice = match &p["copy"] {
+                Value::Null => None,
+                v => Some(crate::wtsetup::Saved {
+                    copy: v.as_array().filter(|a| a.len() <= 200).ok_or("bad_params")?.iter().map(|x| x.as_str().map(String::from)).collect::<Option<_>>().ok_or("bad_params")?,
+                    cmd: p["cmd"].as_str().unwrap_or_default().trim().to_string(),
+                }),
+            };
+            git::worktree_setup(&cwd, p["name"].as_str().unwrap_or_default(), p["dir"].as_str(), choice, p["remember"].as_bool())
+        }
         "git.worktree_remove" => {
             let dir = std::path::PathBuf::from(p["dir"].as_str().filter(|d| d.starts_with('/')).ok_or("bad_dir")?);
             let me = dir.canonicalize().map_err(|_| "io")?;
