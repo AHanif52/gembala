@@ -229,7 +229,9 @@
                   {#each d?.rows ?? [] as r, k (k)}
                     {#if r.t === "@"}<span class="gap">⋯</span>{:else}
                       {@const n = noteOn(f.path, r)}
-                      <span class="l" class:plus={r.t === "+"} class:minus={r.t === "-"}>
+                      <!-- the whole line takes the click; the number is the button for the keyboard. Selecting text to copy adds nothing -->
+                      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+                      <span class="l" class:plus={r.t === "+"} class:minus={r.t === "-"} class:can={!cur.done && !n} onclick={() => getSelection()?.isCollapsed && addNote(f.path, r)}>
                         <button class="num" disabled={!!cur.done || !!n} title={cur.done ? undefined : t("rev.noteAdd")} aria-label={t("rev.noteOn", { line: r.n })} onclick={() => addNote(f.path, r)}>{r.n}</button><b>{r.t}</b><code>{r.s}</code></span>
                       {#if n}
                         <!-- svelte-ignore a11y_autofocus -->
@@ -258,10 +260,10 @@
                   <button class="pri" disabled={busy || !commit.text.trim()}>{simple ? t("chg.saveVer") : tn("rev.commit", dirty.length)}</button></span>
               </form>
             {:else}
-              <span class="m grow">{#if files?.length}{t("rev.seenOf", { n: seen, all: files.length })}{/if}{#if again}<br /><span class="amber">{tn("rev.againN", again)}</span>{/if}</span>
+              <span class="m grow">{#if files?.length}{t("rev.seenOf", { n: seen, all: files.length })}{/if}{#if again}<br /><span class="amber">{tn("rev.againN", again)}</span>{/if}{#if written.length && !cur.alive}<br /><span class="amber">{t("rev.paneGone")}</span>{/if}</span>
               <!-- as in the changes panel: a folder on another machine is read, not committed, from here -->
               {#if dirty.length && !cur.host}<button onclick={() => (commit = { text: "", error: "" })}><Icon name="commit" />{simple ? t("chg.saveVer") : tn("rev.commit", dirty.length)}</button>{/if}
-              {#if written.length}<button disabled={busy || !cur.alive} title={cur.alive ? undefined : t("rev.paneGone")} onclick={send}><Icon name="send" />{tn("rev.send", written.length)}</button>{/if}
+              {#if written.length}<button disabled={busy || !cur.alive} onclick={send}><Icon name="send" />{tn("rev.send", written.length)}</button>{/if}
               <button class="pri" onclick={done}><Icon name="check" />{after ? t("rev.doneNext", { name: nameOf(after) }) : t("rev.done")}</button>
             {/if}
           </footer>
@@ -324,7 +326,8 @@
   .l.plus { background: color-mix(in srgb, var(--tx-green) 12%, transparent); }
   .l.minus { background: color-mix(in srgb, var(--tx-red) 14%, transparent); }
   .num { flex: none; width: 52px; padding: 0 8px 0 0; border-radius: 0; color: var(--muted); text-align: right; user-select: none; }
-  .num:not(:disabled):hover { background: var(--accent); color: #fff; }
+  .l.can { cursor: pointer; }
+  .l.can:hover .num { background: var(--accent); color: #fff; }
   .l b { flex: none; width: 1ch; font-weight: 400; }
   .plus b { color: var(--tx-green); }
   .minus b { color: var(--tx-red); }
@@ -333,6 +336,8 @@
   .note { position: sticky; left: 0; display: grid; gap: 4px; max-width: 720px; margin: 8px 12px 8px 42px; padding: 8px 12px; border: 1px solid var(--tx-blue); border-radius: 8px; background: var(--card); font: 13px/1.45 system-ui, sans-serif; }
   .note > .m { display: flex; justify-content: space-between; font-size: 12px; }
   .note textarea { padding: 0; border: 0; background: none; }
+  .note textarea:focus-visible { outline: none; }
+  .note:has(textarea:focus-visible) { outline: 1px solid var(--accent); }
   textarea { box-sizing: border-box; width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: var(--fg); font: 13px/1.45 system-ui, sans-serif; resize: vertical; }
   footer { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px; border-top: 1px solid var(--line); }
   footer button { display: inline-flex; align-items: center; gap: 7px; min-height: 30px; padding: 0 12px; border: 1px solid var(--btn-line); background: var(--btn); font-weight: 600; }
