@@ -1027,6 +1027,8 @@ export default {
   "set.mob.shareWait": "The phone isn't connected now. It gets them as soon as it connects, while this page stays open.",
   "set.mob.closed": "The phone door was shut on the machine itself on {d} (gembala tutup-hp). Phones stay listed but can't connect until you turn it on again here.",
   "set.mob.closedFrom": "The phone door was shut on the machine itself on {d} (gembala tutup-hp), from {from} by the command's own account. Phones stay listed but can't connect until you turn it on again here.",
+  "set.mob.dropAll": "Remove all phones",
+  "set.mob.dropAllSure": "Remove all {n} for real?",
   "set.mob.dropSure": "Remove for real?",
   "set.mob.rules": "Rules",
   "set.mob.path": "Tailscale path",

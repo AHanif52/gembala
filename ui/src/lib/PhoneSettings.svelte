@@ -90,6 +90,16 @@
     door = d;
     if (d.invite) until = Date.now() + d.invite.secs * 1000;
   }
+  /// FR-123 (16): every phone of the machine on screen. It stops when one fails, or when another machine is picked:
+  /// `act` sends to the machine picked at that moment, and that one's phones were never confirmed.
+  async function dropAll() {
+    const host = on;
+    for (const id of (door?.phones ?? []).map((p) => p.id)) {
+      if (host !== on) return;
+      await act("mobile.remove", { id });
+      if (err) return;
+    }
+  }
   async function act(method: string, params: Record<string, unknown> = {}) {
     // an answer from the machine picked before is dropped: its code and phones must not show on another machine's page
     const host = on;
@@ -187,6 +197,9 @@
   {#if door?.closed}
     <!-- TECH 79.6, pen 306: shut with `gembala tutup-hp` on the machine; `from` is only what that command said -->
     <p class="warnbox" role="status">{t(door.closed.from ? "set.mob.closedFrom" : "set.mob.closed", { d: day(door.closed.at), from: door.closed.from })}</p>
+    {#if door.phones.length}
+      <div class="acts all"><button class="mini danger" onclick={() => (dropAsk === "*" ? void dropAll() : (dropAsk = "*"))}>{t(dropAsk === "*" ? "set.mob.dropAllSure" : "set.mob.dropAll", { n: door.phones.length })}</button></div>
+    {/if}
   {/if}
   <section>
     <div class="row">
@@ -408,6 +421,9 @@
     margin: 18px 0 0;
     border-color: var(--line);
     color: var(--muted);
+  }
+  .all {
+    margin: 8px 0 18px;
   }
   .qr {
     display: flex;
