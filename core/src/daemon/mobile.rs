@@ -1175,7 +1175,9 @@ pub(super) fn slept(st: &State, id: u64, key: &str) {
 /// The sleeper is awake as pane `id`, or gone for good (`None`)
 pub(super) fn woke(st: &State, key: &str, id: Option<u64>) {
     let mut d = st.mobile.lock().unwrap();
-    if let (Some(rows), Some(id)) = (d.slept.remove(key), id) {
+    if let (Some(mut rows), Some(id)) = (d.slept.remove(key), id) {
+        // the new pane may have said something already: that comes after
+        rows.extend(d.log.remove(&id).unwrap_or_default());
         d.log.insert(id, rows);
     }
 }
