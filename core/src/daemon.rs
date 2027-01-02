@@ -4062,6 +4062,7 @@ fn screen_watch(st: Arc<State>) {
                 pane.status_seq.fetch_add(1, Ordering::Relaxed);
                 drop(status);
                 *pane.status_at.lock().unwrap() = std::time::Instant::now();
+                turn_edge(&pane, cur, next); // FR-70: a turn read from the screen (Codex, a typed agent) has restore points too
                 status_changed(&st, id, &pane, next);
             }
         }

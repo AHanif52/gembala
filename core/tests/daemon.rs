@@ -1762,6 +1762,31 @@ fn sh_profile(id: &str, script: &str) -> String {
     format!("[[profile]]\nid = \"{id}\"\ncommand = \"sh\"\nargs = [\"-c\", {}]\n", json!(script))
 }
 
+/// FR-70: an agent without hooks (Codex: its status is read from the screen) has restore points too.
+#[test]
+fn fr70_a_turn_read_from_the_screen_is_kept() {
+    let d = start("fr70layar");
+    let mut ui = Cli::ui(&d);
+    let repo = d.dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    for a in [&["init", "-q"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"]] {
+        assert!(std::process::Command::new("git").args(a).current_dir(&repo).status().unwrap().success());
+    }
+    let fake = d.dir.join("codex.sh");
+    script(&fake, &format!("#!/bin/sh\ncd '{}'\nsleep 3.5\nfor i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo \"• Working (${{i}}s • esc to interrupt)\"; sleep 0.5; [ $i = 8 ] && echo x > baru.txt; done\nclear; echo selesai; sleep 60\n", repo.display()));
+    profiles(&d, &mut ui, &format!("[[profile]]\nid = \"codex\"\ncommand = {}\n", json!(fake)), "codex.sh");
+    let pane = ui.call("pane.create", json!({"profile": "codex", "workspace": "w"}))["result"]["pane"].as_u64().unwrap();
+    let t0 = Instant::now();
+    loop {
+        let r = ui.call("git.turns", json!({"pane": pane}))["result"].clone();
+        if r[0]["files"] == 1 {
+            break;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(40), "turns: {r} {}", ui.call("pane.info", json!({"pane": pane})));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 /// FR-4: a custom agent that sent a hook is judged by its hooks; a quiet screen must not turn its `working` into `done`.
 /// One that never sent a hook still follows the screen.
 #[test]
