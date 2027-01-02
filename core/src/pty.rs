@@ -213,7 +213,7 @@ pub fn signal((pid, group): (i32, bool), sig: libc::c_int) -> bool {
 
 #[cfg(target_os = "macos")]
 pub fn proc_name(pid: i32) -> Option<String> {
-    let name = bare(proc_path(pid)?.file_name()?.to_str()?);
+    let name = program(&proc_path(pid)?)?;
     Some(if matches!(name.as_str(), "node" | "bun") { interpreted_agent(&name, &args_of(pid)) } else { name })
 }
 
@@ -229,6 +229,17 @@ fn interpreted_agent(name: &str, args: &[String]) -> String {
     } else {
         name.into()
     }
+}
+
+/// The name of a binary. Claude Code's own installer puts it at `…/claude/versions/<version>`, and macOS reports that file,
+/// not the `claude` link that was typed.
+#[cfg(any(target_os = "macos", test))]
+fn program(path: &std::path::Path) -> Option<String> {
+    let above = |n| path.ancestors().nth(n).and_then(|p| p.file_name());
+    if above(1).is_some_and(|d| d == "versions") && above(2).is_some_and(|d| d == "claude") {
+        return Some("claude".into());
+    }
+    Some(bare(path.file_name()?.to_str()?))
 }
 
 /// OpenCode from npm (`opencode-ai`) runs as `opencode.exe` on macOS too (9 Nov, another user's Mac: the pane wasn't an
@@ -384,6 +395,15 @@ pub fn read_to_end(mut r: impl io::Read) -> io::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn program_names() {
+        let n = |p: &str| program(std::path::Path::new(p)).unwrap();
+        assert_eq!(n("/Users/a/.local/share/claude/versions/2.1.352"), "claude");
+        assert_eq!(n("/opt/homebrew/Caskroom/claude-code/2.1.352/claude"), "claude");
+        assert_eq!(n("/x/node/versions/22"), "22");
+        assert_eq!(n("/opt/antigravity-cli/1.5.9/antigravity"), "agy");
+    }
+
     #[test]
     fn fish_quote_escapes_only_quote_and_backslash() {
         assert_eq!(super::fish_quote("plain $x `y` \"z\" ;; \n"), "'plain $x `y` \"z\" ;; \n'");

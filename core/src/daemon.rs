@@ -385,6 +385,8 @@ mod touch;
 mod review;
 
 type Res = Result<Value, &'static str>;
+/// the agents Gembala knows by process name (`pty::proc_name`)
+const AGENTS: &[&str] = &["claude", "codex", "opencode", "omp", "commandcode", "gemini", "agy"];
 /// FR-62: (running block + its start time, manual agent block waiting for its resume command)
 type OpenBlocks = (Option<(history::Block, std::time::Instant)>, Option<history::Block>);
 
@@ -4008,7 +4010,6 @@ fn ours(name: &str, args: &[String], opencode_cfg: Option<&str>) -> bool {
 
 /// FR-4 fallback every 1 second: `custom` profiles, and agents typed by hand in a shell pane (no hooks).
 fn screen_watch(st: Arc<State>) {
-    const AGENTS: &[&str] = &["claude", "codex", "opencode", "omp", "commandcode", "gemini", "agy"];
     loop {
         thread::sleep(Duration::from_secs(1));
         let panes: Vec<(u64, Arc<Pane>)> = st.panes.lock().unwrap().iter().map(|(id, p)| (*id, p.clone())).collect();
