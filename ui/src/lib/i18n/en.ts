@@ -1028,7 +1028,7 @@ export default {
   "set.mob.closed": "Shut with gembala tutup-hp on {d}. Phones stay listed but can't connect until you turn it on again here.",
   "set.mob.closedFrom": "Shut with gembala tutup-hp on {d}, from {from} by the command's own account. Phones stay listed but can't connect until you turn it on again here.",
   "set.mob.closedTitle": "The phone door was shut on the machine",
-  "set.mob.closedHint": "If that was not you, check who can ssh to that machine before opening it again.",
+  "set.mob.closedHint": "If that was not you, check who can ssh to that machine before opening it again. Every phone in the list can connect again as soon as it opens, so remove a lost phone first.",
   "set.mob.reopen": "Open it again",
   "set.mob.dropAll": "Remove all phones",
   "set.mob.dropAllSure": "Remove all {n} for real?",

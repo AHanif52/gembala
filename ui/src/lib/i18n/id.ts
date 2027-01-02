@@ -1018,7 +1018,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "set.mob.closed": "Ditutup lewat perintah gembala tutup-hp, {d}. HP tetap terdaftar tapi nggak bisa nyambung sampai dinyalain lagi di sini.",
   "set.mob.closedFrom": "Ditutup lewat perintah gembala tutup-hp, {d}, asalnya {from} menurut perintah itu. HP tetap terdaftar tapi nggak bisa nyambung sampai dinyalain lagi di sini.",
   "set.mob.closedTitle": "Pintu HP ditutup dari mesinnya",
-  "set.mob.closedHint": "Kalau bukan lu yang nutup, cek dulu siapa yang bisa ssh ke mesin itu sebelum dibuka lagi.",
+  "set.mob.closedHint": "Kalau bukan lu yang nutup, cek dulu siapa yang bisa ssh ke mesin itu sebelum dibuka lagi. Begitu dibuka, semua HP di daftar langsung bisa nyambung lagi, jadi cabut dulu HP yang hilang.",
   "set.mob.reopen": "Buka lagi pintunya",
   "set.mob.dropAll": "Cabut semua HP",
   "set.mob.dropAllSure": "Yakin cabut semua ({n} HP)?",
