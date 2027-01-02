@@ -299,7 +299,7 @@
   <div class="screen"><header class="head"><button class="icon" aria-label={t("back")} onclick={() => go("", true)}><Icon n="back" /></button></header><div class="scroll mute">{t("pane.gone")}</div></div>
 {:else if sleeper}
   <div class="screen">
-    <header class="head"><button class="icon" aria-label={t("back")} onclick={() => history.back()}><Icon n="back" /></button><div><b>{sleeper.title}</b><div class="mute"><span class="dot"></span>{t("st.asleep")}</div></div></header>
+    <header class="head"><button class="icon" aria-label={t("back")} onclick={() => history.back()}><Icon n="back" /></button><div><b>{sleeper.title}</b><div class="mute"><span class="dot"></span>{t("st.asleep")}{sleeper.at ? `, ${ago(sleeper.at, now)}` : ""}</div></div></header>
     <div class="scroll"><div class="card pad mute">{t(sleeper.agent ? "sleep.card" : "sleep.shell")}</div></div>
     {@render ramrow("ram.fresh")}
     {#if sleeper.agent}<form class="write" onsubmit={(e) => (e.preventDefault(), void wake())}>
