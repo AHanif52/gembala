@@ -191,6 +191,15 @@ pub fn root_of(cwd: &Path) -> Option<String> {
     (!crate::git::repo_runs_filters(cwd)).then_some(root)
 }
 
+/// FR-131: a file as it was in a restore point, or in HEAD without one; `None` = it wasn't there
+pub fn file_at(root: &str, tree: Option<&str>, rel: &str) -> Option<String> {
+    let text = match tree {
+        Some(t) => gd_git(&gitdir(root), &["show", &format!("{t}:{rel}")], Duration::from_secs(3)),
+        None => crate::git::git(Path::new(root), &["show", "--no-textconv", &format!("HEAD:{rel}")]),
+    };
+    text.filter(|t| !t.is_empty())
+}
+
 pub fn head(root: &str) -> String {
     crate::git::git(Path::new(root), &["rev-parse", "HEAD"]).map(|s| s.trim().to_string()).unwrap_or_default()
 }

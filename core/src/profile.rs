@@ -706,9 +706,17 @@ pub fn hook_files(h: &Hooks) -> Vec<(&'static str, String)> {
 /// end of the pane's turn. Any status other than `idle` (busy, retry) = working. Pattern from the herdr/Warp plugins (5 Nov 2026).
 const OPENCODE_HOOK: &str = r#"// made by Gembala; pane status (FR-4)
 import { execFile } from "node:child_process";
+import { resolve } from "node:path";
 const hook = (s, id) => execFile(__EXE__, ["hook", "opencode", s, String(id ?? "")], () => {});
 const child = new Set();
-export const Gembala = async () => ({
+// FR-131: files this agent changed; a patch can name several
+const edited = (tool, a, dir) => {
+  const list = tool === "edit" || tool === "write" ? [a?.filePath ?? a?.path]
+    : tool === "patch" || tool === "apply_patch" ? [...String(a?.patchText ?? "").matchAll(/^\*\*\* (?:Add File|Update File|Move to): (.+)$/gm)].map((m) => m[1].trim()) : [];
+  for (const p of list.slice(0, 50)) if (p) hook("edit", resolve(dir ?? ".", p));
+};
+export const Gembala = async (ctx) => ({
+  "tool.execute.after": async (e) => edited(e?.tool, e?.args, ctx?.directory),
   event: async ({ event }) => {
     const t = event.type, p = event.properties ?? {};
     if (p.info?.id && p.info.parentID) child.add(p.info.id);
@@ -757,6 +765,13 @@ export default function (pi: any) {
   // `ask` tool = agent waiting for a human answer
   pi.on("tool_execution_start", async (e: any) => { if (e?.toolName === "ask") hook("approval"); });
   pi.on("tool_execution_end", async (e: any) => { if (e?.toolName === "ask") hook("resolved"); });
+  // FR-131: files this agent changed, by the full path omp itself resolved
+  pi.on("tool_result", async (e: any) => {
+    if (e?.isError || !["edit", "write"].includes(e?.toolName)) return;
+    const d = e.details ?? {};
+    const list = [d.path, d.resolvedPath, ...(Array.isArray(d.perFileResults) ? d.perFileResults.map((f: any) => f?.path) : [])];
+    for (const p of new Set(list.slice(0, 50))) if (typeof p === "string" && p.startsWith("/")) execFile(exe, ["hook", "omp", "edit", p], () => {});
+  });
   pi.on("tool_approval_requested", async () => hook("approval")); // FR-68: butuh izin
   pi.on("tool_approval_resolved", async () => hook("resolved"));
   const z = pi.zod;

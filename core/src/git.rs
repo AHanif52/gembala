@@ -24,6 +24,38 @@ pub(crate) fn git_for(cwd: &Path, args: &[&str], limit: Duration) -> Option<Stri
     crate::profile::run_with_timeout(c, limit)
 }
 
+/// FR-131: changed and new files (paths from the root), or only those among `paths`. An ignored file is never listed.
+pub(crate) fn dirty(root: &Path, paths: &[&str]) -> Option<Vec<String>> {
+    let mut args = vec!["--literal-pathspecs", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--"];
+    args.extend(paths);
+    Some(git(root, &args)?.split('\0').filter_map(|e| e.get(3..).filter(|p| !p.is_empty()).map(String::from)).collect())
+}
+
+/// FR-131: the runs of lines that differ between `old` and the file now
+pub(crate) fn changed_runs(root: &Path, old: &str, rel: &str) -> Option<Vec<crate::edit::Hunk>> {
+    let mut c = Command::new("git");
+    c.args(["-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false", "diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "-U0", "--", "-"]).arg(Path::new("./").join(rel));
+    c.current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    crate::pty::scrub_env(&mut c);
+    // git reads all of stdin before it writes, so a big `old` can't block on a full pipe
+    crate::profile::run_with_input(c, Some(old.as_bytes()), Duration::from_secs(3)).map(|t| crate::edit::from_diff(&t))
+}
+
+/// FR-131: one file against HEAD for the shared-file panel; a new file shows all its lines
+pub(crate) fn file_diff(root: &Path, rel: &str) -> String {
+    const PLAIN: [&str; 4] = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"];
+    let mut text = git(root, &[&["--literal-pathspecs", "diff"], &PLAIN[..], &["HEAD", "--", rel]].concat()).unwrap_or_default();
+    if text.is_empty() {
+        let new = Path::new("./").join(rel);
+        text = git(root, &[&["diff", "--no-index"], &PLAIN[..3], &["--", "/dev/null", &new.to_string_lossy()]].concat()).unwrap_or_default();
+    }
+    let mut cut = text.len().min(MAX_DIFF);
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    redact(&text[..cut])
+}
+
 /// FR-71: worktree name = part of the folder and of branch `gembala/<name>`
 pub fn valid_name(n: &str) -> bool {
     (1..=40).contains(&n.len()) && n.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) && n.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) && !n.contains("..")
