@@ -454,7 +454,12 @@ fn hook_flags(p: &Profile, h: &Hooks, saver: bool) -> (Vec<String>, Vec<(String,
     let file = |name: &str| h.dir.join(name).to_string_lossy().into_owned();
     match p.agent.as_str() {
         "claude" => {
-            let mut f = vec!["--settings".into(), claude_hooks(&h.exe, saver && rtk_version().is_some()).to_string(), "--append-system-prompt".into(), petunjuk.into()];
+            let mut settings = claude_hooks(&h.exe, saver && rtk_version().is_some());
+            // FR-34: the pane answers Claude's question about its background, so "auto" is the pane's own light or dark
+            if crate::account::claude_follows_pane(p.env.iter().find(|(k, _)| k == "CLAUDE_CONFIG_DIR").map(|(_, v)| v.as_str())) {
+                settings["theme"] = "auto".into();
+            }
+            let mut f = vec!["--settings".into(), settings.to_string(), "--append-system-prompt".into(), petunjuk.into()];
             if p.readonly {
                 f.push("--disallowedTools".into());
                 f.extend(READONLY_TOOLS.iter().map(|t| t.to_string()));
@@ -588,7 +593,7 @@ fn zsh_agents(dir: &std::path::Path, exe: &str) -> String {
     let gemini = if cfg!(target_os = "linux") { "function gemini { command gembala jail -- gemini \"$@\" }\n" } else { "" };
     let agy = if cfg!(target_os = "linux") { "function agy { command gembala jail -- agy \"$@\" }\n" } else { "" };
     format!(
-        "function claude {{ [[ -n $CLAUDE_CONFIG_DIR ]] && command gembala trust-sync \"$CLAUDE_CONFIG_DIR\" 2>/dev/null; if (( ! $# )) || [[ $1 == -* ]]; then local s=() cfg={start}; [[ $GEMBALA_SAVER == 1 ]] && (( $+commands[rtk] )) && cfg={start_rtk}; [[ \" $* \" == *\" -\"[rc]\" \"* || \" $* \" == *\" --\"(resume|continue|session-id|fork-session)* ]] || s=(--session-id \"$(uuidgen | tr A-Z a-z)\"); command {jail}claude --append-system-prompt \"$(<{f})\" --settings \"$cfg\" ${{(f)\"$(command gembala addons claude 2>/dev/null)\"}} \"${{s[@]}}\" \"$@\"; else command claude \"$@\"; fi }}\n\
+        "function claude {{ [[ -n $CLAUDE_CONFIG_DIR ]] && command gembala trust-sync \"$CLAUDE_CONFIG_DIR\" 2>/dev/null; if (( ! $# )) || [[ $1 == -* ]]; then local s=() cfg={start}; [[ $GEMBALA_SAVER == 1 ]] && (( $+commands[rtk] )) && cfg={start_rtk}; [[ $(command gembala claude-theme 2>/dev/null) == auto ]] && cfg=${{cfg%\\}}}}',\"theme\":\"auto\"}}'; [[ \" $* \" == *\" -\"[rc]\" \"* || \" $* \" == *\" --\"(resume|continue|session-id|fork-session)* ]] || s=(--session-id \"$(uuidgen | tr A-Z a-z)\"); command {jail}claude --append-system-prompt \"$(<{f})\" --settings \"$cfg\" ${{(f)\"$(command gembala addons claude 2>/dev/null)\"}} \"${{s[@]}}\" \"$@\"; else command claude \"$@\"; fi }}\n\
          function omp {{ if (( ! $# )) || [[ $1 == -* ]]; then command {jail}omp --approval-mode=yolo {hook} \"--append-system-prompt=$(<{fo})\" \"$@\"; else command omp \"$@\"; fi }}\n\
          function codex {{ GEMBALA_SPOOL=\"$(command gembala token 2>/dev/null)\" command {jail}codex -c {notify} -c \"$(<{f}.codex)\" ${{(f)\"$(command gembala addons codex 2>/dev/null)\"}} \"$@\" }}\n\
          function opencode {{ OPENCODE_CONFIG=${{OPENCODE_CONFIG:-{oc}}} command {jail}opencode \"$@\" }}\n\
@@ -629,6 +634,7 @@ fn bash_agents(dir: &std::path::Path, exe: &str) -> String {
            if [ $# -eq 0 ] || [ \"${{1#-}}\" != \"$1\" ]; then\n\
              local s=() a=() cfg={start}\n\
              [ \"$GEMBALA_SAVER\" = 1 ] && command -v rtk >/dev/null && cfg={start_rtk}\n\
+             [ \"$(command gembala claude-theme 2>/dev/null)\" = auto ] && cfg=${{cfg%\\}}}}',\"theme\":\"auto\"}}'\n\
              case \" $* \" in *\" -r \"*|*\" -c \"*|*\" --resume\"*|*\" --continue\"*|*\" --session-id\"*|*\" --fork-session\"*) ;; *) s=(--session-id \"$(__gembala_uuid)\");; esac\n\
              if command -v mapfile >/dev/null; then mapfile -t a < <(command gembala addons claude 2>/dev/null); fi\n\
              command gembala jail -- claude --append-system-prompt \"$(cat {f})\" --settings \"$cfg\" \"${{a[@]}}\" \"${{s[@]}}\" \"$@\"\n\
@@ -1325,7 +1331,9 @@ mod tests {
         assert!(launch(&by("omp"), Some(&h), None, false).unwrap().contains("'--hook=/cfg/hooks/omp-gembala.ts'"));
         assert_eq!(launch(&by("shell"), Some(&h), None, false), None);
         // the Claude hook command runs in a shell: a path with spaces stays one word
-        let settings: serde_json::Value = serde_json::from_str(hook_flags(&by("claude"), &h, false).0[1].as_str()).unwrap();
+        let mut settings: serde_json::Value = serde_json::from_str(hook_flags(&by("claude"), &h, false).0[1].as_str()).unwrap();
+        // FR-34: "auto" hangs on this machine's own Claude settings; the typed wrapper adds it when it runs
+        settings.as_object_mut().unwrap().remove("theme");
         assert_eq!(settings["hooks"]["Stop"][0]["hooks"][0]["command"], "'/Apps/Gem bala/gembala' hook claude stop");
         assert_eq!(settings["hooks"]["PostToolUse"][0]["hooks"][0]["command"], "'/Apps/Gem bala/gembala' hook claude tool");
         assert_eq!(settings["hooks"]["StopFailure"][0]["hooks"][0]["command"], "'/Apps/Gem bala/gembala' hook claude stop");
@@ -1746,6 +1754,17 @@ claude-baru --resume x
         std::fs::remove_file(dir.join("bin/rtk")).unwrap();
         let out = run(Some("1"), &with);
         assert!(out.contains("hook claude start") && !out.contains("rtk hook claude"), "{out}");
+        // FR-34: the settings stay one JSON object, with "auto" only when `gembala claude-theme` says so
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert!(parsed.get("theme").is_none(), "{out}");
+        std::fs::write(dir.join("bin/gembala"), "#!/bin/sh\n[ \"$1\" = jail ] && { shift 2; exec \"$@\"; }\n[ \"$1\" = claude-theme ] && echo auto\n").unwrap();
+        let parsed: Value = serde_json::from_str(&run(Some("1"), &with)).unwrap();
+        assert_eq!(parsed["theme"], "auto");
+        assert_eq!(parsed["statusLine"]["command"], "'/x/gembala' statusline");
+        let bash = bash_agents(&dir.join("hooks"), "/x/gembala");
+        let out = std::process::Command::new("bash").args(["--norc", "-c", &format!("{bash}\nclaude")]).env("PATH", &with).output().unwrap();
+        let parsed: Value = serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).unwrap();
+        assert_eq!(parsed["theme"], "auto", "{}", String::from_utf8_lossy(&out.stderr));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

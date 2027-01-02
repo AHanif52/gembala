@@ -11,7 +11,7 @@
   import { call, b64, unb64, onPane } from "./daemon";
   import { errText, i18n, t, tn } from "./i18n/state.svelte";
   import { safeResume } from "./resume";
-  import { encodeKey, onCsi } from "./kitty";
+  import { encodeKey, onCsi, schemeReport } from "./kitty";
   import { mod } from "./keys.svelte";
   import { codexStatus, type CodexStatus } from "./codex-status";
   import { findFileLinks } from "./md";
@@ -114,6 +114,14 @@
   const light = matchMedia("(prefers-color-scheme: light)");
   let systemLight = $state(light.matches);
   const isLight = $derived(ui.theme === "light" || (ui.theme === "system" && systemLight));
+
+  let wantsScheme = false; // the program in the pane turned mode 2031 on
+  let toldLight: boolean | undefined; // undefined = first run: nothing changed yet
+  $effect(() => {
+    const was = toldLight;
+    toldLight = isLight;
+    if (was !== undefined && was !== isLight && ready && wantsScheme) call("pane.write", { pane, data: b64(enc.encode(schemeReport(isLight))) });
+  });
 
   // FR-34: [ui] from config applies right away without a restart; ⌘=/⌘- zoom on top of the config size
   let ready = $state(false); // term isn't state (big xterm object); the effects below wait for it
@@ -630,6 +638,18 @@
         if (reply && !replaying) call("pane.write", { pane, data: b64(enc.encode(reply)) });
         return true;
       });
+    // FR-34: colour-scheme reports (mode 2031, answer to `CSI ? 996 n`); xterm has neither. An agent that turned the
+    // mode on is told when the pane goes light or dark, so its own colours follow without a restart
+    for (const final of ["h", "l"])
+      term.parser.registerCsiHandler({ prefix: "?", final }, (params) => {
+        if (params.includes(2031)) wantsScheme = final === "h";
+        return false; // xterm handles every other mode in the same sequence
+      });
+    term.parser.registerCsiHandler({ prefix: "?", final: "n" }, (params) => {
+      if (params[0] !== 996) return false;
+      if (!replaying) call("pane.write", { pane, data: b64(enc.encode(schemeReport(isLight))) });
+      return true;
+    });
     term.textarea?.addEventListener("focus", () => onfocusin());
     // listener on the parent: block buttons sit outside the xterm element, the cursor may move onto them
     const host = el.parentElement!;

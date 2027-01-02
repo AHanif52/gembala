@@ -20,6 +20,9 @@ export function onCsi(stack: number[], prefix: string, params: number[]): string
   }
 }
 
+/// Colour-scheme report (`CSI ? 997 ; Ps n`): 1 = dark, 2 = light. Sent for mode 2031 and as the answer to `CSI ? 996 n`.
+export const schemeReport = (light: boolean) => `\x1b[?997;${light ? 2 : 1}n`;
+
 type Key = { key: string; code: string; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; metaKey: boolean };
 
 /// CSI-u sequence for keys that are ambiguous in legacy mode; null = leave it to xterm (plain text, arrows, F-keys, Cmd).

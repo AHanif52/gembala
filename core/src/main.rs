@@ -106,6 +106,13 @@ fn main() -> ExitCode {
         "jail" => jail::main(&args[1..]),
         // FR-102: Claude Code status line wrapper, installed per launch through `--settings` (internal, not in USAGE)
         "statusline" => statusline(&args[1..]),
+        // FR-34: asked by the typed `claude` wrapper; the profile launch asks `account` itself (internal, not in USAGE)
+        "claude-theme" => {
+            if account::claude_follows_pane(std::env::var("CLAUDE_CONFIG_DIR").ok().as_deref()) {
+                println!("auto");
+            }
+            ExitCode::SUCCESS
+        }
         // FR-61: called by the zsh `claude` function before Claude for another account runs (not in USAGE: internal)
         "trust-sync" => {
             // only accounts in config with trust on (FR-61 (8): "Trusted folders" can be Own)
@@ -358,15 +365,7 @@ fn send_usage(payload: &serde_json::Value) {
 
 /// SEC-15 exception 3: only `statusLine.command` is read, and nothing is written.
 fn user_statusline() -> Option<String> {
-    let dir = std::env::var("CLAUDE_CONFIG_DIR").map(|d| account::expand(&d)).unwrap_or_else(|_| account::main_dir());
-    let path = dir.join("settings.json");
-    // follows the account's link to Utama; a device or a giant file is not a settings file
-    let meta = std::fs::metadata(&path).ok()?;
-    if !meta.is_file() || meta.len() > 1024 * 1024 {
-        return None;
-    }
-    let text = std::fs::read_to_string(path).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let v = account::claude_settings(std::env::var("CLAUDE_CONFIG_DIR").ok().as_deref())?;
     let cmd = v["statusLine"]["command"].as_str()?.trim();
     (!cmd.is_empty()).then(|| cmd.to_string())
 }

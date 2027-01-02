@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { encodeKey, onCsi } from "./kitty.ts";
+import { encodeKey, onCsi, schemeReport } from "./kitty.ts";
 
 const k = (key, code, mods = {}) => ({ key, code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods });
 
@@ -32,4 +32,8 @@ test("tombol ambigu jadi CSI-u, sisanya legacy", () => {
   assert.equal(encodeKey(k("å", "KeyA", { altKey: true }), false), null);
   assert.equal(encodeKey(k("å", "KeyA", { altKey: true }), true), "\x1b[97;3u");
   assert.equal(encodeKey(k("ArrowUp", "ArrowUp", { ctrlKey: true }), false), null);
+});
+
+test("colour-scheme report: 1 = dark, 2 = light", () => {
+  assert.deepEqual([schemeReport(false), schemeReport(true)], ["\x1b[?997;1n", "\x1b[?997;2n"]);
 });
