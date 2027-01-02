@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- TECH 79.8: notices made on the phone itself. Asked for only when the user turns them on; the service keeps
          the connections to the chosen machines while the app is in the background -->
@@ -34,6 +34,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- the QR reader (ML Kit) would send usage figures to Google through this; Gembala sends none, and reading codes
+             doesn't need it -->
+        <service android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery" tools:node="remove" />
 
         <service android:name=".KeepAlive" android:exported="false" android:foregroundServiceType="connectedDevice" />
 
