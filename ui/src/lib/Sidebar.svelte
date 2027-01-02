@@ -221,7 +221,7 @@
           {:else}
             <span class="hname" title={g.key}>{g.name}</span>
           {/if}
-          {#if g.key && !note}<i class="up" title={tt("host.on")}></i>{:else if g.key}<button class="hst" title={hostTry[g.key]?.why || g.key} onclick={() => hostClick(g.key)}>{#if st !== "ok"}<Icon name="cut" size={11} />{/if}{st === "lost" ? tt("side.cut") : hostLine(g.key)}</button>{/if}
+          {#if g.key && !note}<i class="up" title={tt("host.on")}></i>{:else if g.key}<button class="hst" title={hostTry[g.key]?.why || g.key} onclick={() => hostClick(g.key)}>{#if st !== "ok"}<Icon name="cut" size={11} />{/if}{st === "lost" ? tt("side.cut") : st === "locked" ? tt("host.locked") : hostLine(g.key)}</button>{/if}
           {#if show.load && loads[g.key]}
             {@const l = loads[g.key]}
             <button class="hload" title={tt("side.load", { name: g.name })} aria-expanded={loadOpen === g.key} onclick={() => openLoad(loadOpen === g.key ? null : g.key)}>{#if l.cpu !== null}<span>CPU {pc(l.cpu)}</span>{/if}<span>{gb(l.used, loc())}</span></button>
@@ -229,9 +229,9 @@
           <button class="hadd" title={g.key ? tt("host.addWs") : tt("side.addWs")} aria-label={g.key ? tt("host.addWs") : tt("side.addWs")} disabled={st !== "ok"} onclick={() => (g.key ? addHostWorkspace(g.key) : addWorkspace())}><Icon name="plus" /></button>
           {#if g.key}<button class="hadd" title={tt("hostm.more", { host: g.name })} aria-label={tt("hostm.more", { host: g.name })} onclick={(e) => hostMenu(e, g.key)}><Icon name="dots" /></button>{/if}
         </div>
-        {#if g.key && (st === "lost" || st === "outdated" || st === "newer")}
-          <div class="again"><span>{st === "outdated" ? tt("host.outdated") : st === "newer" ? tt("host.newer") : tt("side.retry", { s: Math.max(0, Math.ceil(((hostTry[g.key]?.at ?? now) - now) / 1000)) })}</span>
-            <button onclick={() => hostClick(g.key)}>{tt("host.connectNow")}</button></div>
+        {#if g.key && (st === "lost" || st === "outdated" || st === "newer" || st === "locked")}
+          <div class="again"><span>{st === "outdated" ? tt("host.outdated") : st === "newer" ? tt("host.newer") : st === "locked" ? tt("host.lockedWhy") : tt("side.retry", { s: Math.max(0, Math.ceil(((hostTry[g.key]?.at ?? now) - now) / 1000)) })}</span>
+            <button onclick={() => hostClick(g.key)}>{st === "locked" ? tt("host.unlock") : tt("host.connectNow")}</button></div>
         {/if}
       {/if}
       {#each wss as w, wi (w.id)}

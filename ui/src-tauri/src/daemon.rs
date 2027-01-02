@@ -4,7 +4,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 #[cfg(target_os = "macos")]
@@ -583,6 +583,7 @@ pub fn forget_host(name: &str) -> io::Result<()> {
     secret_forget(&format!("pair:{name}"));
     secret_forget(&format!("pair-id:{name}"));
     PAIRS.lock().unwrap().get_or_insert_default().remove(name);
+    LOCKED.lock().unwrap().get_or_insert_default().remove(name);
     Ok(())
 }
 
@@ -602,6 +603,28 @@ fn decode_pair_key(b64: &str) -> io::Result<SigningKey> {
 /// older build brings up a macOS password dialog (a self-signed app's items are tied to the build), so a host is read
 /// once per run, not at every reconnect.
 static PAIRS: Mutex<Option<HashMap<String, (String, SigningKey)>>> = Mutex::new(None);
+
+/// SEC-44: hosts whose login-store read was refused this run (the user dismissed the dialog, no interaction allowed). A
+/// reconnect retries on a timer, so without this each retry would read the Keychain again and raise the dialog again.
+/// A read is tried again only on a user action (`clear_pair_lock`, from a manual reconnect), or a fresh run.
+static LOCKED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// Read the login store, but remember a host whose read was refused so a reconnect doesn't ask the store (and the user)
+/// again. `Absent`/`Found` pass through `item_or_locked`; only a refusal is recorded.
+fn read_or_lock(host: &str, account: &str) -> io::Result<Option<String>> {
+    match item_or_locked(secret_lookup(account)) {
+        Err(e) => {
+            LOCKED.lock().unwrap().get_or_insert_default().insert(host.to_string());
+            Err(e)
+        }
+        ok => ok,
+    }
+}
+
+/// SEC-44: let the next `pair_of` read the login store again — a user asked for the reconnect, so the dialog is wanted.
+pub(crate) fn clear_pair_lock(host: &str) {
+    LOCKED.lock().unwrap().get_or_insert_default().remove(host);
+}
 
 fn pair_id_ok(s: &str) -> bool {
     s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit())
@@ -631,17 +654,22 @@ fn pair_of(host: &str, create: bool) -> io::Result<Option<(String, SigningKey)>>
     if let Some(p) = all.get_or_insert_default().get(host) {
         return Ok(Some(p.clone()));
     }
+    // SEC-44: a read refused earlier this run stays refused without asking the store (and the user) again until a manual
+    // reconnect clears it; the reconnect timer would otherwise raise the password dialog on every retry
+    if LOCKED.lock().unwrap().get_or_insert_default().contains(host) {
+        return Err(err("pair_locked"));
+    }
     let account = format!("pair:{host}");
     // SEC-44: a store that has the item but won't hand it over (the user refused the dialog, no interaction allowed) is
     // never treated as "nothing here" — that would make and save a fresh key under the host the user is still paired to
-    let item = item_or_locked(secret_lookup(&account))?;
+    let item = read_or_lock(host, &account)?;
     let mut found = item.as_deref().and_then(parse_pair);
     if found.is_none() {
         let key = item.as_deref().map(decode_pair_key).transpose()?; // the older form: the seed alone
         // the older pairing keeps its id in a second item; a refused read there must not invent one either
         let id = match key.as_ref() {
             None => None,
-            Some(_) => item_or_locked(secret_lookup(&format!("pair-id:{host}")))?.filter(|s| pair_id_ok(s)),
+            Some(_) => read_or_lock(host, &format!("pair-id:{host}"))?.filter(|s| pair_id_ok(s)),
         };
         if !create && (key.is_none() || id.is_none()) {
             return Ok(None);
@@ -1001,6 +1029,18 @@ mod tests {
         assert_eq!(item_or_locked(Got::Absent).unwrap(), None);
         let e = item_or_locked(Got::Locked).unwrap_err();
         assert_eq!(e.to_string(), "pair_locked");
+    }
+
+    #[test]
+    fn a_refused_read_is_remembered_until_a_user_retry() {
+        // SEC-44: once a host's read is refused, pair_of short-circuits without touching the store (so the reconnect
+        // timer can't re-raise the dialog), until a user-driven retry clears it.
+        let host = "sec44-lock-host-test";
+        LOCKED.lock().unwrap().get_or_insert_default().insert(host.to_string());
+        assert_eq!(pair_of(host, false).unwrap_err().to_string(), "pair_locked");
+        assert_eq!(pair_of(host, true).unwrap_err().to_string(), "pair_locked"); // even create stays refused
+        clear_pair_lock(host);
+        assert!(!LOCKED.lock().unwrap().get_or_insert_default().contains(host));
     }
 
     #[test]

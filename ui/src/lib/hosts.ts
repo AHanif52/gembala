@@ -27,7 +27,7 @@ export const hostQuiet = (infos: ({ status?: string; busy?: string | null } | nu
 export type HostItem = {
   name: string;
   bin: string;
-  state: "ok" | "lost" | "login" | "outdated" | "newer" | "connecting" | "off"; // login = lost because ssh needs a person
+  state: "ok" | "lost" | "login" | "outdated" | "newer" | "connecting" | "off" | "locked"; // login = lost because ssh needs a person; locked = SEC-44 refused Keychain read
   label?: string;
 };
 
