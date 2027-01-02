@@ -334,10 +334,14 @@ impl Door {
             return;
         }
         let t = flat(text);
-        // an agent shows an attached file in its own way ("[Image #1]"), so with photos only the start has to match
+        // with photos the words are followed by the files, or by what the agent made of them ("[Image #1]"); the words
+        // alone are not enough, a photo without any would match everything
         let same = |r: &Value| {
             let own = flat(r["text"].as_str().unwrap_or_default());
-            own == t || (r["photos"].is_u64() && t.starts_with(&own))
+            match r["photos"].as_u64() {
+                None => own == t,
+                Some(_) => t.strip_prefix(&own).is_some_and(|rest| rest.contains("[Image") || r["files"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|f| rest.contains(f))),
+            }
         };
         if let Some(r) = self.log.entry(pane).or_default().iter_mut().find(|r| r["who"] == "me" && r["from"].is_null() && r["heard"].is_null() && same(r)) {
             r["heard"] = json!(true);
@@ -1056,6 +1060,7 @@ fn request(st: &Arc<State>, conn: u64, phone: &str, m: &str, p: &Value) -> Res {
             let mut photos = st.mobile.lock().unwrap().take_photos(conn, &p["photos"])?;
             let full = std::iter::once(text.trim().to_string()).chain(photos.iter().map(|f| f.path.to_string_lossy().into_owned())).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
             let text = if photos.is_empty() { text } else { &full };
+            let mut waiting = false;
             if pane.terminal().is_err() {
                 let body = msg::sanitize(text)?;
                 structured::run(st, &json!({"pane": id, "requestId": new_secret().map_err(|_| "io")?, "prompt": body.trim()}))?;
@@ -1075,15 +1080,20 @@ fn request(st: &Arc<State>, conn: u64, phone: &str, m: &str, p: &Value) -> Res {
                     let row = d.note(id, "me", p["text"].as_str().unwrap_or_default().trim());
                     if !photos.is_empty() {
                         row["photos"] = json!(photos.len());
+                        row["files"] = photos.iter().filter_map(|f| f.path.file_name()?.to_str()).collect();
                     }
                 }
                 if !photos.is_empty() {
-                    // a permission dialog that came up meanwhile keeps its Enter; the words wait in the agent's box
-                    let _ = write_unblocked(st, id, &pane, b"\r");
+                    // a permission dialog that came up meanwhile gets no Enter: the words wait in the agent's box. Not an
+                    // error, a second try would type them twice.
+                    match write_unblocked(st, id, &pane, b"\r") {
+                        Err("blocked") => waiting = true,
+                        r => r?,
+                    }
                 }
             }
             audit(st, phone, &pane, "mobile", text);
-            Ok(json!({}))
+            Ok(if waiting { json!({"waiting": true}) } else { json!({}) })
         }
         "key" => {
             let key = p["key"].as_str().ok_or("bad_params")?;
@@ -1475,11 +1485,17 @@ mod tests {
         d.prompt(1, "dari tele", Some("dari tele"));
         d.prompt(1, "[Gembala · from codex-1 · msg_1]\nhalo", None);
         d.prompt(1, "<task-notification>x", None);
-        let got: Vec<_> = d.log[&1].iter().map(|r| (r["text"].as_str().unwrap(), r["from"].as_str())).collect();
+        let got: Vec<_> = d.log[&1].clone().into_iter().map(|r| (r["text"].as_str().unwrap().to_string(), r["from"].as_str().map(String::from))).collect();
+        let got: Vec<_> = got.iter().map(|(t, f)| (t.as_str(), f.as_deref())).collect();
+        // a photo without words, not heard yet: what is typed next is not taken for it
+        *d.note(2, "me", "") = json!({"who": "me", "text": "", "photos": 1, "files": ["ab12.jpg"]});
+        d.prompt(2, "lanjut", None);
+        d.prompt(2, "/tmp/paste/ab12.jpg", None);
+        assert_eq!(d.log[&2].iter().map(|r| (r["text"].as_str().unwrap(), r["heard"] == true)).collect::<Vec<_>>(), [("", true), ("lanjut", false)]);
         assert_eq!(got, [("jalanin\ntesnya", None), ("ini layarnya", None), ("jalanin tesnya", Some("mac")), ("dari tele", Some("telegram"))]);
         d.open = None;
-        d.prompt(2, "pintu tutup", None);
-        assert!(!d.log.contains_key(&2));
+        d.prompt(3, "pintu tutup", None);
+        assert!(!d.log.contains_key(&3));
     }
 
     #[test]

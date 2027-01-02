@@ -131,6 +131,7 @@
       }
       if (got.length > room) say(t("err.photo_max"));
     });
+  // while one has failed no photo can be added, so this is either the first try or that one again
   async function post(s: string, list: Pic[]) {
     const at = pane.id;
     stick = true;
@@ -138,7 +139,11 @@
     try {
       const photos: number[] = [];
       for (const [i, p] of list.entries()) (sending = { i: i + 1, n: list.length }), photos.push(await upload(call, p));
-      await call("send", { pane: at, text: s, photos });
+      const r = await call("send", { pane: at, text: s, photos }).catch((e) => {
+        // the answer got lost, maybe after the message went in: a second try could send it twice
+        throw ["offline", "unreachable"].includes(e.message) ? new Error("photo_unsure") : e;
+      });
+      if (r.waiting) say(t("photo.waiting"));
       if (shots.size >= 12) shots.delete(shots.keys().next().value!);
       shots.set(shot(s, list.length), list.map((p) => p.thumb));
       if (pane.id === at) rows = [...rows, { who: "me", text: s, photos: list.length }];
@@ -352,7 +357,7 @@
           <p class="mute kept">{t("photo.keep", { n: pics.length, k: Math.ceil(pics.reduce((n, p) => n + p.bytes.length, 0) / 1024), m: net.state?.machine ?? "" })}</p>
         {/if}
         <form class="write" onsubmit={(e) => (e.preventDefault(), void send())}>
-          {#if view === "chat"}<button type="button" class="icon plain" aria-label={t("pane.photo")} disabled={busy || pics.length >= MAX} onclick={() => (adding = true)}><Icon n="photo" /></button>{/if}
+          {#if view === "chat"}<button type="button" class="icon plain" aria-label={t("pane.photo")} disabled={busy || !!failed || pics.length >= MAX} onclick={() => (adding = true)}><Icon n="photo" /></button>{/if}
           <textarea class="field" rows="1" bind:value={text} placeholder={t(view === "term" ? "pane.key" : "pane.write")} aria-label={t("pane.write")}></textarea>
           <button class="icon" aria-label={t("pane.send")} disabled={busy || !(text.trim() || withPics)}><Icon n="up" /></button>
         </form>

@@ -5865,8 +5865,9 @@ fn tech87_phone_sends_photos() {
     use std::os::unix::fs::PermissionsExt;
     let ts = fake_tailscale("foto");
     let d = start_env("foto", 3600, &[("GEMBALA_TAILSCALE", &ts)]);
+    let dlg = format!("{}/tests/dialogs/codex-0.167.0-net-y.txt", env!("CARGO_MANIFEST_DIR"));
     let (run, heard) = (d.dir.join("run.sh"), d.dir.join("heard"));
-    std::fs::write(&run, format!("#!/bin/sh\nexec cat > '{}'\n", heard.display())).unwrap();
+    std::fs::write(&run, format!("#!/bin/sh\nif [ -e '{d}/asks' ]; then stty raw -echo; dd bs=1 count=1 of=/dev/null 2>/dev/null; cat '{dlg}'; exec cat > '{d}/late'; fi\nexec cat > '{h}'\n", d = d.dir.display(), h = heard.display(), dlg = dlg)).unwrap();
     std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut ui = Cli::ui(&d);
     profiles(&d, &mut ui, &format!("[[profile]]\nid = \"codex\"\ncommand = {}\n", json!(run.to_string_lossy())), "run.sh");
@@ -5942,6 +5943,16 @@ fn tech87_phone_sends_photos() {
     assert_eq!((said.contains("lihat "), paths.len()), (true, 2), "{said:?}");
     let row = p.call("chat", json!({"pane": pane}))["result"][0].clone();
     assert_eq!((&row["text"], &row["photos"], row["from"].is_null()), (&json!("lihat"), &json!(2), true), "{row}");
+
+    // a permission dialog comes up while the agent takes in the file: no Enter for it, and the phone is told so
+    std::fs::write(d.dir.join("asks"), "").unwrap();
+    let asks = ui.call("pane.create", json!({"profile": "codex", "rows": 45, "cols": 140}))["result"]["pane"].clone();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(whole(&mut p, 9, &one), Value::Null);
+    assert_eq!(p.call("send", json!({"pane": asks, "text": "", "photos": [9]}))["result"], json!({"waiting": true}));
+    assert!(!std::fs::read(d.dir.join("late")).unwrap_or_default().contains(&b'\r'), "no Enter into the dialog");
+    let used = files().into_iter().find(|f| std::fs::read(f).unwrap() == one && !paths.contains(f) && std::fs::metadata(f).unwrap().modified().unwrap().elapsed().unwrap() < Duration::from_secs(4)).unwrap();
+    std::fs::remove_file(used).unwrap();
 
     // cut off mid-way, then the phone taken off: only the two a message used are left
     let mut r = Phone::hello(&inv, &other);
