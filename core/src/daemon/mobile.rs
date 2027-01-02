@@ -280,15 +280,19 @@ fn stale_days(st: &State) -> u64 {
     st.config.lock().unwrap()["values"]["mobile"]["stale_days"].as_u64().unwrap_or(90)
 }
 
+/// one string of 0 and 1 per row, drawn by the UI
+pub(super) fn qr_rows(url: &str) -> Vec<String> {
+    let qr = qrcodegen::QrCode::encode_text(url, qrcodegen::QrCodeEcc::Medium).ok();
+    qr.iter().flat_map(|q| (0..q.size()).map(|y| (0..q.size()).map(|x| if q.get_module(x, y) { '1' } else { '0' }).collect())).collect()
+}
+
 fn status(st: &State) -> Value {
     let stale = stale_days(st);
     let here: Vec<u64> = st.panes.lock().unwrap().keys().copied().collect();
     let mut d = st.mobile.lock().unwrap();
     d.check_file();
     let invite = d.invite.as_ref().filter(|(_, at, _)| at.elapsed() < CODE_TTL).map(|(url, at, _)| {
-        let qr = qrcodegen::QrCode::encode_text(url, qrcodegen::QrCodeEcc::Medium).ok();
-        let rows: Vec<String> = qr.iter().flat_map(|q| (0..q.size()).map(|y| (0..q.size()).map(|x| if q.get_module(x, y) { '1' } else { '0' }).collect())).collect();
-        json!({"url": url, "qr": rows, "secs": (CODE_TTL - at.elapsed()).as_secs()})
+        json!({"url": url, "qr": qr_rows(url), "secs": (CODE_TTL - at.elapsed()).as_secs()})
     });
     json!({
         "on": d.on, "open": d.open.is_some(), "busy": d.busy, "write": d.write, "port": d.port,
