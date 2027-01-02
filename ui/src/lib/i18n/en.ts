@@ -460,6 +460,7 @@ export default {
   "set.general.hintsSub": "Show tips you dismissed before",
   "set.general.hintsReset": "Show all tips again",
   "err.not_repo": "This folder isn't a git repo",
+  "err.git_failed": "git didn't answer. Try again in a moment.",
   "err.not_worktree": "not a Gembala worktree",
   "err.pane_in_worktree": "Another pane is still in that worktree folder",
   "err.remove_failed": "couldn't remove it",

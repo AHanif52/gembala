@@ -83,9 +83,8 @@ fn live(st: &State, t: &mut Touch) -> Vec<Live> {
 }
 
 fn folder(p: &Pane) -> Option<PathBuf> {
-    let term = p.terminal().ok()?;
-    let pid = pty::busy(&term.master, term.sid).map_or(term.sid, |(pid, _)| pid);
-    pty::cwd_of(pid).or_else(|| pty::cwd_of(term.sid))
+    p.terminal().ok()?;
+    p.cwd()
 }
 
 /// A repo that runs its own filters is left alone, like restore points (FR-70): every look would run them

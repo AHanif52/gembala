@@ -457,6 +457,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "set.general.hintsSub": "Munculkan lagi petunjuk yang dulu lu tutup",
   "set.general.hintsReset": "Tampilkan lagi semua petunjuk",
   "err.not_repo": "Folder ini bukan repo git",
+  "err.git_failed": "git nggak ngejawab. Coba lagi sebentar lagi.",
   "err.not_worktree": "bukan worktree Gembala",
   "err.pane_in_worktree": "Masih ada pane lain di folder worktree itu",
   "err.remove_failed": "gagal menghapus",
