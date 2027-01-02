@@ -623,7 +623,8 @@ fn parse_login(raw: &str) -> Option<Login> {
 /// "max" + "default_claude_max_20x" = "Max (20x)".
 fn plan_name(subscription: Option<&str>, tier: Option<&str>) -> Option<String> {
     let sub = subscription.filter(|s| !s.is_empty())?;
-    let mut name = sub[..1].to_uppercase() + &sub[1..];
+    let mut rest = sub.chars();
+    let mut name = rest.next()?.to_uppercase().collect::<String>() + rest.as_str();
     if let Some(x) = tier.and_then(|t| t.rsplit('_').next()).filter(|p| p.len() > 1 && p.ends_with('x') && p[..p.len() - 1].bytes().all(|c| c.is_ascii_digit())) {
         name.push_str(&format!(" ({x})"));
     }
@@ -1070,6 +1071,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"rateLimits":{"primary":{"usedP
         }
         assert_eq!(plan_name(Some("pro"), Some("default_claude_pro")).as_deref(), Some("Pro"));
         assert_eq!(plan_name(None, Some("default_claude_max_5x")), None);
+        assert_eq!(plan_name(Some("élite"), None).as_deref(), Some("Élite")); // not one byte per letter
         assert!(parse_login(r#"{"claudeAiOauth":{"accessToken":""}}"#).is_none());
         assert!(parse_login("not a login").is_none());
         // the login that expires last wins; the Keychain item on a tie

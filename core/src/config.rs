@@ -296,6 +296,10 @@ pub fn set(path: &Path, section: &str, key: &str, value: &Value) -> Result<(), D
     if doc.get(section).is_none() {
         doc[section] = toml_edit::table();
     }
+    // indexing into something else (`ui = 5`) would panic
+    if doc[section].as_table_like().is_none() {
+        return Err(Diag::new("not_table").at(section));
+    }
     doc[section][key] = match v {
         Value::Bool(b) => toml_edit::value(b),
         Value::Number(n) if n.is_i64() => toml_edit::value(n.as_i64().unwrap()),
@@ -816,6 +820,22 @@ mod tests {
         reset_profile(&p, "claude").unwrap();
         let c = load(Some(&fs::read_to_string(&p).unwrap()));
         assert_eq!(c.profiles.iter().find(|x| x.id == "claude").unwrap().args.len(), 0);
+    }
+
+    #[test]
+    fn set_refuses_a_section_that_is_no_table() {
+        let f = scratch("bukan-tabel");
+        crate::rundir::ensure_private_dir(f.parent().unwrap()).unwrap();
+        for text in ["ui = 5\n", "ui = [1]\n", "[[ui]]\na = 1\n"] {
+            fs::write(&f, text).unwrap();
+            assert!(set(&f, "ui", "language", &serde_json::json!("id")).is_err(), "{text}");
+            assert_eq!(fs::read_to_string(&f).unwrap(), text, "the file stays as the user wrote it");
+        }
+        // an inline table is a table
+        fs::write(&f, "ui = { language = \"en\" }\n").unwrap();
+        set(&f, "ui", "language", &serde_json::json!("id")).unwrap();
+        assert!(fs::read_to_string(&f).unwrap().contains("\"id\""));
+        let _ = fs::remove_dir_all(f.parent().unwrap());
     }
 
     #[test]
