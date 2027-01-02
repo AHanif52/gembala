@@ -400,8 +400,9 @@ fn fr23_restore_and_commit_through_ui() {
     std::fs::write(repo.join("a.txt"), "satu\nDUA\ntiga\nempat\n").unwrap();
     std::fs::write(repo.join("b.txt"), "isi b berubah\n").unwrap();
     pit(&["add", "b.txt"]);
-    let pv = ui.call("git.file_preview", json!({"pane": pane, "paths": ["a.txt"]}))["result"].clone();
-    assert_eq!(pv["files"][0]["kind"], "mod", "{pv}");
+    let asked = ui.call("git.file_preview", json!({"pane": pane, "paths": ["a.txt"]}));
+    let pv = asked["result"].clone();
+    assert_eq!(pv["files"][0]["kind"], "mod", "{asked}");
     assert_eq!((pv["files"][0]["add"].as_u64(), pv["files"][0]["del"].as_u64()), (Some(2), Some(1)), "{pv}");
 
     // restore a.txt only: back to HEAD, the staged change in b.txt stays
