@@ -605,6 +605,81 @@ fn wait_name(ui: &mut Cli, pane: u64, name: &str, within: Duration) -> Value {
     }
 }
 
+/// FR-133 (TECH 84.4, SEC-49): a worktree gets the files the user picked, the choice is kept in Gembala's folder, a file
+/// inside the repo is never one, and an agent in a pane can't reach any of it.
+#[test]
+fn fr133_worktree_setup() {
+    let d = start("wtsetup");
+    let repo = d.dir.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap().status.success(), "{args:?}");
+    git(&["init", "-q"]);
+    std::fs::write(repo.join(".gitignore"), ".env*\n").unwrap();
+    std::fs::write(repo.join(".env"), "umpan-rahasia-133").unwrap();
+    std::fs::write(repo.join("worktree.toml"), "[repo.\"x\"]\ncmd = \"touch kena\"\n").unwrap();
+    git(&["add", ".gitignore", "worktree.toml"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a"]);
+    let mut ui = Cli::ui(&d);
+    let pane = ui.call("pane.create", json!({"cwd": repo.to_str().unwrap()}))["result"]["pane"].as_u64().unwrap();
+
+    let plan = ui.call("git.worktree_plan", json!({"pane": pane}));
+    assert_eq!(plan["result"]["files"][0]["path"], ".env", "{plan}");
+    assert!(plan["result"]["saved"].is_null() && !plan.to_string().contains("umpan"), "{plan}");
+    // nothing remembered: nothing is copied and there is no command, whatever the repo carries
+    let r = ui.call("git.worktree_setup", json!({"pane": pane, "name": "satu"}));
+    assert_eq!((&r["result"]["copy"], &r["result"]["cmd"]), (&json!([]), &json!("")), "{r}");
+    let r = ui.call("git.worktree_setup", json!({"pane": pane, "name": "dua", "copy": [".env"], "cmd": " npm ci ", "remember": true}));
+    assert_eq!((&r["result"]["cmd"], &r["result"]["remembered"]), (&json!("npm ci"), &json!(true)), "{r}");
+    let dir = |r: &Value| PathBuf::from(r["result"]["dir"].as_str().unwrap());
+    assert!(dir(&r).join(".env").exists());
+    assert!(d.dir.join("cfg/worktree.toml").exists());
+    let r = ui.call("git.worktree_setup", json!({"pane": pane, "name": "tiga"}));
+    assert!(dir(&r).join(".env").exists() && r["result"]["cmd"] == "npm ci", "a helper uses what was remembered: {r}");
+    std::fs::remove_file(repo.join(".env")).unwrap();
+    let r = ui.call("git.worktree_setup", json!({"pane": pane, "name": "hilang"}));
+    assert!(r["result"]["failed"].is_null() && r["result"]["copy"] == json!([]), "a remembered file that is gone is skipped: {r}");
+    let r = ui.call("git.worktree_setup", json!({"pane": pane, "name": "empat", "copy": [], "cmd": "", "remember": false}));
+    assert!(!dir(&r).join(".env").exists() && ui.call("git.worktree_plan", json!({"pane": pane}))["result"]["saved"].is_null(), "{r}");
+    assert!(ui.call("git.worktree_setup", json!({"pane": pane, "name": "lima", "copy": [5]}))["error"].to_string().contains("bad_params"));
+
+    let script = r#"(printf '%s\n' '{"id":1,"method":"hello","params":{"proto":1}}' '{"id":2,"method":"git.worktree_plan","params":{"pane":1}}' '{"id":3,"method":"git.worktree_setup","params":{"pane":1,"name":"x","copy":[],"cmd":"id"}}'; sleep 1) | nc -U "$GEMBALA_SOCKET"; echo SELESAI-133"#;
+    let p = ui.call("pane.create", json!({"cmd": script}))["result"]["pane"].as_u64().unwrap();
+    let out = ui.attach_until(p, &["SELESAI-133"]);
+    assert!(out.contains(r#"{"error":{"code":"not_allowed"},"id":2}"#) && out.contains(r#"{"error":{"code":"not_allowed"},"id":3}"#), "{out}");
+}
+
+/// FR-133: a slow plan or setup holds up nothing else on the app's one connection (every keystroke goes over it).
+#[test]
+fn fr133_a_slow_repo_does_not_hold_the_connection() {
+    let bin = std::env::temp_dir().join(format!("gbl-{}-wtslow-bin", std::process::id()));
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = std::env::var("PATH").unwrap_or_default();
+    script(&bin.join("git"), &format!("#!/bin/sh\nsleep 0.7\nPATH='{path}' exec git \"$@\"\n"));
+    let d = start_env("wtslow", 3600, &[("PATH", &PathBuf::from(format!("{}:{path}", bin.display())))]);
+    let repo = d.dir.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    for args in [&["init", "-q"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "a"]] {
+        assert!(Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap().status.success());
+    }
+    let mut ui = Cli::ui(&d);
+    let pane = ui.call("pane.create", json!({"cwd": repo.to_str().unwrap()}))["result"]["pane"].as_u64().unwrap();
+    for (id, method, params) in [(9001, "git.worktree_plan", json!({"pane": pane})), (9002, "git.worktree_setup", json!({"pane": pane, "name": "a"}))] {
+        writeln!(ui.w, "{}", json!({"id": id, "method": method, "params": params})).unwrap();
+        ui.events.clear();
+        assert!(ui.call("pane.write", json!({"pane": pane, "data": ""}))["error"].is_null());
+        assert!(!ui.events.iter().any(|e| e["id"] == id), "{method} was answered first");
+        let r = loop {
+            let v = ui.recv();
+            assert!(!v.is_null(), "{method} never answered");
+            if v["id"] == id {
+                break v;
+            }
+        };
+        assert!(r["error"].is_null(), "{r}");
+    }
+    let _ = std::fs::remove_dir_all(bin);
+}
+
 /// FR-134 (TECH 84.5): ports of a pane's processes are listed, and only the process that holds one is stopped.
 #[test]
 fn fr134_ports_of_a_pane() {
@@ -3200,9 +3275,12 @@ fn b1_builder_render_dan_simpan() {
     assert_eq!((got["status"].clone(), got["text"].clone()), (json!("approved"), v["text"].clone()));
 }
 
+/// Another process writes it: a fork in a test thread keeps a file this process has open, and running it then fails with
+/// "Text file busy" (Linux; same as `test_script` in profile.rs).
 fn script(path: &std::path::Path, body: &str) {
-    std::fs::write(path, body).unwrap();
-    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let mut sh = Command::new("/bin/sh").args(["-c", "cat > \"$0\" && chmod 700 \"$0\""]).arg(path).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+    assert!(sh.wait().unwrap().success());
 }
 
 fn wait_state(ui: &mut Cli, run: &str, want: &[&str]) -> Value {

@@ -34,6 +34,7 @@ mod snap;
 mod tailscale;
 mod tasks;
 mod unit;
+mod wtsetup;
 
 use std::fs::File;
 use std::io::{Read, Write};
