@@ -17,6 +17,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import WtSetup from "$lib/WtSetup.svelte";
   import { planOf, runOf, type WtPlan, type WtRun } from "$lib/worktree";
   import PortList from "$lib/PortList.svelte";
+  import ReviewPage from "$lib/ReviewPage.svelte";
+  import { split as splitReview, type Item as ReviewItem, type Note as ReviewNote } from "$lib/review";
   import SharedFiles from "$lib/SharedFiles.svelte";
   import { byPane, spans, type Shared } from "$lib/shared";
   import SideRail from "$lib/SideRail.svelte";
@@ -1822,11 +1824,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     say(a.op === "restore" ? tt("chg.restored", { file: paths[0] }) : tt("chg.committed", { commit: r.commit }));
     loadChanges(c.pane);
   }
+  let sharePane = $state<number | null>(null); // whose panel (pen 319) is open
   let panelW = $state(460); // FR-22: changes panel width, saved in the layout
   // FR-99 P2: the message drawer is a column, not a layer over the pane (it used to cover the cards' buttons, A2 no 7).
   // The grid narrows by its width like it does for the changes panel, so every card stays clickable.
   const drawerW = 360;
-  const rightPad = $derived((changes ? panelW : mdPanel ? (mdEditing ? Math.min(innerWidth * 0.7, 900) : panelW) : folderPanel ? panelW : 0) + (drawer ? drawerW : 0));
+  const rightPad = $derived((changes ? panelW : mdPanel ? (mdEditing ? Math.min(innerWidth * 0.7, 900) : panelW) : folderPanel || sharePane !== null ? panelW : 0) + (drawer ? drawerW : 0));
   $effect(() => {
     const f = tab?.focus;
     if (changes && f !== undefined && f !== changes.pane && !dead[f]) loadChanges(f);
@@ -3305,6 +3308,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       if (hosts.find((x) => x.name === h.name)?.off) return void invoke("host_disconnect", { name: h.name }).catch(() => {});
       hostState[h.name] = "ok";
       loadShared(h.name);
+      loadReview(h.name);
       delete hostTry[h.name];
       hostVer[h.name] = String((await call("daemon.info", {}, h.name).catch(() => null))?.daemon ?? "");
       tgHosts[h.name] = await call("telegram.status", {}, h.name).catch(() => null);
@@ -3429,6 +3433,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /// FR-114: ssh dropped. The panes keep running on the host; tries again by itself (poll), or now from the card.
   function hostLost(name: string) {
     sharedAll = { ...sharedAll, [name]: {} };
+    reviewAll = { ...reviewAll, [name]: [] };
     if (!hosts.some((h) => h.name === name) || hostState[name] === "off") return;
     hostState[name] = "lost";
     hostTry[name] = { n: 0, at: Date.now() + retryIn(0) * 1000, why: hostTry[name]?.why ?? "" };
@@ -3960,7 +3965,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   // FR-131 (TECH 84.2): files two working agents both changed, per machine; the daemon tells every change
   let sharedAll = $state.raw<Shared>({});
   const shared = $derived(byPane(sharedAll));
-  let sharePane = $state<number | null>(null); // whose panel (pen 319) is open
   const loadShared = (host = "") =>
     call("files.shared", {}, host || undefined)
       .then((r) => (sharedAll = { ...sharedAll, [host]: Object.fromEntries((r?.roots ?? []).map((x: any) => [x.root, x.files])) }))
@@ -3982,6 +3986,22 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     say(tt("share.sent"));
     return "";
   }
+
+  // FR-132 (TECH 84.3): finished work nobody checked, per machine
+  let reviewAll = $state.raw<Record<string, ReviewItem[]>>({});
+  const reviews = $derived(Object.values(reviewAll).flat());
+  let reviewOpen = $state(false);
+  let reviewNotes = $state<Record<string, ReviewNote[]>>({}); // typed, not sent yet
+  const loadReview = (host = "") =>
+    call("review.list", {}, host || undefined)
+      .then((r) => (reviewAll = { ...reviewAll, [host]: (r?.items ?? []).map((i: any) => ({ ...i, host })) }))
+      .catch(() => {}); // an older daemon doesn't know it
+  const reviewSide = $derived.by(() => {
+    const { open, today } = splitReview(reviews, now);
+    return open.length || today.length ? { open: open.length, shown: reviewOpen } : null;
+  });
+  const reviewWs = (i: ReviewItem) => (i.pane !== null && wss.find((w) => w.tabs.some((x) => panes(x.tree).includes(i.pane!)))?.name) || i.workspace;
+  $effect(() => void (at.ws, at.tab, untrack(() => (reviewOpen = false)))); // a tab was picked: show it
 
   // FR-134: open ports per machine, read in the same round, also without a sidebar (the pane head shows them)
   let portsOn = $state.raw<Record<string, Port[]>>({});
@@ -4187,6 +4207,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         syncHold(payload.params.pane, meta[payload.params.pane]?.limit ?? null, payload.params.login?.step ?? null);
         if (payload.params.login) notice(payload.params.pane, "failed");
       }
+      if (payload.event === "review.changed") loadReview(payload.host && payload.host !== "local" ? payload.host : "");
       if (payload.event === "files.shared") {
         const host = payload.host && payload.host !== "local" ? payload.host : "";
         sharedAll = { ...sharedAll, [host]: { ...sharedAll[host], [payload.params.root]: payload.params.files } };
@@ -4194,6 +4215,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       // the daemon skipped events while this window's queue was full: reload what the events carry
       if (payload.event === "resync") {
         loadShared(payload.host && payload.host !== "local" ? payload.host : "");
+        loadReview(payload.host && payload.host !== "local" ? payload.host : "");
         refreshMsgs().then(sweep);
         call("telegram.status").then((r) => (tg = r ?? { state: "off" })).catch(() => {});
         call("usage.list").then((r) => (usageRows = Array.isArray(r?.rows) ? r.rows : [])).catch(() => {});
@@ -4207,6 +4229,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     call("telegram.status").then((r) => (tg = r ?? { state: "off" })).catch(() => {});
     call("usage.list").then((r) => (usageRows = Array.isArray(r?.rows) ? r.rows : [])).catch(() => {});
     loadShared();
+    loadReview();
     // an older daemon has no update.* either: no update badge
     call("update.status").then((r) => (upd = r)).catch(() => {});
     getVersion().then((v) => (appVer = v)).catch(() => {});
@@ -4277,6 +4300,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   });
   /// what Sidebar.svelte calls (FR-119, TECH 70.3): the page keeps state and actions, the sidebar draws
   const sideFn = {
+    openReview: () => (reviewOpen = !reviewOpen),
     acctOf, addHostWorkspace, addWorkspace, agentLabel, ago, asDot, boxDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
     dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostName, jumpTo, needCountIn, needIcon,
     needSub, needTitle, needWho, newTab, openLoad, openPalette, openPorts, openTab, paneAgent, paneCut, profileMenu, relLink, rowEnd, rowParams, saveEdit, sendNow,
@@ -4362,7 +4386,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 {/if}
 {#if sidebar}
   <Sidebar bind:wss bind:editing bind:updOpen bind:hostEdit {at} {meta} {hosts} {hostGroups} {hostState} {hostTry} {hostUpd} {runs} {needList} {order} {rtabs} {showKey}
-    {previews} showPreview={!!ui.sidebar_preview} {labels} {loads} {ports} {shared} {loadOpen} {dragging} {latestHelper} {helperTip} asking={!!(confirm || picker || askMode || linkAsk)}
+    {previews} showPreview={!!ui.sidebar_preview} {labels} {loads} {ports} {shared} review={reviewSide} {loadOpen} {dragging} {latestHelper} {helperTip} asking={!!(confirm || picker || askMode || linkAsk)}
     mdPane={mdPanel && mdDirty ? mdPanel.pane : null} {simple} full={fullscreen} {now} {upd} {updNew} {appVer} width={sideWidth} foot={sideFoot} fn={sideFn}
     compact={sideSize === "compact"} show={sideShow} bind:needOnly />
   {#if loadOpen !== null && loads[loadOpen]}
@@ -5220,6 +5244,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       act={changes.act ?? null} onact={askFiles} onactdo={doFiles} onactcancel={() => changes && (changes.act = null)}
       onreload={() => changes && loadChanges(changes.pane)} onmd={(path: string) => changes && openMd(changes.pane, path)} onclose={() => (changes = null)}
       host={hostOf(changes.pane) ? hostName(changes.pane) : ""} cut={paneCut(changes.pane)} />
+  {/if}
+  {#if reviewOpen}
+    <ReviewPage items={reviews} left={sidebar ? sideWidth : 0} {now} working={Object.keys(meta).filter((p) => stat(Number(p)) === "working").length} {simple} bind:notes={reviewNotes}
+      nameOf={(i) => (i.alive && i.pane !== null ? shareName(i.pane) : i.name)} wsOf={reviewWs} branchOf={(i) => (i.pane !== null && meta[i.pane]?.git?.branch) || ""}
+      onpane={(p) => ((reviewOpen = false), jumpTo(p))} onsay={say} onclose={() => (reviewOpen = false)} />
   {/if}
   {#if sharePane !== null && !dead[sharePane] && !mdPanel && !folderPanel && !changes}
     {@const sp = sharePane}
