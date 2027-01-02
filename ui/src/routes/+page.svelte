@@ -4010,7 +4010,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const { open, today } = splitReview(reviews, now);
     return open.length || today.length ? { open: open.length, shown: reviewOpen } : null;
   });
-  const reviewWs = (i: ReviewItem) => (i.pane !== null && wss.find((w) => w.tabs.some((x) => panes(x.tree).includes(i.pane!)))?.name) || i.workspace;
+  /// the daemon only knows a workspace by its id; one that is gone has no name
+  const reviewWs = (i: ReviewItem) => (i.pane !== null && wss.find((w) => w.tabs.some((x) => panes(x.tree).includes(i.pane!)))?.name) || (wss.find((w) => w.id === i.workspace)?.name ?? "");
   $effect(() => void (at.ws, at.tab, untrack(() => (reviewOpen = false)))); // a tab was picked: show it
 
   // FR-134: open ports per machine, read in the same round, also without a sidebar (the pane head shows them)
