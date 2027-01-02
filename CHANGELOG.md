@@ -2,6 +2,44 @@
 
 `scripts/rilis.sh` puts the section of the version being released on its GitHub release page.
 
+## 0.1.23
+
+### English
+
+- "Review" in the sidebar: finished work of every agent waits in one place. Read the changes, tick files, click a line to leave the agent a note, and commit. Nothing is committed without your click.
+- Two agents changing the same file: the sidebar and the pane head say so, with the lines both changed and a message you can send to both.
+- Open ports: see which pane holds a port, open it in the browser, copy its address, or stop the program.
+- An agent in a new worktree: Gembala shows which files the folder lacks, such as `.env`, copies the ones you pick, and starts the agent once it is ready.
+- Codex and Gemini turns have restore points too.
+- A small window shows one pane at a time, with the other names above it. Widen it and your layout is back.
+- A palette search with no match offers to make it a new task or to search the pane's screen.
+- Settings > Tailscale warns before a device's key runs out.
+- Settings > Gembala Mobile: choose per phone whether it may answer or only look, remove every phone at once, and see how many agents phones opened (at most four). A phone not seen for 90 days is removed; you can change that or turn it off.
+- Fixed: a folder could be shown as "not a repo" while Git was only slow to answer.
+- Gembala Mobile, computer side: takes photos sent from the phone (kept at most 24 hours), and shows what you type on the computer in the phone's chat.
+- Settings > Gembala Mobile shows a code to download the phone app once a release has one.
+- Fixed: a message that got stuck before it was sent could be missing from "Needs you".
+- Fixed: the first-run screen showed in the wrong font.
+- The phone app itself is not part of this release.
+
+### Indonesia
+
+- "Cek hasil" di sidebar: kerjaan semua agent yang selesai ngumpul di satu tempat. Lihat perubahannya, centang file, klik barisnya buat ninggalin catatan ke agent, lalu commit. Nggak ada yang di-commit tanpa lu klik.
+- Dua agent ngubah file yang sama: sidebar dan kepala pane ngasih tau, lengkap sama baris yang diubah dua-duanya dan pesan yang bisa dikirim ke dua-duanya.
+- Port yang kebuka: lihat pane mana yang megang port, buka di browser, salin alamatnya, atau berhentiin programnya.
+- Agent di worktree baru: Gembala nunjukin file yang belum ada di foldernya, misalnya `.env`, nyalin yang lu pilih, lalu mulai agent-nya kalau udah siap.
+- Giliran Codex dan Gemini sekarang punya titik balik juga.
+- Jendela kecil nampilin satu pane, nama pane lain ada di atasnya. Lebarin lagi, susunannya balik.
+- Pencarian cepat yang hasilnya kosong nawarin jadi tugas baru atau cari di layar pane.
+- Pengaturan > Tailscale ngingetin sebelum kunci perangkat habis.
+- Pengaturan > Gembala Mobile: atur per HP boleh jawab atau cuma lihat, cabut semua HP sekaligus, dan lihat berapa agent yang dibuka dari HP (paling banyak empat). HP yang 90 hari nggak keliatan dicabut; batasnya bisa diubah atau dimatiin.
+- Dibenerin: folder bisa dibilang "bukan repo" padahal Git-nya cuma lama jawab.
+- Gembala Mobile, sisi komputer: bisa nerima foto dari HP (disimpan paling lama 24 jam), dan yang lu ketik di komputer ikut muncul di obrolan HP.
+- Pengaturan > Gembala Mobile nampilin kode buat unduh app HP begitu ada rilis yang punya app-nya.
+- Dibenerin: pesan yang macet sebelum terkirim bisa nggak muncul di "Butuh lu".
+- Dibenerin: layar pertama tampil pakai huruf yang salah.
+- App HP-nya sendiri belum ikut di rilis ini.
+
 ## 0.1.22
 
 ### English
