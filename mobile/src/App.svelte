@@ -398,15 +398,23 @@
           <div class="card">
             <label class="row"><span class="grow">{t("nt.on")}</span><input type="checkbox" role="switch" checked={nt.on} onchange={(e) => setNotify({ on: e.currentTarget.checked, machines: nt?.machines.length ? nt.machines : net.machines.map((m) => m.id) })} /></label>
             {#if nt.on}
-              {#each ["blocked", "ask", "done", "limit"] as k}
-                <label class="row"><span class="grow">{t(`nt.${k}`)}</span><input type="checkbox" checked={nt.kinds.includes(k)} onchange={() => setNotify({ kinds: flip(nt?.kinds ?? [], k) })} /></label>
-              {/each}
-              {#each net.machines as m (m.id)}
-                <label class="row"><span class="grow">{m.name}</span><input type="checkbox" checked={nt.machines.includes(m.id)} onchange={() => setNotify({ machines: flip(nt?.machines ?? [], m.id) })} /></label>
-              {/each}
-              <label class="row"><span class="grow">{t("nt.hide")}</span><input type="checkbox" role="switch" checked={nt.hide} onchange={(e) => setNotify({ hide: e.currentTarget.checked })} /></label>
+              <label class="row"><span class="grow">{t("nt.hide")}<span class="mute block small">{t("nt.hidesub")}</span></span><input type="checkbox" role="switch" checked={nt.hide} onchange={(e) => setNotify({ hide: e.currentTarget.checked })} /></label>
             {/if}
           </div>
+          {#if nt.on}
+            <h2>{t("nt.when")}</h2>
+            <div class="card">
+              {#each ["blocked", "ask", "done", "limit"] as k}
+                <label class="row"><span class="grow">{t(`nt.${k}`)}</span><input type="checkbox" role="switch" checked={nt.kinds.includes(k)} onchange={() => setNotify({ kinds: flip(nt?.kinds ?? [], k) })} /></label>
+              {/each}
+            </div>
+            <h2>{t("nt.from")}</h2>
+            <div class="card">
+              {#each net.machines as m (m.id)}
+                <label class="row"><span class="grow">{m.name}</span><input type="checkbox" role="switch" checked={nt.machines.includes(m.id)} onchange={() => setNotify({ machines: flip(nt?.machines ?? [], m.id) })} /></label>
+              {/each}
+            </div>
+          {/if}
           <p class="mute">{t(nt.on && !nt.allowed ? "nt.denied" : nt.on ? "nt.sub" : "nt.off")}</p>
         {/if}
         <p class="mute">{t("set.tg")}</p>

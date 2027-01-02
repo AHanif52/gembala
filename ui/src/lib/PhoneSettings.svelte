@@ -117,6 +117,7 @@
   /// a host is Linux: no Tailscale window to open there
   const mac = $derived(isMac && !on);
   const day = (s: number) => new Date(s * 1000).toLocaleDateString(loc(), { day: "numeric", month: "short", year: "numeric" });
+  const when = (s: number) => new Date(s * 1000).toLocaleString(loc(), { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
   /** one path for the whole code: a run of dark modules per row */
   const qr = (rows: string[]) => rows.flatMap((r, y) => [...r.matchAll(/1+/g)].map((m) => `M${m.index} ${y}h${m[0].length}v1h-${m[0].length}z`)).join("");
 
@@ -196,10 +197,15 @@
   <p class="note">{t("set.mob.intro")}</p>
   {#if door?.closed}
     <!-- TECH 79.6, pen 306: shut with `gembala tutup-hp` on the machine; `from` is only what that command said -->
-    <p class="warnbox" role="status">{t(door.closed.from ? "set.mob.closedFrom" : "set.mob.closed", { d: day(door.closed.at), from: door.closed.from })}</p>
-    {#if door.phones.length}
-      <div class="acts all"><button class="mini danger" onclick={() => (dropAsk === "*" ? void dropAll() : (dropAsk = "*"))}>{t(dropAsk === "*" ? "set.mob.dropAllSure" : "set.mob.dropAll", { n: door.phones.length })}</button></div>
-    {/if}
+    <div class="errs shut" role="status">
+      <b>{t("set.mob.closedTitle")}</b>
+      <p>{t(door.closed.from ? "set.mob.closedFrom" : "set.mob.closed", { d: when(door.closed.at), from: door.closed.from })}</p>
+      <small>{t("set.mob.closedHint")}</small>
+      <div class="acts">
+        <button class="mini pri" disabled={door.busy || !ready} onclick={() => act("mobile.on", { on: true })}>{t("set.mob.reopen")}</button>
+        {#if door.phones.length}<button class="mini danger" onclick={() => (dropAsk === "*" ? void dropAll() : (dropAsk = "*"))}>{t(dropAsk === "*" ? "set.mob.dropAllSure" : "set.mob.dropAll", { n: door.phones.length })}</button>{/if}
+      </div>
+    </div>
   {/if}
   <section>
     <div class="row">
@@ -422,8 +428,15 @@
     border-color: var(--line);
     color: var(--muted);
   }
-  .all {
-    margin: 8px 0 18px;
+  .shut {
+    margin: 18px 0;
+    border-color: var(--tx-red);
+  }
+  .shut p {
+    margin: 6px 0;
+  }
+  .shut .acts {
+    margin-top: 10px;
   }
   .qr {
     display: flex;
