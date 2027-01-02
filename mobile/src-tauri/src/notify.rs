@@ -209,8 +209,11 @@ mod sys {
     fn built<'a>(env: &mut JNIEnv<'a>, title: &str, text: &str) -> Result<JObject<'a>> {
         let (ch, t, x) = (env.new_string(CHANNEL)?, env.new_string(title)?, env.new_string(text)?);
         let b = env.new_object("android/app/Notification$Builder", "(Landroid/content/Context;Ljava/lang/String;)V", &[(&ctx()).into(), (&ch).into()])?;
-        let info = env.call_method(ctx(), "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;", &[])?.l()?;
-        let icon = env.get_field(&info, "icon", "I")?.i()?;
+        // the launcher icon would show as a plain white block here: Android keeps only the shape
+        let (name, kind) = (env.new_string("ic_mark")?, env.new_string("drawable")?);
+        let pkg = env.call_method(ctx(), "getPackageName", "()Ljava/lang/String;", &[])?.l()?;
+        let res = env.call_method(ctx(), "getResources", "()Landroid/content/res/Resources;", &[])?.l()?;
+        let icon = env.call_method(&res, "getIdentifier", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I", &[(&name).into(), (&kind).into(), (&pkg).into()])?.i()?;
         let sig = "(Ljava/lang/CharSequence;)Landroid/app/Notification$Builder;";
         env.call_method(&b, "setSmallIcon", "(I)Landroid/app/Notification$Builder;", &[JValue::Int(icon)])?;
         env.call_method(&b, "setContentTitle", sig, &[(&t).into()])?;

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- docs/logo-gelap.svg, the mark alone -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="0.2625" android:scaleY="0.2625" android:translateX="20.4" android:translateY="20.4">
+        <path android:fillColor="#D08A4E" android:fillType="evenOdd" android:pathData="M88 48 H168 A40 40 0 0 1 208 88 V168 A40 40 0 0 1 168 208 H88 A40 40 0 0 1 48 168 V88 A40 40 0 0 1 88 48 Z M101 208 V108 A45 45 0 0 1 191 108 V122 A25 25 0 0 1 141 122 A11 11 0 0 1 163 122 A3 3 0 0 0 169 122 V108 A23 23 0 0 0 123 108 V208 Z" />
+    </group>
+</vector>
