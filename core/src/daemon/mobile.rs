@@ -262,7 +262,9 @@ impl Door {
         if q.len() >= LOG_MAX {
             q.pop_front();
         }
-        q.push_back(json!({"who": who, "text": text, "at": history::now()}));
+        // `n` counts the pane's lines from the first one: `state` carries the newest, so a line is news by itself
+        let n = q.back().and_then(|r| r["n"].as_u64()).unwrap_or(0) + 1;
+        q.push_back(json!({"who": who, "text": text, "at": history::now(), "n": n}));
         q.back_mut().unwrap()
     }
 
@@ -972,6 +974,8 @@ fn state(st: &State, conn: u64, id_l: bool) -> Value {
     // a shell with an agent laid over it is one pane to the user
     let under: Vec<u64> = panes.iter().filter_map(|(_, p)| p.under.as_ref().map(|u| u.0)).collect();
     let titles = telegram::tab_titles();
+    // the newest chat line per pane: a prompt that comes in while the agent keeps working changes nothing else here
+    let said: HashMap<u64, u64> = st.mobile.lock().unwrap().log.iter().map(|(id, q)| (*id, q.back().and_then(|r| r["n"].as_u64()).unwrap_or(0))).collect();
     let rows: Vec<Value> = panes.iter().filter(|(id, _)| !under.contains(id)).map(|(id, p)| {
         let agent = p.agent_name();
         let status = *p.status.lock().unwrap();
@@ -981,7 +985,7 @@ fn state(st: &State, conn: u64, id_l: bool) -> Value {
         json!({
             "id": id, "name": name, "title": title, "ws": *p.workspace.lock().unwrap(), "agent": agent, "status": status,
             "seq": p.status_seq.load(Ordering::Relaxed), "at": history::now().saturating_sub(p.status_at.lock().unwrap().elapsed().as_secs()),
-            "last": last, "structured": p.terminal().is_err(),
+            "last": last, "structured": p.terminal().is_err(), "said": said.get(id).copied().unwrap_or(0),
             "dialog": if status == "blocked" { dialog(st, *id, p, id_l) } else { Value::Null },
         })
     }).collect();

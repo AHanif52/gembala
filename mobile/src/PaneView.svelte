@@ -49,7 +49,7 @@
 
   // refetched when the agent's state moves, so a finished turn shows its answer
   $effect(() => {
-    void [pane.id, pane.status, pane.at, net.up, view];
+    void [pane.id, pane.status, pane.at, pane.said, net.up, view];
     if (!net.up) return;
     if (view === "chat") {
       call("chat", { pane: pane.id }).then((r) => (rows = r)).catch(() => {});

@@ -6047,6 +6047,12 @@ fn tech87_phone_sends_photos() {
     left(4, "hung up");
     p.call("photo", part(8, 0, false, &jpeg(900)));
     assert_eq!(files().len(), 5);
+    // a new line in the chat is news to the phone, also when the pane's status stays what it was
+    let said = |v: &Value| v["panes"].as_array().into_iter().flatten().find(|r| r["id"] == pane).and_then(|r| r["said"].as_u64()).unwrap_or(0);
+    assert!(p.call("send", json!({"pane": pane, "text": "masih di situ?"}))["error"].is_null());
+    let first = said(&p.event("state", |v| said(v) > 0));
+    assert!(p.call("send", json!({"pane": pane, "text": "halo?"}))["error"].is_null());
+    p.event("state", |v| said(v) > first);
     ui.call("mobile.remove", json!({"id": all[0]["id"]}));
     left(2, "taken off");
     assert!(paths.iter().all(|f| f.exists()));
