@@ -1445,6 +1445,11 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
                 return Err("driver_locked");
             }
             let force = p["force"].as_bool() == Some(true);
+            // FR-131: to agents in the middle of their work: typed as soon as the turn ends, like an agent's `--queue`
+            if p["queue"] == true && !matches!(status, "idle" | "done") {
+                queue_user(st, p["to"].as_u64().ok_or("bad_params")?, &to, body)?;
+                return Ok(json!({"result": "queued"}));
+            }
             if status == "blocked" {
                 return Err("target_blocked");
             }

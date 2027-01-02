@@ -1894,6 +1894,11 @@ fn fr131_a_file_two_agents_change_is_named() {
     let p = ui.call("files.shared", json!({"pane": one}))["result"].clone();
     assert!(p["files"][0]["diff"].as_str().unwrap().contains("+satu 0") && p["files"][0]["lines"] == 47, "{p}");
 
+    // the user's message to both waits for the turn to end; without `queue` a busy agent still refuses
+    let say = |ui: &mut Cli, queue: bool| ui.call("msg.send", json!({"to": two, "body": "Baca ulang a.txt", "queue": queue}));
+    assert_eq!(say(&mut ui, false)["error"]["code"], "target_busy");
+    assert_eq!(say(&mut ui, true)["result"]["result"], "queued");
+
     // muted until both turns end; the other file stays
     ui.call("files.mute", json!({"pane": two, "path": "a.txt"}));
     until(&mut ui, "muted", 2, &|r| r[0]["files"].as_array().is_some_and(|f| f.len() == 1 && f[0]["path"] == "b.txt"));

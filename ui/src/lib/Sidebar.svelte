@@ -20,7 +20,7 @@
 
   let {
     wss = $bindable(), editing = $bindable(), updOpen = $bindable(),
-    at, meta, hosts, hostGroups, hostState, hostTry, hostUpd, hostEdit = $bindable(), runs, needList, order, rtabs, showKey, previews, showPreview, labels, loads, ports, loadOpen, dragging,
+    at, meta, hosts, hostGroups, hostState, hostTry, hostUpd, hostEdit = $bindable(), runs, needList, order, rtabs, showKey, previews, showPreview, labels, loads, ports, shared, loadOpen, dragging,
     latestHelper, helperTip, asking, mdPane, simple, full, now, upd, updNew, appVer, width, foot, fn, compact = false, show, needOnly = $bindable(false),
   }: {
     wss: Ws[];
@@ -43,6 +43,7 @@
     showPreview: boolean;
     labels: Record<number, string>; // FR-69: what the agent says it is doing
     ports: Record<number, Port[]>; // FR-134: by pane
+    shared: Record<number, unknown[]>; // FR-131: files another working agent changed too, by pane
     loads: Record<string, Load>; // CPU and memory per machine ("" = this Mac); empty in Sederhana
     loadOpen: string | null; // whose load card is open
     dragging: { kind: "tab" | "ws"; wi: number; ti: number; over: { wi: number; ti: number }; line: { top: number; left: number; width: number } } | null;
@@ -151,6 +152,7 @@
               onpointerdown={(e) => e.stopPropagation()} ondblclick={(e) => e.stopPropagation()} onclick={show} onkeydown={(e) => (e.key === "Enter" || e.key === " ") && show(e)}><Icon name="globe" size={11} />{portText(mine)}</span>
           {/if}
         {/if}
+        {#if ps.some((x) => shared[x])}<span class="away both" role="img" title={tt("share.row")} aria-label={tt("share.row")}><Icon name="files" size={12} /></span>{/if}
         <span class="end">
           {#if !sp}{@render status(rowEnd(p))}{/if}
           {#if card && o.key && !simple}<span class="key">{o.key}</span>{/if}
@@ -325,6 +327,7 @@
                         <AgentBox agent={pa} dot={boxDot(p, ownerDot(asDot(stat(p)), w.tabs.filter((x) => x.parent === t.id && x.opener === p).map(helperDot)))} off={paneCut(p)} />
                         <span class="names"><span class="name"><b>{name}</b></span>{#if !simple}<span class="code">{meta[p]?.name}</span>{/if}</span>
                         {#if subs}<span class="away" title={ttn("rel.subagents", subs)}><Icon name="bot" />{subs}</span>{/if}
+                        {#if shared[p]}<span class="away both" role="img" title={tt("share.row")} aria-label={tt("share.row")}><Icon name="files" size={12} /></span>{/if}
                         <span class="end">{@render status(rowEnd(p))}</span>
                       </span>
                     </button>
@@ -898,6 +901,7 @@
   }
   .st.blocked { color: var(--tx-amber); }
   .st.approve { color: var(--tx-purple); }
+  .away.both { color: var(--tx-amber); }
   .st.done { color: var(--tx-green); }
   .st.working { color: var(--tx-blue); }
   .st.stuck { color: var(--tx-red); }

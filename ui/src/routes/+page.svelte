@@ -14,6 +14,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { loadOf, portText, sum, type Load, type Port, type Stats, type Use } from "$lib/load";
   import LoadCard from "$lib/LoadCard.svelte";
   import PortList from "$lib/PortList.svelte";
+  import SharedFiles from "$lib/SharedFiles.svelte";
+  import { byPane, spans, type Shared } from "$lib/shared";
   import SideRail from "$lib/SideRail.svelte";
   import Icon, { type IconName } from "$lib/Icon.svelte";
   import Changes from "$lib/Changes.svelte";
@@ -1597,7 +1599,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
 
   async function openChanges(pane: number) {
-    mdPanel = null; folderPanel = null;
+    mdPanel = null; folderPanel = null; sharePane = null;
     if (changes) return void (changes = null);
     loadChanges(pane);
   }
@@ -1610,7 +1612,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       return;
     }
     panelW = Math.min(innerWidth * 0.7, Math.max(panelW, 620));
-    changes = null; drawer = false; mdRaw = false;
+    changes = null; drawer = false; mdRaw = false; sharePane = null;
     mdPanel = { pane, path };
   }
 
@@ -1618,7 +1620,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (folderPanel?.pane === pane && !mdPanel) return void (folderPanel = null);
     if (mdPanel && !canSwitch(mdDirty)) return; // unsaved Markdown stays in front; its own question handles leaving
     panelW = Math.min(innerWidth * 0.7, Math.max(panelW, 560));
-    changes = null; drawer = false; mdPanel = null; mdRaw = false; mdEditing = false;
+    changes = null; drawer = false; mdPanel = null; mdRaw = false; mdEditing = false; sharePane = null;
     folderPanel = { pane, dir: null };
   }
 
@@ -3221,6 +3223,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       // switched off while it was still connecting
       if (hosts.find((x) => x.name === h.name)?.off) return void invoke("host_disconnect", { name: h.name }).catch(() => {});
       hostState[h.name] = "ok";
+      loadShared(h.name);
       delete hostTry[h.name];
       hostVer[h.name] = String((await call("daemon.info", {}, h.name).catch(() => null))?.daemon ?? "");
       tgHosts[h.name] = await call("telegram.status", {}, h.name).catch(() => null);
@@ -3344,6 +3347,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
   /// FR-114: ssh dropped. The panes keep running on the host; tries again by itself (poll), or now from the card.
   function hostLost(name: string) {
+    sharedAll = { ...sharedAll, [name]: {} };
     if (!hosts.some((h) => h.name === name) || hostState[name] === "off") return;
     hostState[name] = "lost";
     hostTry[name] = { n: 0, at: Date.now() + retryIn(0) * 1000, why: hostTry[name]?.why ?? "" };
@@ -3872,6 +3876,32 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let appUse = $state<Use>({ cpu: null, rss: 0 }); // Gembala's own window: only read while the card of this Mac is open
   let rawStats: Record<string, Stats> = {};
   const meters = $derived(sidebar && !simple);
+  // FR-131 (TECH 84.2): files two working agents both changed, per machine; the daemon tells every change
+  let sharedAll = $state.raw<Shared>({});
+  const shared = $derived(byPane(sharedAll));
+  let sharePane = $state<number | null>(null); // whose panel (pen 319) is open
+  const loadShared = (host = "") =>
+    call("files.shared", {}, host || undefined)
+      .then((r) => (sharedAll = { ...sharedAll, [host]: Object.fromEntries((r?.roots ?? []).map((x: any) => [x.root, x.files])) }))
+      .catch(() => {}); // an older daemon doesn't know it
+  const shareName = (p: number) => labels[p] || paneLabel(p);
+  function openShared(pane: number) {
+    if (mdPanel && !canSwitch(mdDirty)) return; // unsaved Markdown stays in front, as in toggleFolder
+    panelW = Math.min(innerWidth * 0.7, Math.max(panelW, 460));
+    changes = null; drawer = false; mdPanel = null; mdRaw = false; mdEditing = false; folderPanel = null;
+    sharePane = pane;
+  }
+  const muteShared = (pane: number, path: string) => call("files.mute", { pane, path }).catch((e) => say(errText(e)));
+  /// both get the same text through their queue; an agent at work reads it when its turn ends
+  async function tellShared(to: number[], body: string): Promise<string> {
+    const errs = await Promise.all(to.map((p) => call("msg.send", { to: p, body, queue: true }).then(() => "", (e) => errText(e))));
+    refreshMsgs();
+    const bad = to.filter((_, i) => errs[i]);
+    if (bad.length) return tt("share.sendFail", { names: bad.map(shareName).join(", "), why: errs.find(Boolean) ?? "" });
+    say(tt("share.sent"));
+    return "";
+  }
+
   // FR-134: open ports per machine, read in the same round, also without a sidebar (the pane head shows them)
   let portsOn = $state.raw<Record<string, Port[]>>({});
   const ports = $derived.by(() => {
@@ -4076,8 +4106,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         syncHold(payload.params.pane, meta[payload.params.pane]?.limit ?? null, payload.params.login?.step ?? null);
         if (payload.params.login) notice(payload.params.pane, "failed");
       }
+      if (payload.event === "files.shared") {
+        const host = payload.host && payload.host !== "local" ? payload.host : "";
+        sharedAll = { ...sharedAll, [host]: { ...sharedAll[host], [payload.params.root]: payload.params.files } };
+      }
       // the daemon skipped events while this window's queue was full: reload what the events carry
       if (payload.event === "resync") {
+        loadShared(payload.host && payload.host !== "local" ? payload.host : "");
         refreshMsgs().then(sweep);
         call("telegram.status").then((r) => (tg = r ?? { state: "off" })).catch(() => {});
         call("usage.list").then((r) => (usageRows = Array.isArray(r?.rows) ? r.rows : [])).catch(() => {});
@@ -4090,6 +4125,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     // an older daemon has no telegram.* (unknown_method): stays off
     call("telegram.status").then((r) => (tg = r ?? { state: "off" })).catch(() => {});
     call("usage.list").then((r) => (usageRows = Array.isArray(r?.rows) ? r.rows : [])).catch(() => {});
+    loadShared();
     // an older daemon has no update.* either: no update badge
     call("update.status").then((r) => (upd = r)).catch(() => {});
     getVersion().then((v) => (appVer = v)).catch(() => {});
@@ -4245,7 +4281,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 {/if}
 {#if sidebar}
   <Sidebar bind:wss bind:editing bind:updOpen bind:hostEdit {at} {meta} {hosts} {hostGroups} {hostState} {hostTry} {hostUpd} {runs} {needList} {order} {rtabs} {showKey}
-    {previews} showPreview={!!ui.sidebar_preview} {labels} {loads} {ports} {loadOpen} {dragging} {latestHelper} {helperTip} asking={!!(confirm || picker || askMode || linkAsk)}
+    {previews} showPreview={!!ui.sidebar_preview} {labels} {loads} {ports} {shared} {loadOpen} {dragging} {latestHelper} {helperTip} asking={!!(confirm || picker || askMode || linkAsk)}
     mdPane={mdPanel && mdDirty ? mdPanel.pane : null} {simple} full={fullscreen} {now} {upd} {updNew} {appVer} width={sideWidth} foot={sideFoot} fn={sideFn}
     compact={sideSize === "compact"} show={sideShow} bind:needOnly />
   {#if loadOpen !== null && loads[loadOpen]}
@@ -4433,6 +4469,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 <AgentBox agent={paneAgent(pane)} dot={paneAgent(pane) || stText(hs) ? boxDot(pane, asDot(hs)) : ""} big={!slim} />
                 <span class="hname"><b>{task || paneLabel(pane)}</b>{#if !slim}<small>{[task ? paneLabel(pane) : "", acctOf(pane)].filter(Boolean).join(", ")}</small>{/if}</span>
                 {#if ports[pane]}<button class="portchip" title={tt("port.title")} aria-label="{tt("port.title")}: {portText(ports[pane])}" onclick={(e) => openPorts(pane, e)}><Icon name="globe" size={11} />{portText(ports[pane])}</button>{/if}
+                {#if shared[pane]}<button class="portchip both" title={tt("share.chipTip")} onclick={() => openShared(pane)}><Icon name="files" size={11} />{tt("share.chip", { n: shared[pane].length })}</button>{/if}
                 {#if stText(hs)}<span class="st {hs}">{paneStatusText(pane)}</span>{/if}
                 <!-- FR-27: token saver on for this pane (read, test log, artifacts are reduced) -->
                 {#if meta[pane]?.saver}<span class="hsaver" title={tt("pane.saverTip")}>{tt("pane.saver")}</span>{/if}
@@ -4821,6 +4858,27 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
               </div>
             {/if}
           {/if}
+          {#if shared[pane] && sharePane !== pane && stat(pane) !== "blocked" && !cardsFor(pane).length && !closesFor(pane).length && !asleep[pane] && !dead[pane]}
+            <!-- FR-131 (pen 318): above the agent's own input box, takes no focus; anything that waits for the user goes first -->
+            {@const f = shared[pane][0]}
+            {@const other = f.who.find((c) => c.pane !== pane)}
+            <div class="cards calm">
+              <div class="card both" role="status">
+                <span class="bico"><Icon name="files" size={16} /></span>
+                <div class="btxt">
+                  <b>{tt(other?.sure === false ? "share.cardGuess" : "share.card", { name: other ? shareName(other.pane) : "" })}</b>
+                  <code>{f.path}</code>
+                  <span>{f.overlap.length ? tt("share.lines", { lines: spans(f.overlap, tt("share.to")) }) : tt(f.who.some((c) => !c.ranges.length) ? "share.unknown" : "share.calm")}{#if shared[pane].length > 1}{" "}{ttn("share.more", shared[pane].length - 1)}{/if}</span>
+                  <span class="acts">
+                    <button class="mini pri" onclick={() => openShared(pane)}><Icon name="send" size={13} />{tt("share.tell")}</button>
+                    <button class="mini look" onclick={() => openShared(pane)}>{tt("share.look")}</button>
+                    <span class="grow"></span>
+                    <button class="mini" onclick={() => muteShared(pane, f.path)}>{tt("share.mute")}</button>
+                  </span>
+                </div>
+              </div>
+            </div>
+          {/if}
           {#if cardsFor(pane).length || closesFor(pane).length}
           <!-- FR-98 bug, FR-99 P2: one stack per pane. The front card is whole (the longest waiting, unless "Lihat" picked
                another); the rest fold to a line with its summary, so two waiting cards never hide each other. -->
@@ -5076,6 +5134,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       act={changes.act ?? null} onact={askFiles} onactdo={doFiles} onactcancel={() => changes && (changes.act = null)}
       onreload={() => changes && loadChanges(changes.pane)} onmd={(path: string) => changes && openMd(changes.pane, path)} onclose={() => (changes = null)}
       host={hostOf(changes.pane) ? hostName(changes.pane) : ""} cut={paneCut(changes.pane)} />
+  {/if}
+  {#if sharePane !== null && !dead[sharePane] && !mdPanel && !folderPanel && !changes}
+    {@const sp = sharePane}
+    <SharedFiles pane={sp} rev={shared[sp]} branch={meta[sp]?.git?.branch ?? ""} width={panelW} {now} nameOf={shareName} agentOf={paneAgent} {ago}
+      onmute={(path) => muteShared(sp, path)} onsplit={() => ((sharePane = null), jumpTo(sp), openWorktree())} onsend={tellShared} onclose={() => (sharePane = null)} />
   {/if}
   {#if mdPanel}
     <MdPanel pane={mdPanel.pane} path={mdPanel.path} width={mdEditing ? Math.min(innerWidth * 0.7, 900) : panelW} raw={mdRaw} switchAsk={mdSwitchAsk} onswitch={(choice: "save" | "discard" | "cancel", save: () => Promise<boolean>, discard: () => void) => resolveMdSwitch(choice, save, discard)} onmode={(edit: boolean) => (mdEditing = edit)} onraw={() => (mdRaw = !mdRaw)} ondirty={(dirty: boolean) => (mdDirty = dirty)} onopen={(path: string) => openMd(mdPanel!.pane, path)} onsend={() => mdPanel && attach(mdPanel.pane, [mdPanel.path], true)} onclose={() => ((mdPanel = null), (mdRaw = false), (mdEditing = false))} />
@@ -6754,6 +6817,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     font: inherit;
     cursor: pointer;
   }
+  .portchip.both {
+    border-color: color-mix(in srgb, var(--dot-amber) 50%, transparent);
+    background: none;
+    color: var(--tx-amber);
+  }
   .portchip:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 1px;
@@ -7154,6 +7222,17 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     color: var(--fg);
     font: 13px system-ui, -apple-system, sans-serif;
   }
+  /* FR-131: news, not a question: gray, and it leaves the agent's input box and footer free */
+  .cards.calm { bottom: 128px; pointer-events: none; }
+  .card.both { flex-direction: row; gap: 12px; padding: 14px; border-color: var(--btn-line); border-radius: 10px; pointer-events: auto; }
+  .card.both .bico { flex: none; color: var(--tx-amber); }
+  .card.both .btxt { display: flex; flex: 1; flex-direction: column; gap: 5px; min-width: 0; }
+  .card.both .btxt > b { font-size: 14px; }
+  .card.both code { overflow-wrap: anywhere; font: 12px "SF Mono", Menlo, monospace; }
+  .card.both .btxt > span:not(.acts) { color: var(--muted); }
+  .card.both .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+  .card.both .mini { display: inline-flex; align-items: center; gap: 6px; }
+  .cards .card.both .mini.look { border-color: var(--btn-line); background: var(--btn); }
   .card.limit { border-color: var(--dot-amber); background: color-mix(in srgb, var(--tx-amber) 5%, var(--card)); }
   .card.limit .chead { display: flex; align-items: center; gap: 8px; }
   .card.limit > small { color: var(--muted); }
