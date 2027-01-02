@@ -4309,7 +4309,8 @@ fn host_console_kode_dan_hak() {
     let code = on["code"].as_str().unwrap().to_string();
     assert_eq!(code.split(' ').count(), 6);
     let file = std::fs::read_to_string(dir.join("cfg/console.json")).unwrap();
-    assert!(!file.contains(code.split(' ').next().unwrap()) && !on["status"].to_string().contains(&code), "{file}");
+    // the whole code: a single word of it can be "name" or "salt", which the file has as its own field names
+    assert!(!file.contains(&code) && !on["status"].to_string().contains(&code), "{file}");
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(dir.join("cfg/console.json")).unwrap().permissions()) & 0o777, 0o600);
     // asking without a code is not a try
     for _ in 0..7 {
