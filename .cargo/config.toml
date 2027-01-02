@@ -1,0 +1,5 @@
+# The daemon tests each start a daemon, shells, and the real agent CLIs (`agents.detect` runs seven `--version`s in a login
+# shell, 10 s at most). One test per core pushed a 10-core Mac past a load of 100, and ten of them ran out of time.
+# A value already in the environment wins.
+[env]
+RUST_TEST_THREADS = "4"

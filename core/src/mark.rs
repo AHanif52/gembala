@@ -97,7 +97,7 @@ impl MarkFilter {
             i = next;
         }
         // a read cut between the two bytes of U+009D
-        if data.last() == Some(&0xc2) {
+        if i < data.len() && data.last() == Some(&0xc2) {
             self.carry = vec![0xc2];
             out.extend_from_slice(&data[i..data.len() - 1]);
             return out;
@@ -201,5 +201,34 @@ mod tests {
         big.extend(std::iter::repeat_n(b'a', MAX_OSC));
         let out = run(&[&big, b"tail"]);
         assert!(!out.contains('\x1b') && out.ends_with("tail"));
+    }
+
+    #[test]
+    fn long_open_osc_keeps_its_last_byte() {
+        for prefix in PREFIXES {
+            for last in [b'a', 0xc2u8] {
+                let big = [prefix, &[b'a'; MAX_OSC], &[last]].concat();
+                let mut f = MarkFilter::new("n0nce");
+                let out = [f.feed(&big), f.feed(b"tail")].concat();
+                // everything behind the ESC arrives once, in order: the last byte is neither lost nor held and sent again
+                assert!(out.ends_with(&[&big[1..], b"tail"].concat()), "{last:x}");
+                assert_eq!(out.iter().filter(|&&c| c == 0xc2).count(), usize::from(last == 0xc2));
+            }
+        }
+    }
+
+    // pieces of markers, C1 bytes and filler cut over reads (fixed seed, the same run every time): the filter never panics
+    #[test]
+    fn any_bytes_in_any_cut() {
+        let parts: [&[u8]; 12] = [b"\x1b", b"\x1b]777;", b"\x1b]133;", b"gembala;", b"777;", b"\xc2", b"\x9d", b"\x07", b"\\", b"a", &[b'x'; 4090], &[b'y'; 4096]];
+        let mut r = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: usize| { r ^= r << 13; r ^= r >> 7; r ^= r << 17; (r % n as u64) as usize };
+        for _ in 0..20_000 {
+            let mut f = MarkFilter::new("n0nce");
+            for _ in 0..next(6) + 1 {
+                let read: Vec<u8> = (0..next(5)).flat_map(|_| parts[next(parts.len())].to_vec()).collect();
+                f.feed(&read);
+            }
+        }
     }
 }

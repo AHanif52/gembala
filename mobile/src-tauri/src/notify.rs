@@ -12,7 +12,8 @@ use tauri::AppHandle;
 static GEN: AtomicU64 = AtomicU64::new(0);
 /// the daemon hangs up a notice connection after 10 quiet minutes
 const PING: Duration = Duration::from_secs(240);
-const KINDS: [&str; 3] = ["blocked", "ask", "done"];
+/// pen A309: the last one starts off
+const KINDS: [&str; 4] = ["blocked", "ask", "done", "limit"];
 
 fn file(app: &AppHandle) -> Option<std::path::PathBuf> {
     Some(crate::dir(app).ok()?.join("notify.json"))
@@ -25,7 +26,7 @@ pub fn get(app: &AppHandle) -> Value {
     json!({
         "on": v["on"] == true,
         "machines": list("machines"),
-        "kinds": if v["kinds"].is_array() { list("kinds").into_iter().filter(|k| KINDS.contains(&k.as_str())).collect() } else { KINDS.map(String::from).to_vec() },
+        "kinds": if v["kinds"].is_array() { list("kinds").into_iter().filter(|k| KINDS.contains(&k.as_str())).collect::<Vec<_>>() } else { KINDS[..3].iter().map(|k| k.to_string()).collect() },
         // hidden on the lock screen unless the user said otherwise
         "hide": v["hide"] != false,
         "lang": if v["lang"] == "en" { "en" } else { "id" },
@@ -103,19 +104,26 @@ fn watch(app: &AppHandle, m: &Value, cfg: &Value, me: u64) -> Option<()> {
         let p = &v["params"];
         let pane = p["pane"].as_u64().unwrap_or(0);
         if v["event"] == "notice" {
-            let (title, text, public) = words(p, machine, cfg["lang"] == "id");
-            if sys::show(&format!("{tag}:{pane}"), pane, &title, &text, (cfg["hide"] != false).then_some(public.as_str())) {
+            let id = cfg["lang"] == "id";
+            let (title, text, public) = words(p, machine, id);
+            if sys::show(&slot(tag, pane, p["kind"] == "limit"), pane, &title, &text, (cfg["hide"] != false).then_some((public.as_str(), unlock(p, id)))) {
                 // only a notice that is really on the screen stops the bot's message
                 l.tx.send(&mut s, &json!({"method": "notice_ok", "params": {"n": p["n"]}}).to_string()).ok()?;
             }
         } else if v["event"] == "notice_gone" {
-            sys::gone(&format!("{tag}:{pane}"));
+            sys::gone(&slot(tag, pane, false));
         }
     }
     Some(())
 }
 
-/// The notice the user tapped, once: `"<machine id>:<pane>"`
+/// The notice's place in the tray: a new one replaces the one in its place. A limit has its own, because the permission
+/// notice of the same pane is taken back at the same moment (`notice_gone`), in either order.
+fn slot(machine: &str, pane: u64, limit: bool) -> String {
+    format!("{machine}:{pane}{}", if limit { ":limit" } else { "" })
+}
+
+/// The notice the user tapped, once: its `slot`, so `"<machine id>:<pane>"` first
 pub fn take() -> Option<String> {
     sys::take()
 }
@@ -128,14 +136,34 @@ fn words(p: &Value, machine: &str, id: bool) -> (String, String, String) {
         ("ask", true) => "nanya",
         ("ask", false) => "has a question",
         ("done", true) => "selesai",
+        ("limit", true) => "kena limit",
         (_, true) => "ada kabar",
         ("done", false) => "is done",
+        ("limit", false) => "hit its limit",
         (_, false) => "has news",
     };
+    // the machine sends when the limit lifts; the hour is written in this phone's own clock
+    let back = p["reset_at"].as_i64().and_then(clock).map(|c| if id { format!("Bisa lagi jam {c}") } else { format!("Back at {c}") });
     let clean = |s: &str, n: usize| s.chars().filter(|c| !c.is_control()).take(n).collect::<String>();
     let name = clean(p["name"].as_str().unwrap_or("agent"), 60);
     let public = format!("{name} {kind}");
-    (format!("{public} · {}", clean(machine, 40)), clean(p["text"].as_str().unwrap_or_default(), 200), public)
+    (format!("{public} · {}", clean(machine, 40)), back.unwrap_or_else(|| clean(p["text"].as_str().unwrap_or_default(), 200)), public)
+}
+
+/// Pen A308: the lock screen's second line says what unlocking gives, never the content itself
+fn unlock(p: &Value, id: bool) -> &'static str {
+    match (p["kind"].as_str(), id) {
+        (Some("blocked" | "ask"), true) => "Buka kunci HP buat lihat isinya dan jawab.",
+        (Some("blocked" | "ask"), false) => "Unlock to see it and answer.",
+        (_, true) => "Buka kunci HP buat lihat isinya.",
+        (_, false) => "Unlock to see it.",
+    }
+}
+
+/// `HH:MM` in the phone's time zone
+fn clock(at: i64) -> Option<String> {
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    (!unsafe { libc::localtime_r(&(at as libc::time_t), &mut tm) }.is_null()).then(|| format!("{:02}:{:02}", tm.tm_hour, tm.tm_min))
 }
 
 #[cfg(target_os = "android")]
@@ -192,7 +220,7 @@ mod sys {
     }
 
     /// True = handed to the system with the permission in place
-    pub fn show(tag: &str, pane: u64, title: &str, text: &str, public: Option<&str>) -> bool {
+    pub fn show(tag: &str, pane: u64, title: &str, text: &str, public: Option<(&str, &str)>) -> bool {
         if !allowed() {
             return false;
         }
@@ -203,9 +231,9 @@ mod sys {
             let ch = env.new_object("android/app/NotificationChannel", "(Ljava/lang/String;Ljava/lang/CharSequence;I)V", &[(&id).into(), (&name).into(), JValue::Int(4)])?;
             env.call_method(&nm, "createNotificationChannel", "(Landroid/app/NotificationChannel;)V", &[(&ch).into()])?;
             let b = built(env, title, text)?;
-            if let Some(p) = public {
+            if let Some((p, sub)) = public {
                 // 0 = VISIBILITY_PRIVATE: the lock screen shows the public version only
-                let pb = built(env, p, "")?;
+                let pb = built(env, p, sub)?;
                 let pn = env.call_method(&pb, "build", "()Landroid/app/Notification;", &[])?.l()?;
                 env.call_method(&b, "setVisibility", "(I)Landroid/app/Notification$Builder;", &[JValue::Int(0)])?;
                 env.call_method(&b, "setPublicVersion", "(Landroid/app/Notification;)Landroid/app/Notification$Builder;", &[(&pn).into()])?;
@@ -283,7 +311,7 @@ mod sys {
         false
     }
     pub fn ask() {}
-    pub fn show(_: &str, _: u64, _: &str, _: &str, _: Option<&str>) -> bool {
+    pub fn show(_: &str, _: u64, _: &str, _: &str, _: Option<(&str, &str)>) -> bool {
         false
     }
     pub fn take() -> Option<String> {
@@ -298,11 +326,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn taking_back_a_permission_notice_leaves_the_limit_notice() {
+        assert_ne!(slot("m1", 3, true), slot("m1", 3, false));
+        // the page reads machine and pane from the front of it
+        assert_eq!(slot("m1", 3, true).split(':').take(2).collect::<Vec<_>>(), ["m1", "3"]);
+    }
+
+    #[test]
     fn the_lock_screen_line_never_carries_the_content() {
         let p = json!({"kind": "blocked", "name": "codex-1\n", "text": "rm -rf build\nsecret"});
         let (title, text, public) = words(&p, "vps-singapura", true);
         assert_eq!((title.as_str(), text.as_str(), public.as_str()), ("codex-1 butuh izin · vps-singapura", "rm -rf buildsecret", "codex-1 butuh izin"));
+        assert_eq!((unlock(&p, true), unlock(&json!({"kind": "done"}), false)), ("Buka kunci HP buat lihat isinya dan jawab.", "Unlock to see it."));
         assert_eq!(words(&json!({"kind": "done", "name": "claude-2", "text": "3 file"}), "mac", false).2, "claude-2 is done");
         assert_eq!(words(&json!({"kind": "lain"}), "mac", true).2, "agent ada kabar");
+        let (title, text, _) = words(&json!({"kind": "limit", "name": "claude-1", "text": "", "reset_at": 1_798_830_000}), "vps", false);
+        assert_eq!(title, "claude-1 hit its limit · vps");
+        assert!(text.starts_with("Back at ") && text.len() == 13 && text.as_bytes()[10] == b':', "{text}");
+        assert_eq!(words(&json!({"kind": "limit", "name": "claude-1", "text": "", "reset_at": null}), "vps", true).1, "");
     }
 }

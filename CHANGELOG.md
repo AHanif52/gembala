@@ -2,6 +2,28 @@
 
 `scripts/rilis.sh` puts the section of the version being released on its GitHub release page.
 
+## 0.1.22
+
+### English
+
+- Fixed: certain malformed terminal output could stop Gembala together with every pane. Please update this app and the machines it connects to.
+- Settings > General: "Mac stays awake while an agent works", off by default. It lets go 10 minutes after the last agent goes quiet, and on battery the Mac sleeps as usual unless you allow it.
+- Settings > Processes: panes go by their tab title, the total reads in GB next to what the Mac has in use, and pointing at the memory bar shows a pane's memory and CPU.
+- Settings > Gembala Mobile: a phone paired with one machine can be added to your other machines without another scan.
+- On a machine, `gembala tutup-hp` shuts its phone door at once. It opens again only from the app.
+- On a machine, `gembala pairs reset` forgets every Mac and phone when the only trusted Mac is gone. It asks for the machine's name first, and its panes stop.
+- Gembala Mobile, computer side: notices on Android without Telegram, the folder of a new chat, and who holds the memory when a machine is full. The phone app itself is not part of this release.
+
+### Indonesia
+
+- Dibenerin: keluaran terminal tertentu yang rusak bisa ngeberhentiin Gembala bareng semua pane. Tolong update app ini dan mesin yang disambungin.
+- Pengaturan > Umum: "Mac tetap bangun selama ada agent kerja", bawaannya mati. Dilepas 10 menit sesudah agent terakhir diam, dan kalau pakai baterai Mac tetap tidur seperti biasa kecuali lu izinin.
+- Pengaturan > Proses: pane disebut pakai judul tabnya, totalnya dalam GB di samping yang kepakai di Mac, dan arahin kursor ke batang memori buat lihat RAM dan CPU satu pane.
+- Pengaturan > Gembala Mobile: HP yang udah disandingkan ke satu mesin bisa ditambahin ke mesin lain tanpa scan lagi.
+- Di mesin, `gembala tutup-hp` langsung nutup pintu HP-nya. Dibuka lagi cuma dari app.
+- Di mesin, `gembala pairs reset` ngelupain semua Mac dan HP kalau satu-satunya Mac yang dipercaya hilang. Nama mesinnya diminta dulu, dan pane di sana berhenti.
+- Gembala Mobile, sisi komputer: kabar di Android tanpa Telegram, folder obrolan baru, dan siapa yang makan memori waktu mesinnya penuh. App HP-nya sendiri belum ikut di rilis ini.
+
 ## 0.1.21
 
 ### English
