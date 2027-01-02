@@ -93,3 +93,20 @@ mod imp {
 #[cfg(target_os = "android")]
 pub(crate) use imp::with;
 pub use imp::{open, seal};
+
+/// KeyguardManager.isDeviceSecure
+#[cfg(target_os = "android")]
+pub fn has_lock() -> Option<bool> {
+    use jni::objects::JObject;
+    with(|env| {
+        let ctx = unsafe { JObject::from_raw(ndk_context::android_context().context().cast()) };
+        let name = env.new_string("keyguard")?;
+        let m = env.call_method(&ctx, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[(&name).into()])?.l()?;
+        env.call_method(&m, "isDeviceSecure", "()Z", &[])?.z()
+    })
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn has_lock() -> Option<bool> {
+    None
+}

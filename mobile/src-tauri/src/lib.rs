@@ -193,6 +193,12 @@ fn open_tailscale() -> bool {
     vpn::open_tailscale()
 }
 
+/// TECH 85.2: is there a PIN, pattern or fingerprint on this phone? None = the system did not say
+#[tauri::command(async)]
+fn has_lock() -> Option<bool> {
+    vault::has_lock()
+}
+
 /// TECH 79.8: notices on this phone; see `notify`
 #[tauri::command(async)]
 fn notify_get(app: AppHandle) -> Value {
@@ -219,7 +225,7 @@ pub fn run() {
         notify::start(app.handle());
         Ok(())
     });
-    b.invoke_handler(tauri::generate_handler![machines, pair, connect, send, hang_up, forget, vpn, open_tailscale, notify_get, notify_set, notify_take])
+    b.invoke_handler(tauri::generate_handler![machines, pair, connect, send, hang_up, forget, vpn, open_tailscale, has_lock, notify_get, notify_set, notify_take])
         .run(tauri::generate_context!())
         .expect("error while running Gembala Mobile");
 }
