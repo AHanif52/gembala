@@ -7,6 +7,7 @@ mod config;
 mod console;
 mod daemon;
 mod diag;
+mod edit;
 mod git;
 mod grid;
 mod harness;
@@ -179,7 +180,14 @@ fn hook(args: &[String]) -> ExitCode {
     if agent == "claude" || payload == "-" {
         use std::io::Read;
         payload.clear();
-        let _ = std::io::stdin().take(64 * 1024).read_to_string(&mut payload);
+        // an edit's input holds the whole file, more than once (FR-131); the other events stay small
+        let max = if agent == "claude" && event == "tool" { 8 << 20 } else { 64 * 1024 };
+        let _ = std::io::stdin().take(max).read_to_string(&mut payload);
+    }
+    // FR-131: OpenCode's and Oh My Pi's plugins name the edited file; nothing else changes
+    if event == "edit" && matches!(agent.as_str(), "opencode" | "omp") {
+        send_hook(&[("file.edit", serde_json::json!({"path": payload}))]);
+        return ExitCode::SUCCESS;
     }
     let Some(status) = profile::hook_status(agent, event, &payload) else { return ExitCode::SUCCESS };
     // FR-66: last message of a Codex turn; the daemon only uses it when a message is waiting for a reply
@@ -190,7 +198,8 @@ fn hook(args: &[String]) -> ExitCode {
         .and_then(|v| v["last-assistant-message"].as_str().map(|m| m.chars().take(4000).collect::<String>()))
         .filter(|m| !m.trim().is_empty());
     // FR-68: session id for exact resume (Codex `thread-id` in the notify payload, OpenCode `sessionID` from the plugin)
-    let json = || serde_json::from_str::<serde_json::Value>(&payload).unwrap_or_default();
+    let parsed = serde_json::from_str::<serde_json::Value>(&payload).unwrap_or_default();
+    let json = || &parsed;
     let session = match agent.as_str() {
         "codex" => json()["thread-id"].as_str().map(String::from),
         "opencode" => Some(payload.trim().to_string()).filter(|p| !p.is_empty()),
@@ -204,21 +213,30 @@ fn hook(args: &[String]) -> ExitCode {
     // FR-80: the turn's last answer for the Telegram "done" message, from the hook input itself (see `hook_last`)
     let last = profile::hook_last(agent, &payload);
     let dir = std::env::var("CLAUDE_CONFIG_DIR").ok().filter(|_| agent == "claude");
-    let Some(sock) = std::env::var_os("GEMBALA_SOCKET") else { return ExitCode::SUCCESS };
+    let mut calls = vec![("hook", serde_json::json!({"status": status, "reply": reply, "last": last, "agent": agent, "session": session, "source": source, "dir": dir, "limit": limit}))];
+    calls.extend(edit::claude(&parsed).filter(|_| agent == "claude").map(|e| ("file.edit", e)));
+    send_hook(&calls);
+    ExitCode::SUCCESS
+}
+
+/// The daemon may be gone or slow: each answer is waited for at most a second, and nothing is reported back
+fn send_hook(calls: &[(&str, serde_json::Value)]) {
+    use std::io::{BufRead, BufReader};
+    let Some(sock) = std::env::var_os("GEMBALA_SOCKET") else { return };
     let send = || -> std::io::Result<()> {
-        use std::io::{BufRead, BufReader};
         let mut s = std::os::unix::net::UnixStream::connect(sock)?;
         s.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
         let mut r = BufReader::new(s.try_clone()?);
         let mut l = String::new();
         writeln!(s, "{}", serde_json::json!({"id": 1, "method": "hello", "params": {"proto": daemon::PROTO, "client": "hook"}}))?;
         r.read_line(&mut l)?;
-        writeln!(s, "{}", serde_json::json!({"id": 2, "method": "hook", "params": {"status": status, "reply": reply, "last": last, "agent": agent, "session": session, "source": source, "dir": dir, "limit": limit}}))?;
-        r.read_line(&mut l)?;
+        for (i, (method, params)) in calls.iter().enumerate() {
+            writeln!(s, "{}", serde_json::json!({"id": i + 2, "method": method, "params": params}))?;
+            r.read_line(&mut l)?;
+        }
         Ok(())
     };
     let _ = send();
-    ExitCode::SUCCESS
 }
 
 /// FR-102: Claude Code's status line wrapper, installed per launch through `--settings`. Claude runs it with the session

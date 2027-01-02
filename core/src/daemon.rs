@@ -346,6 +346,8 @@ struct State {
     asleep: Mutex<Vec<Value>>,
     /// FR-125: the text last written to `panes.json`, so an unchanged list costs no write
     host_panes_last: Mutex<String>,
+    /// FR-131: files more than one working agent changed (touch.rs)
+    touch: Mutex<touch::Touch>,
     /// FR-125: minutes an agent on a host may sit quiet before it is put to sleep; 0 = never (hostpanes.rs)
     idle_sleep: AtomicU64,
     /// FR-125: on a host, when the app last said the user is at the Mac (telegram.rs `here`)
@@ -376,6 +378,7 @@ mod hostpanes;
 mod hoststats;
 mod awake;
 mod console;
+mod touch;
 
 type Res = Result<Value, &'static str>;
 /// FR-62: (running block + its start time, manual agent block waiting for its resume command)
@@ -457,6 +460,7 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
         outbox_last: Mutex::default(),
         asleep: Mutex::new(if headless { hostpanes::load() } else { Vec::new() }),
         host_panes_last: Mutex::default(),
+        touch: Mutex::default(),
         here: Mutex::default(),
         idle_sleep: AtomicU64::new(if headless { hostpanes::load_idle() } else { 0 }),
         console: Mutex::new(if headless { console::load() } else { Default::default() }),
@@ -486,6 +490,8 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
     thread::spawn(move || watch_config(st4));
     let st6 = st.clone();
     thread::spawn(move || screen_watch(st6));
+    let st_touch = st.clone();
+    thread::spawn(move || touch::watch(st_touch));
     let st5 = st.clone();
     thread::spawn(move || detected(&st5, true)); // FR-28: on first open
     let st2 = st.clone();
@@ -838,6 +844,11 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
                     }
                     None => Err("bad_params"),
                 },
+                // FR-131: the agent's edit hook names a changed file, or a shell command starts or ends
+                ("file.edit", Some(me)) => {
+                    touch::report(&st, me, p);
+                    Ok(json!({}))
+                }
                 // ponytail: pane methods (send/wait/read/reply/status) arrive in Phase 2
                 _ => Err("not_allowed"),
             };
@@ -1179,6 +1190,8 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
             }
         }
         // FR-71: worktrees only through the UI channel (SEC-20); repo folder from the pane, not a parameter
+        "files.shared" => touch::list(st, p),
+        "files.mute" => touch::mute(st, p),
         "git.worktree_add" => {
             let pane = st.pane(p)?;
             let cwd = pty::cwd_of(pane.terminal()?.sid).ok_or("io")?;
