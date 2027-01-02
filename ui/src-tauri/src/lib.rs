@@ -405,7 +405,7 @@ async fn host_pair(name: String, bin: Option<String>) -> Result<serde_json::Valu
 
 /// FR-114 / SEC-44: open an SSH bridge client to `name` and register it in the daemon map.
 #[tauri::command]
-async fn host_connect(app: tauri::AppHandle, name: String, slot: u64, interactive: Option<bool>, bin: Option<String>) -> Result<Value, String> {
+async fn host_connect(app: tauri::AppHandle, name: String, slot: u64, interactive: Option<bool>, bin: Option<String>, user: Option<bool>) -> Result<Value, String> {
     if !daemon::host_name_ok(&name) {
         return Err("invalid_host".into());
     }
@@ -413,6 +413,10 @@ async fn host_connect(app: tauri::AppHandle, name: String, slot: u64, interactiv
         return Err("invalid_slot".into());
     }
     let interactive = interactive.unwrap_or(false);
+    // SEC-44: a user-driven connect (not the reconnect timer) may ask the login store again if an earlier read was refused
+    if user.unwrap_or(true) {
+        daemon::clear_pair_lock(&name);
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let app2 = app.clone();
         let host_ev = name.clone();

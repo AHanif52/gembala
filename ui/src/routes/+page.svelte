@@ -3308,11 +3308,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
   /// FR-114: connect (or reconnect) a host. Its panes in the layout that the host no longer has close like exited
   /// panes; the ones it still has attach again; the ones the layout lost show in the host's workspace.
-  async function connectHost(h: Host) {
+  async function connectHost(h: Host, user = true) {
     if (hostState[h.name] === "connecting" || h.off) return;
     hostState[h.name] = "connecting";
     try {
-      await invoke("host_connect", { name: h.name, slot: h.slot, bin: h.bin ?? null });
+      // SEC-44: `user` false = the reconnect timer; true = the person asked, so a refused Keychain read may be retried
+      await invoke("host_connect", { name: h.name, slot: h.slot, bin: h.bin ?? null, user });
       const ids: number[] = await call("pane.list", {}, h.name);
       // switched off while it was still connecting
       if (hosts.find((x) => x.name === h.name)?.off) return void invoke("host_disconnect", { name: h.name }).catch(() => {});
@@ -3354,6 +3355,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     } catch (e) {
       const why = errText(e);
       if (hosts.find((x) => x.name === h.name)?.off) return;
+      // SEC-44: the pairing key is in the Keychain but the read was refused; stay put with a clear message and a manual
+      // retry, never auto-poll (that re-raised the password dialog on a timer)
+      if (why.includes("pair_locked")) {
+        hostState[h.name] = "locked";
+        delete hostTry[h.name];
+        return;
+      }
       hostState[h.name] = why.includes("host_outdated") ? "outdated" : "lost";
       // TECH 79.4: the protocol differs. Whose turn it is to update comes from the version over there
       if (String(e).includes("version_mismatch")) {
@@ -4075,7 +4083,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   async function poll() {
     now = Date.now();
     // FR-114: a lost host tries again on its own schedule; an outdated one waits for an update
-    for (const h of hosts) if (hostState[h.name] === "lost" && now >= (hostTry[h.name]?.at ?? 0)) void connectHost(h);
+    for (const h of hosts) if (hostState[h.name] === "lost" && now >= (hostTry[h.name]?.at ?? 0)) void connectHost(h, false);
     void waitingUpdates();
     const ids = Object.keys(meta).map(Number).filter((p) => !dead[p] && !paneCut(p));
     // jalur1 item 2: a hidden window polls every 10 s, not never: FR-40 "long command done" and "asks for a password" are only
