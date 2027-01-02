@@ -282,6 +282,7 @@ fn stale_days(st: &State) -> u64 {
 
 fn status(st: &State) -> Value {
     let stale = stale_days(st);
+    let here: Vec<u64> = st.panes.lock().unwrap().keys().copied().collect();
     let mut d = st.mobile.lock().unwrap();
     d.check_file();
     let invite = d.invite.as_ref().filter(|(_, at, _)| at.elapsed() < CODE_TTL).map(|(url, at, _)| {
@@ -295,6 +296,8 @@ fn status(st: &State) -> Value {
         "closed": d.closed.as_ref().map(|(at, from)| json!({"at": at, "from": from})),
         // `key` is the phone's public key: the app hands it to another machine (`mobile.enroll`, TECH 79.7)
         "phones": d.phones.iter().map(|p| json!({"id": p.id, "name": p.name, "key": p.key, "since": p.since, "seen": p.seen, "write": p.write, "online": d.live.iter().any(|l| l.phone == p.id)})).collect::<Vec<_>>(),
+        // a host has its own limit by RAM (TECH 79.15)
+        "started": (!st.headless).then(|| json!({"n": d.started.iter().filter(|p| here.contains(p)).count(), "max": STARTED_MAX})),
         "stale_days": stale, "dropped": dropped(&d.dropped),
         "invite": invite,
         "pending": d.pending.as_ref().map(|p| json!({"name": p.name, "words": p.words, "mac": p.mac, "phone": p.phone})),
@@ -1095,6 +1098,7 @@ fn start(st: &Arc<State>, phone: &str, p: &Value) -> Res {
     let id = r["pane"].as_u64().ok_or("io")?;
     st.mobile.lock().unwrap().started.push(id);
     drop(one);
+    changed(st);
     let pane = st.pane(&json!({"pane": id}))?;
     queue_user(st, id, &pane, text.trim().to_string())?;
     st.mobile.lock().unwrap().note(id, "me", text.trim());
@@ -1243,7 +1247,15 @@ pub(super) fn acked(n: u64, within: Duration) -> bool {
 
 pub(super) fn forget(st: &State, id: u64) {
     notice_gone(st, id);
-    st.mobile.lock().unwrap().log.remove(&id);
+    let mut d = st.mobile.lock().unwrap();
+    d.log.remove(&id);
+    let before = d.started.len();
+    d.started.retain(|p| *p != id);
+    let counted = d.started.len() != before;
+    drop(d);
+    if counted {
+        changed(st);
+    }
 }
 
 /// FR-125: a pane goes to sleep; what was said in it stays readable, in RAM as before

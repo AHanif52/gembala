@@ -14,7 +14,7 @@
   let on = $state(""); // "" = this Mac
 
   type Phone = { id: string; name: string; key: string; since: number; seen: number; online: boolean; write?: boolean };
-  type Door = { on: boolean; open: boolean; busy: boolean; write: boolean; port: number; error: string | null; closed?: { at: number; from: string } | null; phones: Phone[]; stale_days?: number; dropped?: { name: string; seen: number; at: number }[]; invite: { url: string; qr: string[]; secs: number } | null; pending: { name: string; words: string[]; mac: boolean; phone: boolean } | null };
+  type Door = { on: boolean; open: boolean; busy: boolean; write: boolean; port: number; error: string | null; closed?: { at: number; from: string } | null; phones: Phone[]; started?: { n: number; max: number } | null; stale_days?: number; dropped?: { name: string; seen: number; at: number }[]; invite: { url: string; qr: string[]; secs: number } | null; pending: { name: string; words: string[]; mac: boolean; phone: boolean } | null };
   type Peer = TsPeer & { path: "" | "direct" | "relay"; ms?: number };
   type Ts = { state: "missing" | "stopped" | "login" | "on"; name?: string; ip?: string; user?: string; serve?: boolean; peers?: Peer[]; exp?: string | null; expired?: boolean };
 
@@ -343,6 +343,9 @@
         {#each [...(door.dropped ?? [])].reverse() as d}
           <div class="row"><span>{d.name}<small>{t("set.mob.dropped", { at: day(d.at) })}{d.seen ? ` ${t("set.mob.droppedSeen", { d: day(d.seen) })}` : ""}</small></span></div>
         {/each}
+      {/if}
+      {#if door.started}
+        <div class="row"><span>{t("set.mob.started")}<small>{t("set.mob.startedSub", { n: door.started.max })}</small></span><small>{t("set.mob.startedOf", { ...door.started })}</small></div>
       {/if}
     </section>
   {/if}

@@ -5448,7 +5448,9 @@ fn tech85_phone_places_and_agents_are_limited() {
     }).collect();
     let r = p.call("start", go.clone());
     assert_eq!((&r["error"], &r["detail"]), (&json!("phone_limit"), &json!({"limit": 4})));
+    assert_eq!(ui.call("mobile.status", json!({}))["result"]["started"], json!({"n": 4, "max": 4}));
     ui.call("pane.close", json!({"pane": opened[0]}));
+    mobile_until(&mut ui, "the count goes down", |v| v["started"]["n"] == 3);
     let t0 = Instant::now();
     while p.call("start", go.clone())["result"]["pane"].is_null() {
         assert!(t0.elapsed() < Duration::from_secs(10), "a closed one makes room");
