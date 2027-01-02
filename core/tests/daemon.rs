@@ -2062,6 +2062,26 @@ fn fr132_finished_work_waits_to_be_checked() {
     assert!(l[1]["done"].is_u64() && l[1]["commit"] == r["result"]["commit"], "{l}");
     // checked: what the last turn left, not the folder now
     assert_eq!(get(&mut ui, &id)[0]["add"], 2);
+
+    // HEAD moves during a turn: the agent's own commit is its work, what another branch brings is not
+    out(&["checkout", "-q", "-b", "cabang"]);
+    std::fs::write(repo.join("bawaan.txt"), "dari cabang\n").unwrap();
+    std::fs::write(repo.join("b.txt"), "dari cabang\n").unwrap();
+    out(&["add", "bawaan.txt", "b.txt"]);
+    out(&["commit", "-qm", "cabang"]);
+    out(&["checkout", "-q", "-"]);
+    std::thread::sleep(Duration::from_millis(1100)); // the reflog counts in seconds
+    let pane = ui.call("pane.create", json!({"profile": "claude", "workspace": "w"}))["result"]["pane"].as_u64().unwrap();
+    std::thread::sleep(Duration::from_secs(4)); // past the start screen
+    turn(&mut ui, "dua", pane, "echo x > sendiri.txt; git add sendiri.txt; git commit -qm sendiri", "");
+    let row = list(&mut ui)[2].clone();
+    assert!(row["files"] == 1 && row["moved"].is_null(), "{row}");
+    assert_eq!(get(&mut ui, &row["id"])[0]["dirty"], false, "already committed by the agent, still to be checked");
+    turn(&mut ui, "dua", pane, "git checkout -q cabang; echo y > milik.txt; echo z > ikut.txt; git add ikut.txt; git commit -qm ikut; echo ubah >> bawaan.txt", "");
+    let row = list(&mut ui)[2].clone();
+    assert_eq!(row["moved"], true, "{row}");
+    let f = get(&mut ui, &row["id"]);
+    assert_eq!(f.as_array().unwrap().iter().map(|x| x["path"].as_str().unwrap()).collect::<Vec<_>>(), ["bawaan.txt", "ikut.txt", "milik.txt"], "b.txt came with the branch: {f}");
 }
 
 /// FR-131 (criterion 34): two agents that changed the same file in one folder are told apart by line; other files, other

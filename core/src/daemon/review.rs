@@ -79,7 +79,13 @@ fn save(b: &mut Board) {
 /// A turn ended (snapshot queue). Turns of the same pane in the same folder add up to one row until the user closes it; a turn
 /// that changed no file only goes to the history, and a pane's answers in a row count as one.
 pub(super) fn add(board: &Mutex<Board>, by: By, t: &snap::Turn, with: &HashMap<String, Vec<String>>) {
-    let paths = snap::changed(&t.root, &t.before, Some(&t.after));
+    let mut paths = snap::changed(&t.root, &t.before, Some(&t.after));
+    // a pull or another branch during the turn: what git brought and nobody touched since isn't the agent's work
+    let moved = git::brought(Path::new(&t.root), t.start);
+    if let Some(theirs) = &moved {
+        let dirty = git::dirty(Path::new(&t.root), &[]).unwrap_or_default();
+        paths.retain(|p| !theirs.contains(p) || dirty.contains(p));
+    }
     let mut b = board.lock().unwrap();
     let mine = |i: &Value| i["pane"] == by.pane;
     let at = match b.items.iter().position(|i| mine(i) && open(i) && i["root"] == *t.root) {
@@ -107,6 +113,9 @@ pub(super) fn add(board: &Mutex<Board>, by: By, t: &snap::Turn, with: &HashMap<S
     if !t.summary.is_empty() {
         i["summary"] = json!(t.summary);
     }
+    if moved.is_some() {
+        i["moved"] = json!(true);
+    }
     // path = the other panes that changed it during these turns (FR-131)
     for p in paths {
         let others = with.get(&p).into_iter().flatten();
@@ -132,9 +141,10 @@ fn gone(i: &Value) -> bool {
 /// UI `review.list`
 pub(super) fn list(st: &State) -> Value {
     let items = st.review.lock().unwrap().items.clone();
-    let panes = st.panes.lock().unwrap();
+    // every keystroke takes this lock: not while the files below are looked at
+    let panes: HashSet<u64> = st.panes.lock().unwrap().keys().copied().collect();
     json!({"items": items.into_iter().map(|mut i| {
-        i["alive"] = json!(i["pane"].as_u64().is_some_and(|p| panes.contains_key(&p)));
+        i["alive"] = json!(i["pane"].as_u64().is_some_and(|p| panes.contains(&p)));
         i["gone"] = json!(gone(&i));
         i["folder"] = json!(i["root"].as_str().and_then(|r| Path::new(r).file_name()).map(|n| n.to_string_lossy()));
         i["files"] = json!(i["files"].as_object().map_or(0, |f| f.len()));

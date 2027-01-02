@@ -1512,6 +1512,7 @@ export default {
   "rev.since": "Everything changed since this work began at {time}.",
   "rev.notCommitted": "Not committed yet.",
   "rev.isCommitted": "Already committed.",
+  "rev.moved": "The branch or commit moved while the agent worked (a git pull, for example). Files git only brought along aren't shown.",
   "rev.noFiles": "No changes are left here.",
   "rev.binary": "not text",
   "rev.noText": "No lines changed.",

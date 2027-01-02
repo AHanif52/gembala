@@ -1498,6 +1498,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "rev.since": "Semua perubahan sejak tugas ini mulai, jam {time}.",
   "rev.notCommitted": "Belum di-commit.",
   "rev.isCommitted": "Udah di-commit.",
+  "rev.moved": "Branch atau commit-nya pindah waktu agent kerja (misalnya git pull). File yang cuma dibawa git nggak ditampilin.",
   "rev.noFiles": "Nggak ada perubahan yang tersisa di sini.",
   "rev.binary": "bukan teks",
   "rev.noText": "Nggak ada baris yang berubah.",

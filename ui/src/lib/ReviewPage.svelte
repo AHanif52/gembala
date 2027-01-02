@@ -209,6 +209,7 @@
         <div class="scroll">
           {#if cur.summary || cur.title}<p class="said">{cur.summary || cur.title}</p>{/if}
           <p class="m sub">{t("rev.since", { time: hm(cur.start) })}{#if files?.length}{" "}{t(cur.done && cur.commit ? "rev.isCommitted" : dirty.length ? "rev.notCommitted" : "rev.isCommitted")}{/if}</p>
+          {#if cur.moved}<p class="m sub">{t("rev.moved")}</p>{/if}
           {#if error}<p class="warn" role="alert">{error}</p>{/if}
           {#if files && !files.length && !error}<p class="m">{t("rev.noFiles")}</p>{/if}
           {#each files ?? [] as f (f.path)}

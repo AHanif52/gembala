@@ -3,7 +3,7 @@
 export type Item = {
   id: number; host: string; pane: number | null; name: string; agent: string; workspace: string; folder: string | null;
   start: number; end: number; title?: string; summary?: string; files: number; add?: number; del?: number; notes?: number;
-  done?: number | null; commit?: string; answer?: boolean; alive: boolean; gone: boolean;
+  done?: number | null; commit?: string; answer?: boolean; alive: boolean; gone: boolean; moved?: boolean;
 };
 export type RFile = { path: string; add: number | null; del: number | null; hash: string; seen: boolean; again: boolean; dirty: boolean; with: string[] };
 export type Note = { file: string; line: number; side: "new" | "old"; quote: string; text: string };
