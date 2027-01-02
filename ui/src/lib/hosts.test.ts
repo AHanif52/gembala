@@ -171,6 +171,33 @@ test("tailnet rows, target and user (pen 148)", async () => {
   for (const bad of ["-oProxyCommand=x", "a b", "a@b", "a\nb"]) assert.equal(tsUserOk(bad), false, bad);
 });
 
+test("TECH 79.10: a Tailscale key warns from 14 days, and only Gembala's own devices are listed", async () => {
+  const { tsKey, tsKeys } = await import("./hosts.ts");
+  const now = Date.parse("2027-01-01T08:00:00Z");
+  const k = (exp?: string | null, expired?: boolean) => { const r = tsKey(exp, expired, now); return [r.state, r.days]; };
+  assert.deepEqual(k("2027-01-14T08:00:00Z"), ["soon", 13]);
+  assert.deepEqual(k("2027-01-15T08:00:00Z"), ["soon", 14]);
+  assert.deepEqual(k("2027-01-16T08:00:00Z"), ["ok", 15]);
+  assert.deepEqual(k("2027-01-01T09:00:00Z"), ["soon", 1]); // the last day still counts
+  assert.deepEqual(k("2027-01-01T08:00:00Z"), ["gone", 0]); // over, even before Tailscale says so
+  assert.deepEqual(k("2027-06-26T12:08:15Z", true), ["gone", 0]);
+  assert.deepEqual(k(null, true), ["gone", 0]);
+  for (const none of [undefined, null, "", "junk", "0001-01-01T00:00:00Z"]) assert.deepEqual(k(none), ["never", 0], String(none));
+
+  const p = (name: string, os: string, ip: string, exp?: string, expired = false) => ({ name, os, ip, online: true, dns: `${name}.x.ts.net`, exp, expired });
+  const ts = { name: "mac-kantor", exp: "2027-05-24T00:00:00Z", peers: [
+    p("devbox", "linux", "100.64.0.2", "2027-01-10T08:00:00Z"), p("nas", "linux", "100.64.0.3"), p("tetangga", "linux", "100.64.0.9", "2027-01-02T00:00:00Z"),
+    p("pixel-uji", "android", "100.64.0.4", "2027-06-02T00:00:00Z"), p("tablet", "android", "100.64.0.5", "2027-01-03T00:00:00Z")] };
+  const hosts = [{ addrs: ["raka@100.64.0.3"], label: "NAS" }, { addrs: ["kantor", "devbox.x.ts.net"], label: "devbox" }];
+  const names = (phones: string[], h = hosts) => tsKeys(ts, h, phones, now).map((r) => [r.kind, r.name, r.state]);
+  const own = [["host", "devbox", "soon"], ["mac", "mac-kantor", "ok"], ["host", "NAS", "never"]];
+  assert.deepEqual(names(["Pixel Uji"]), [...own, ["phone", "pixel-uji", "ok"]]);
+  assert.deepEqual(names([]), own); // no paired phone: none listed
+  // a phone renamed in Gembala: both phones of the tailnet, the other machine stays out
+  assert.deepEqual(names(["HP gw"]).map((r) => r[1]), ["tablet", "devbox", "mac-kantor", "NAS", "pixel-uji"]);
+  assert.deepEqual(names([], []), [["mac", "mac-kantor", "ok"]]);
+});
+
 test("TECH 79.4: hostSide tells which side needs the update", () => {
   assert.equal(hostSide("0.1.20", "0.1.20", false), "same");
   assert.equal(hostSide("0.1.22", "0.1.20", false), "newer_ok");
