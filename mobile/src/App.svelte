@@ -350,7 +350,7 @@
     </div>
   </div>
 {:else if pane}
-  {#key pane.id}
+  {#key `${net.cur}:${pane.id}`}
     <PaneView {pane} tab={part[2] ?? "chat"} ontab={(k) => go(`pane/${pane.id}/${k}`, true)} onback={() => (history.length > 1 ? history.back() : go("", true))} {say} {now} />
   {/key}
 {:else if part[0] === "pane" && net.up}

@@ -213,8 +213,9 @@ fn hook(args: &[String]) -> ExitCode {
     let limit = (agent == "claude" && json()["hook_event_name"] == "StopFailure").then(|| json()["error"].as_str().map(String::from)).flatten();
     // FR-80: the turn's last answer for the Telegram "done" message, from the hook input itself (see `hook_last`)
     let last = profile::hook_last(agent, &payload);
+    let prompts = profile::hook_prompts(agent, event, &parsed);
     let dir = std::env::var("CLAUDE_CONFIG_DIR").ok().filter(|_| agent == "claude");
-    let mut calls = vec![("hook", serde_json::json!({"status": status, "reply": reply, "last": last, "agent": agent, "session": session, "source": source, "dir": dir, "limit": limit}))];
+    let mut calls = vec![("hook", serde_json::json!({"status": status, "reply": reply, "last": last, "prompts": prompts, "agent": agent, "session": session, "source": source, "dir": dir, "limit": limit}))];
     calls.extend(edit::claude(&parsed).filter(|_| agent == "claude").map(|e| ("file.edit", e)));
     send_hook(&calls);
     ExitCode::SUCCESS

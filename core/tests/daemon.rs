@@ -5934,6 +5934,125 @@ fn tech85_phone_places_and_agents_are_limited() {
     let _ = std::fs::remove_dir_all(ts.parent().unwrap());
 }
 
+/// TECH 87.3: a photo comes in parts, is a JPEG of at most 2 MB, belongs to the phone that sent it, and leaves no file
+/// behind when it is refused, cut off or its phone is taken off. TECH 87.4: the computer's own prompts join the chat.
+#[test]
+fn tech87_phone_sends_photos() {
+    use std::os::unix::fs::PermissionsExt;
+    let ts = fake_tailscale("foto");
+    let d = start_env("foto", 3600, &[("GEMBALA_TAILSCALE", &ts)]);
+    let dlg = format!("{}/tests/dialogs/codex-0.167.0-net-y.txt", env!("CARGO_MANIFEST_DIR"));
+    let (run, heard) = (d.dir.join("run.sh"), d.dir.join("heard"));
+    std::fs::write(&run, format!("#!/bin/sh\nif [ -e '{d}/asks' ]; then stty raw -echo; dd bs=1 count=1 of=/dev/null 2>/dev/null; cat '{dlg}'; exec cat > '{d}/late'; fi\nexec cat > '{h}'\n", d = d.dir.display(), h = heard.display(), dlg = dlg)).unwrap();
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut ui = Cli::ui(&d);
+    profiles(&d, &mut ui, &format!("[[profile]]\nid = \"codex\"\ncommand = {}\n", json!(run.to_string_lossy())), "run.sh");
+    let pane = ui.call("pane.create", json!({"profile": "codex"}))["result"]["pane"].clone();
+    let shell = ui.call("pane.create", json!({}))["result"]["pane"].clone();
+    ui.call("mobile.on", json!({"on": true}));
+    mobile_until(&mut ui, "door", |v| v["open"] == true && v["busy"] == false);
+    let (private, _) = gembala_link::keypair().unwrap();
+    let (inv, mut p) = pair_phone(&mut ui, &private);
+    p.send(json!({"method": "confirm"}));
+    mobile_until(&mut ui, "phone confirm", |v| v["pending"]["phone"] == true);
+    ui.call("mobile.approve", json!({"words": p.l.words}));
+    p.event("paired", |v| v["ok"] == true);
+    let (other, public) = gembala_link::keypair().unwrap();
+    let all = ui.call("mobile.enroll", json!({"name": "HP kedua", "key": gembala_link::encode(&public)}))["result"]["phones"].clone();
+    let mut p = Phone::hello(&inv, &private);
+    let mut q = Phone::hello(&inv, &other);
+    p.event("state", |_| true);
+    q.event("state", |_| true);
+
+    let dir = d.dir.join("paste");
+    let files = || std::fs::read_dir(&dir).map(|l| l.flatten().map(|e| e.path()).collect::<Vec<_>>()).unwrap_or_default();
+    let gone = |what: &str| {
+        let t0 = Instant::now();
+        while !files().is_empty() {
+            assert!(t0.elapsed() < Duration::from_secs(5), "{what}: {:?}", files());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let jpeg = |n: usize| { let mut v = vec![0xff, 0xd8, 0xff, 0xe0]; v.resize(n, 7); v };
+    let part = |id: u64, n: u64, last: bool, b: &[u8]| json!({"id": id, "part": n, "last": last, "data": B64.encode(b)});
+    let whole = |p: &mut Phone, id: u64, b: &[u8]| {
+        let n = b.chunks(20 * 1024).count();
+        b.chunks(20 * 1024).enumerate().map(|(i, c)| p.call("photo", part(id, i as u64, i + 1 == n, c))).find(|r| !r["error"].is_null()).unwrap_or_default()
+    };
+
+    // refused, and nothing stays: not a JPEG, a part out of order, too big, a phone that only looks
+    assert_eq!(p.call("photo", part(1, 0, true, b"\x89PNG\r\n"))["error"], "photo_type");
+    assert_eq!(p.call("photo", part(1, 1, true, &jpeg(9)))["error"], "photo_gone");
+    assert_eq!(p.call("photo", part(1, 0, false, &jpeg(900)))["result"], json!({}));
+    assert_eq!(files().len(), 1);
+    assert_eq!(std::fs::metadata(&files()[0]).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(p.call("photo", part(1, 2, true, b"x"))["error"], "photo_gone");
+    gone("out of order");
+    assert_eq!(whole(&mut p, 1, &jpeg((2 << 20) + 1))["error"], "photo_big");
+    gone("too big");
+    ui.call("mobile.write", json!({"phone": all[1]["id"], "on": false}));
+    assert_eq!(q.call("photo", part(1, 0, true, &jpeg(9)))["error"], "view_only");
+    ui.call("mobile.write", json!({"phone": all[1]["id"], "on": true}));
+    gone("view only");
+
+    // used by its own phone only, in a message of at most four, to an agent pane only
+    let one = jpeg(50_000);
+    assert_eq!(whole(&mut p, 1, &one), Value::Null);
+    assert_eq!(q.call("send", json!({"pane": pane, "text": "x", "photos": [1]}))["error"], "photo_gone");
+    assert_eq!(p.call("send", json!({"pane": pane, "text": "x", "photos": [1, 2, 3, 4, 5]}))["error"], "photo_many");
+    assert_eq!(std::fs::read(&files()[0]).unwrap(), one);
+    assert_eq!(p.call("send", json!({"pane": shell, "text": "x", "photos": [1]}))["error"], "shell");
+    gone("refused message");
+    for i in 1..=5 {
+        assert_eq!(whole(&mut p, i, &one), Value::Null);
+    }
+    assert_eq!(files().len(), 4, "photos never used make room");
+    assert_eq!(p.call("send", json!({"pane": pane, "text": "lihat", "photos": [4, 5]}))["result"], json!({}));
+    let t0 = Instant::now();
+    let said = loop {
+        let t = std::fs::read_to_string(&heard).unwrap_or_default();
+        if t.contains('\n') { break t }
+        assert!(t0.elapsed() < Duration::from_secs(5), "{t:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let paths: Vec<PathBuf> = files().into_iter().filter(|f| said.contains(&*f.to_string_lossy())).collect();
+    assert_eq!((said.contains("lihat "), paths.len()), (true, 2), "{said:?}");
+    let row = p.call("chat", json!({"pane": pane}))["result"][0].clone();
+    assert_eq!((&row["text"], &row["photos"], row["from"].is_null()), (&json!("lihat"), &json!(2), true), "{row}");
+
+    // a permission dialog comes up while the agent takes in the file: no Enter for it, and the phone is told so
+    std::fs::write(d.dir.join("asks"), "").unwrap();
+    let asks = ui.call("pane.create", json!({"profile": "codex", "rows": 45, "cols": 140}))["result"]["pane"].clone();
+    std::thread::sleep(Duration::from_millis(500));
+    let before = files();
+    assert_eq!(whole(&mut p, 9, &one), Value::Null);
+    assert_eq!(p.call("send", json!({"pane": asks, "text": "", "photos": [9]}))["result"], json!({"waiting": true}));
+    assert!(!std::fs::read(d.dir.join("late")).unwrap_or_default().contains(&b'\r'), "no Enter into the dialog");
+    let used = files().into_iter().find(|f| !before.contains(f)).unwrap();
+    std::fs::remove_file(used).unwrap();
+
+    // cut off mid-way, then the phone taken off: only the two a message used are left
+    let mut r = Phone::hello(&inv, &other);
+    r.event("state", |_| true);
+    r.call("photo", part(7, 0, false, &jpeg(900)));
+    assert_eq!(files().len(), 5);
+    drop(r);
+    let left = |n: usize, what: &str| {
+        let t0 = Instant::now();
+        while files().len() != n {
+            assert!(t0.elapsed() < Duration::from_secs(5), "{what}: {}", files().len());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    left(4, "hung up");
+    p.call("photo", part(8, 0, false, &jpeg(900)));
+    assert_eq!(files().len(), 5);
+    ui.call("mobile.remove", json!({"id": all[0]["id"]}));
+    left(2, "taken off");
+    assert!(paths.iter().all(|f| f.exists()));
+    let _ = std::fs::remove_dir_all(ts.parent().unwrap());
+}
+
 /// SEC-45 (3): a script in a pane can't open the door, invite, or approve through the pane channel
 #[test]
 fn fr123_pane_channel_has_no_mobile_methods() {

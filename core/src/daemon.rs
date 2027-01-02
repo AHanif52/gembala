@@ -732,6 +732,7 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
                     Some(status) => {
                         let pane = st.panes.lock().unwrap().get(&me).cloned();
                         if let Some(pane) = pane {
+                            mobile::on_prompt(&st, me, &pane, &p["prompts"]);
                             if p["agent"].as_str() == Some("agy") && status == "initializing" {
                                 *pane.auth_started.lock().unwrap() = None;
                                 let login_cleared = pane.login.lock().unwrap().take().is_some();
@@ -4434,6 +4435,9 @@ fn save_logs_loop(st: Arc<State>) {
         }
         thread::sleep(Duration::from_secs(15));
         save_logs(&st, &mut saved);
+        if n % 40 == 0 {
+            mobile::sweep_paste(&st);
+        }
         if st.headless && n % 40 == 0 {
             history::cap(200 << 20); // every 10 minutes
         }
