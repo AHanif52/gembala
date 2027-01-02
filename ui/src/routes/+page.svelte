@@ -11,11 +11,12 @@ import changelog from "../../../CHANGELOG.md?raw";
 import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew";
   import Sidebar from "$lib/Sidebar.svelte";
   import { AGENTS, GLYPH, belowOf, muteEnd, muted, shown, sideOf, type SideShow, type SideSize, type Tab, type Ws } from "$lib/sidebar";
-  import { loadOf, sum, type Load, type Stats, type Use } from "$lib/load";
+  import { loadOf, portText, sum, type Load, type Port, type Stats, type Use } from "$lib/load";
   import LoadCard from "$lib/LoadCard.svelte";
   import WtFiles from "$lib/WtFiles.svelte";
   import WtSetup from "$lib/WtSetup.svelte";
   import { planOf, runOf, type WtPlan, type WtRun } from "$lib/worktree";
+  import PortList from "$lib/PortList.svelte";
   import SideRail from "$lib/SideRail.svelte";
   import Icon, { type IconName } from "$lib/Icon.svelte";
   import Changes from "$lib/Changes.svelte";
@@ -3951,25 +3952,51 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let loadOpen = $state<string | null>(null);
   let appUse = $state<Use>({ cpu: null, rss: 0 }); // Gembala's own window: only read while the card of this Mac is open
   let rawStats: Record<string, Stats> = {};
+  const meters = $derived(sidebar && !simple);
+  // FR-134: open ports per machine, read in the same round, also without a sidebar (the pane head shows them)
+  let portsOn = $state.raw<Record<string, Port[]>>({});
+  const ports = $derived.by(() => {
+    const by: Record<number, Port[]> = {};
+    for (const r of Object.values(portsOn).flat()) (by[r.pane] ??= []).push(r);
+    return by;
+  });
+  let portList = $state<{ pane: number; left: number; bottom: number } | null>(null);
+  function openPorts(pane: number, e: Event) {
+    const { left, bottom } = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    portList = portList?.pane === pane && portList.left === left ? null : { pane, left, bottom };
+  }
+  const portWhere = (p: number) => {
+    const w = wss.find((x) => x.tabs.some((x) => panes(x.tree).includes(p)));
+    const tb = w?.tabs.find((x) => panes(x.tree).includes(p));
+    return [tb && (tb.focus === p ? title(tb) : paneLabel(p)), w?.name, hostOf(p) && hostLabel(hostOf(p)!)].filter(Boolean).join(", ");
+  };
+  async function stopPort(r: Port) {
+    await call("port.stop", { pane: r.pane, pid: r.pid, port: r.port }).catch((e) => say(errText(e)));
+    setTimeout(readLoads, 300);
+  }
   async function readLoads() {
     if (document.hidden) return;
     const names = ["", ...hosts.filter((h) => hostState[h.name] === "ok").map((h) => h.name)];
     for (const k of Object.keys(loads)) if (!names.includes(k)) delete loads[k], delete rawStats[k], delete trails[k];
+    const found: Record<string, Port[]> = Object.fromEntries(names.map((k) => [k, []]));
     await Promise.all(names.map(async (k) => {
-      const s: Stats | null = await (k ? call("host.stats", {}, k) : call("host.stats")).catch(() => null);
-      if (!s?.ram || !Array.isArray(s.panes)) return;
+      const s: Stats | null = await call("host.stats", { ports: true }, k || undefined).catch(() => null);
+      found[k] = Array.isArray(s?.ports) ? s.ports : [];
+      if (!meters || !s?.ram || !Array.isArray(s.panes)) return;
       const l = loadOf(rawStats[k] ?? null, s);
       rawStats[k] = s;
       loads[k] = l;
       if (l.cpu !== null) trails[k] = [...(trails[k] ?? []), { cpu: l.cpu, ram: (l.used / l.total) * 100 }].slice(-24);
     }));
+    if (JSON.stringify(found) !== JSON.stringify(portsOn)) portsOn = found;
     if (loadOpen === "") {
       const rows = (await invoke<{ role: string; rss_kb: number; cpu: number }[]>("proc_list").catch(() => [])).filter((r) => r.role !== "daemon" && r.role !== "pane");
       appUse = { rss: rows.reduce((a, r) => a + r.rss_kb * 1024, 0), cpu: rows.reduce((a, r) => a + r.cpu, 0) / (rawStats[""]?.cores ?? 1) };
     }
   }
   $effect(() => {
-    if (!sidebar || simple || !boot) return void ((loadOpen = null), (loads = {}), (trails = {}), (rawStats = {}));
+    if (!meters) ((loadOpen = null), (loads = {}), (trails = {}), (rawStats = {}));
+    if (!boot) return;
     untrack(() => void readLoads());
     // the first answer has no CPU share yet
     const soon = setTimeout(readLoads, 1000);
@@ -4216,7 +4243,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const sideFn = {
     acctOf, addHostWorkspace, addWorkspace, agentLabel, ago, asDot, boxDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
     dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostName, jumpTo, needCountIn, needIcon,
-    needSub, needTitle, needWho, newTab, openLoad, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowEnd, rowParams, saveEdit, sendNow,
+    needSub, needTitle, needWho, newTab, openLoad, openPalette, openPorts, openTab, paneAgent, paneCut, profileMenu, relLink, rowEnd, rowParams, saveEdit, sendNow,
     showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, tabMenu, tabStatus, title, wsMenu, wsPane,
     hostLine, hostMenu, hostOld, hostShown, renameHost,
     /// FR-114/125: the machine's status in the sidebar head: log in, connect, or offer its update
@@ -4293,9 +4320,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   {/if}
 {/snippet}
 
+{#if portList}
+  <PortList rows={Object.values(portsOn).flat()} pane={portList.pane} at={portList} whereOf={portWhere} remote={(p) => !!hostOf(p)} oncopy={copy} onstop={stopPort}
+    onbrowse={(url) => invoke("open_url", { url }).catch((e) => say(errText(e)))} onpane={(p) => ((portList = null), jumpTo(p))} onclose={() => (portList = null)} />
+{/if}
 {#if sidebar}
   <Sidebar bind:wss bind:editing bind:updOpen bind:hostEdit {at} {meta} {hosts} {hostGroups} {hostState} {hostTry} {hostUpd} {runs} {needList} {order} {rtabs} {showKey}
-    {previews} showPreview={!!ui.sidebar_preview} {labels} {loads} {loadOpen} {dragging} {latestHelper} {helperTip} asking={!!(confirm || picker || askMode || linkAsk)}
+    {previews} showPreview={!!ui.sidebar_preview} {labels} {loads} {ports} {loadOpen} {dragging} {latestHelper} {helperTip} asking={!!(confirm || picker || askMode || linkAsk)}
     mdPane={mdPanel && mdDirty ? mdPanel.pane : null} {simple} full={fullscreen} {now} {upd} {updNew} {appVer} width={sideWidth} foot={sideFoot} fn={sideFn}
     compact={sideSize === "compact"} show={sideShow} bind:needOnly />
   {#if loadOpen !== null && loads[loadOpen]}
@@ -4482,6 +4513,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 <!-- pen 199: agent mark, what it works on, and under it the pane and account (one line when slim) -->
                 <AgentBox agent={paneAgent(pane)} dot={paneAgent(pane) || stText(hs) ? boxDot(pane, asDot(hs)) : ""} big={!slim} />
                 <span class="hname"><b>{task || paneLabel(pane)}</b>{#if !slim}<small>{[task ? paneLabel(pane) : "", acctOf(pane)].filter(Boolean).join(", ")}</small>{/if}</span>
+                {#if ports[pane]}<button class="portchip" title={tt("port.title")} aria-label="{tt("port.title")}: {portText(ports[pane])}" onclick={(e) => openPorts(pane, e)}><Icon name="globe" size={11} />{portText(ports[pane])}</button>{/if}
                 {#if stText(hs)}<span class="st {hs}">{paneStatusText(pane)}</span>{/if}
                 <!-- FR-27: token saver on for this pane (read, test log, artifacts are reduced) -->
                 {#if meta[pane]?.saver}<span class="hsaver" title={tt("pane.saverTip")}>{tt("pane.saver")}</span>{/if}
@@ -6795,6 +6827,24 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     color: var(--muted);
   }
   /* a note in the head shrinks (full text in its title); the buttons after it always stay */
+  .portchip {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 5px;
+    height: 20px;
+    padding: 0 7px;
+    border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent);
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    color: var(--tx-blue);
+    font: inherit;
+    cursor: pointer;
+  }
+  .portchip:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
   .hssh {
     flex: 0 1 auto;
     min-width: 0;

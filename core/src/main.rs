@@ -21,6 +21,7 @@ mod os;
 mod omp_rpc;
 mod outbox;
 mod pair;
+mod ports;
 mod procs;
 mod profile;
 mod pty;
