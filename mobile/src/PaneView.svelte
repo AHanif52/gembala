@@ -34,8 +34,10 @@
   let mark = $state<Mark | null>(null);
   let busy = $state(false);
   let end = $state<HTMLElement>();
-  // the chat is read again on every change of state: it follows new lines only while the user is at its end
+  // the chat is read again on every change of state, the terminal on every new screen: both follow the newest line
+  // only while the user is at the end
   let stick = true;
+  const onscroll = ({ currentTarget: b }: { currentTarget: HTMLElement }) => (stick = b.scrollHeight - b.scrollTop - b.clientHeight < 60);
   let shownEnd: HTMLElement | undefined;
   let failed = $state.raw<{ text: string; pics: Pic[]; why: string } | null>(null);
   let sending = $state.raw<{ i: number; n: number } | null>(null);
@@ -67,8 +69,8 @@
     return () => watch(0);
   });
   $effect(() => {
-    void [rows.length, failed, sending];
-    if (end !== shownEnd) (shownEnd = end), (stick = true); // the chat was just opened
+    void [rows.length, failed, sending, shown];
+    if (end !== shownEnd) (shownEnd = end), (stick = true); // the chat or the terminal was just opened
     if (stick) end?.scrollIntoView();
   });
 
@@ -260,7 +262,7 @@
     {/if}
 
     {#if view === "chat"}
-      <div class="scroll stack chat" onscroll={({ currentTarget: b }) => (stick = b.scrollHeight - b.scrollTop - b.clientHeight < 60)}>
+      <div class="scroll stack chat" {onscroll}>
         {#each rows as r}
           {#if r.who === "tool"}<div class="mute mono">{r.text}</div>{:else if r.who === "me"}
             {#if r.photos}{@render pictures(shots.get(shot(r.text, r.photos)), r.photos)}{/if}
@@ -292,9 +294,10 @@
         <div bind:this={end}></div>
       </div>
     {:else if view === "term"}
-      <div class="scroll">
+      <div class="scroll" {onscroll}>
         {#if pane.structured}<p class="mute">{t("pane.noterm")}</p>{:else}
           <div class="card term mono fold">{#each fold(shown) as l}{#if l}<div style:padding-left="{l.indent + (l.hang ? 2 : 0)}ch" style:text-indent="{l.hang ? -2 : 0}ch">{l.text || "\u00a0"}</div>{:else}<hr />{/if}{/each}</div>
+          <div bind:this={end}></div>
         {/if}
       </div>
       {#if !pane.structured && shown}<button class="icon turn" aria-label={t("pane.turn")} onclick={() => (wide = true)}><Icon n="turn" /></button>{/if}
