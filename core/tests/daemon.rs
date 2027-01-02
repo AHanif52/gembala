@@ -651,12 +651,10 @@ fn fr133_worktree_setup() {
 /// FR-133: a slow plan or setup holds up nothing else on the app's one connection (every keystroke goes over it).
 #[test]
 fn fr133_a_slow_repo_does_not_hold_the_connection() {
-    use std::os::unix::fs::PermissionsExt;
     let bin = std::env::temp_dir().join(format!("gbl-{}-wtslow-bin", std::process::id()));
     std::fs::create_dir_all(&bin).unwrap();
     let path = std::env::var("PATH").unwrap_or_default();
-    std::fs::write(bin.join("git"), format!("#!/bin/sh\nsleep 0.7\nPATH='{path}' exec git \"$@\"\n")).unwrap();
-    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    script(&bin.join("git"), &format!("#!/bin/sh\nsleep 0.7\nPATH='{path}' exec git \"$@\"\n"));
     let d = start_env("wtslow", 3600, &[("PATH", &PathBuf::from(format!("{}:{path}", bin.display())))]);
     let repo = d.dir.join("repo");
     std::fs::create_dir(&repo).unwrap();
@@ -3058,9 +3056,12 @@ fn b1_builder_render_dan_simpan() {
     assert_eq!((got["status"].clone(), got["text"].clone()), (json!("approved"), v["text"].clone()));
 }
 
+/// Another process writes it: a fork in a test thread keeps a file this process has open, and running it then fails with
+/// "Text file busy" (Linux; same as `test_script` in profile.rs).
 fn script(path: &std::path::Path, body: &str) {
-    std::fs::write(path, body).unwrap();
-    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let mut sh = Command::new("/bin/sh").args(["-c", "cat > \"$0\" && chmod 700 \"$0\""]).arg(path).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+    assert!(sh.wait().unwrap().success());
 }
 
 fn wait_state(ui: &mut Cli, run: &str, want: &[&str]) -> Value {
