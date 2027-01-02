@@ -15,8 +15,16 @@ const PORTS: std::ops::Range<u16> = 47600..47650;
 const CODE_TTL: Duration = Duration::from_secs(300);
 const CODE_TRIES: u32 = 5;
 const PHONES_MAX: usize = 8;
-/// connections at once, signed in or not: a local process can't pile up threads
-const CONNS_MAX: usize = 24;
+/// TECH 85.1: connections not signed in yet, pairing included; the oldest goes when one more comes, so a local process
+/// can't pile up threads and can't use up the phones' places
+const GUESTS_MAX: usize = 16;
+/// connections per phone, the oldest goes: the app and its notices take two, and one left behind by a changed network
+/// stays until it is quiet too long
+const PER_PHONE: usize = 4;
+/// how long a connection may keep the handshake waiting
+const HANDSHAKE: Duration = Duration::from_secs(3);
+/// TECH 85.3: agents opened from phones and still there, on a desktop machine; on a host the RAM guard decides
+const STARTED_MAX: usize = 4;
 const REQ_MAX: usize = 32 * 1024;
 /// a phone pings every 15 seconds; quiet this long = gone
 const QUIET: Duration = Duration::from_secs(45);
@@ -83,19 +91,14 @@ pub(super) struct Door {
     invite: Option<(String, Instant, u32)>,
     pending: Option<Pending>,
     live: Vec<Live>,
+    /// connections that are not in `live`, oldest first
+    guests: Vec<(u64, TcpStream)>,
+    /// panes opened by `start`
+    started: Vec<u64>,
     /// what was said per pane while the door is on, for the phone's chat: RAM only (SEC-13), never a transcript (SEC-15)
     log: HashMap<u64, VecDeque<Value>>,
     /// the same for panes asleep on a host, by history key: pen A313 shows it, and a woken pane gets it back
     slept: HashMap<String, VecDeque<Value>>,
-}
-
-static CONNS: AtomicUsize = AtomicUsize::new(0);
-
-struct Slot;
-impl Drop for Slot {
-    fn drop(&mut self) {
-        CONNS.fetch_sub(1, Ordering::Relaxed);
-    }
 }
 
 fn file() -> PathBuf {
@@ -135,10 +138,28 @@ impl Door {
             let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
         }
         self.live.drain(..).for_each(|l| drop(l.sock.shutdown(Shutdown::Both)));
+        self.guests.drain(..).for_each(|g| drop(g.1.shutdown(Shutdown::Both)));
         if let Some(p) = self.pending.take() {
             p.close();
         }
         self.invite = None;
+    }
+
+    fn admit(&mut self, conn: u64, sock: TcpStream) {
+        // the phone that is pairing has shown the code: it is not the one to go
+        let pairing = self.pending.as_ref().map(|p| p.conn);
+        if self.guests.len() >= GUESTS_MAX && let Some(i) = self.guests.iter().position(|g| Some(g.0) != pairing) {
+            let _ = self.guests.remove(i).1.shutdown(Shutdown::Both);
+        }
+        self.guests.push((conn, sock));
+    }
+
+    fn sign_in(&mut self, l: Live) {
+        self.guests.retain(|g| g.0 != l.conn);
+        if self.live.iter().filter(|o| o.phone == l.phone).count() >= PER_PHONE && let Some(i) = self.live.iter().position(|o| o.phone == l.phone) {
+            let _ = self.live.remove(i).sock.shutdown(Shutdown::Both);
+        }
+        self.live.push(l);
     }
 
     fn drop_phone(&mut self, id: &str) {
@@ -250,20 +271,24 @@ fn open(st: &Arc<State>) -> Result<(), &'static str> {
                 return;
             }
             let Ok(s) = s else { continue };
-            if CONNS.fetch_add(1, Ordering::Relaxed) >= CONNS_MAX {
-                CONNS.fetch_sub(1, Ordering::Relaxed);
-                continue;
+            let Ok(copy) = s.try_clone() else { continue };
+            let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
+            {
+                let mut d = st.mobile.lock().unwrap();
+                // shut since the check above: nobody is left waiting behind a closed door
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                d.admit(conn, copy);
             }
-            let slot = Slot;
             let st = st.clone();
             thread::spawn(move || {
-                let _slot = slot;
-                let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
                 let _ = session(&st, conn, s);
                 let gone = {
                     let mut d = st.mobile.lock().unwrap();
                     let n = d.live.len();
                     d.live.retain(|l| l.conn != conn);
+                    d.guests.retain(|g| g.0 != conn);
                     let waiting = d.pending.as_ref().is_some_and(|p| p.conn == conn);
                     if waiting {
                         d.pending = None;
@@ -561,7 +586,7 @@ fn clean_name(v: &Value) -> String {
 
 fn session(st: &Arc<State>, conn: u64, sock: TcpStream) -> io::Result<()> {
     sock.set_nodelay(true)?;
-    sock.set_read_timeout(Some(Duration::from_secs(10)))?;
+    sock.set_read_timeout(Some(HANDSHAKE))?;
     sock.set_write_timeout(Some(Duration::from_secs(10)))?;
     let private = {
         let mut d = st.mobile.lock().unwrap();
@@ -628,7 +653,11 @@ fn session(st: &Arc<State>, conn: u64, sock: TcpStream) -> io::Result<()> {
                 let (id, name) = (d.phones[i].id.clone(), d.phones[i].name.clone());
                 let _ = d.save();
                 let notify = NOTICES.into_iter().filter(|k| p["notify"].as_array().is_some_and(|a| a.iter().any(|x| x == k))).collect();
-                d.live.push(Live { conn, phone: id, sock: sock.try_clone()?, out: out.clone(), notify });
+                // the door was shut, or this guest had to go, while it said hello
+                if !d.guests.iter().any(|g| g.0 == conn) {
+                    return Ok(());
+                }
+                d.sign_in(Live { conn, phone: id, sock: sock.try_clone()?, out: out.clone(), notify });
                 name
             };
             changed(st);
@@ -671,6 +700,7 @@ fn session(st: &Arc<State>, conn: u64, sock: TcpStream) -> io::Result<()> {
                     Ok(x) => json!({"id": v["id"], "result": x}),
                     // an older phone ignores `detail` and shows its own sentence
                     Err(e) if e.starts_with("ram_") && (m == "start" || m == "wake") => json!({"id": v["id"], "error": e, "detail": ram_detail(st)}),
+                    Err("phone_limit") => json!({"id": v["id"], "error": "phone_limit", "detail": {"limit": STARTED_MAX}}),
                     Err(e) => json!({"id": v["id"], "error": e}),
                 })?;
             }
@@ -962,12 +992,26 @@ fn start(st: &Arc<State>, phone: &str, p: &Value) -> Res {
     if !agents(st).iter().any(|a| a.0 == agent) {
         return Err("no_such_profile");
     }
+    // held until the pane is counted, so two phones at once can't both take the last place
+    static ONE: Mutex<()> = Mutex::new(());
+    let one = ONE.lock().unwrap();
+    let here: Vec<u64> = st.panes.lock().unwrap().keys().copied().collect();
+    let n = {
+        let mut d = st.mobile.lock().unwrap();
+        d.started.retain(|p| here.contains(p));
+        d.started.len()
+    };
+    if !st.headless && n >= STARTED_MAX {
+        return Err("phone_limit");
+    }
     // the same launch as the app's own new tab (`createPane` in +page.svelte): Claude gets its session id from outside
     let session = (agent == "claude").then(new_secret).transpose().map_err(|_| "io")?
         .map(|h| format!("{}-{}-4{}-a{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32]));
     let root = if w["default"] == true { gembala_dir()? } else { w["root"].as_str().filter(|r| r.starts_with(['/', '~'])).unwrap_or("~").to_string() };
     let r = create_pane(st, &json!({"profile": agent, "workspace": ws, "cwd": root, "account": w["accounts"][agent], "brief": w["brief"], "session": session}), &[])?;
     let id = r["pane"].as_u64().ok_or("io")?;
+    st.mobile.lock().unwrap().started.push(id);
+    drop(one);
     let pane = st.pane(&json!({"pane": id}))?;
     queue_user(st, id, &pane, text.trim().to_string())?;
     st.mobile.lock().unwrap().note(id, "me", text.trim());

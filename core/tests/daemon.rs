@@ -5157,6 +5157,70 @@ fn fr123_phone_pairs_answers_and_is_revoked() {
     let _ = std::fs::remove_dir_all(ts.parent().unwrap());
 }
 
+/// TECH 85.1, 85.3: silent strangers don't keep a registered phone out, and the oldest of them makes room; four agents
+/// opened from phones is the most on a desktop machine, those opened at the machine itself don't count.
+#[test]
+fn tech85_phone_places_and_agents_are_limited() {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    let ts = fake_tailscale("batas");
+    // `start` offers only agents found on PATH, and CI has no codex: a stand-in that is looked up, never run
+    let bin = ts.with_file_name("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("codex"), "#!/bin/sh\necho codex-cli 0.0.0\n").unwrap();
+    std::fs::set_permissions(bin.join("codex"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = PathBuf::from(format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+    let d = start_env("batas", 3600, &[("GEMBALA_TAILSCALE", &ts), ("PATH", &path)]);
+    let run = d.dir.join("run.sh");
+    std::fs::write(&run, "#!/bin/sh\nsleep 60\n").unwrap();
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut ui = Cli::ui(&d);
+    profiles(&d, &mut ui, &format!("[[profile]]\nid = \"codex\"\ncommand = {}\n", json!(run.to_string_lossy())), "run.sh");
+    std::fs::write(d.dir.join("cfg/layout.json"), json!({"workspaces": [{"id": "w1", "name": "gembala", "root": d.dir, "tabs": []}]}).to_string()).unwrap();
+    ui.call("mobile.on", json!({"on": true}));
+    mobile_until(&mut ui, "door", |v| v["open"] == true && v["busy"] == false);
+    let (private, _) = gembala_link::keypair().unwrap();
+    let (inv, mut p) = pair_phone(&mut ui, &private);
+    p.send(json!({"method": "confirm"}));
+    mobile_until(&mut ui, "phone confirm", |v| v["pending"]["phone"] == true);
+    ui.call("mobile.approve", json!({"words": p.l.words}));
+    p.event("paired", |v| v["ok"] == true);
+
+    let mut p = Phone::hello(&inv, &private);
+    p.event("state", |_| true);
+    let guest = || std::net::TcpStream::connect((inv.host.as_str(), inv.port)).unwrap();
+    let hung_up = |s: &mut std::net::TcpStream, wait: u64| {
+        s.set_read_timeout(Some(Duration::from_millis(wait))).unwrap();
+        !matches!(s.read(&mut [0u8; 1]), Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut))
+    };
+    let t0 = Instant::now();
+    let mut first = guest();
+    let _more: Vec<_> = (0..16).map(|_| guest()).collect();
+    assert!(hung_up(&mut first, 2000) && t0.elapsed() < Duration::from_millis(2500), "the oldest stranger makes room before its time is up");
+    assert_eq!(p.call("ping", json!({}))["result"], json!({}), "the phone that is in stays in");
+    let mut again = Phone::hello(&inv, &private);
+    again.event("state", |_| true);
+    let mut quiet = guest();
+    assert!(hung_up(&mut quiet, 6000), "a silent stranger is out after the handshake time");
+
+    ui.call("pane.create", json!({"profile": "codex"}));
+    let go = json!({"ws": "w1", "agent": "codex", "text": "halo"});
+    let opened: Vec<u64> = (0..4).map(|_| {
+        let r = p.call("start", go.clone());
+        r["result"]["pane"].as_u64().unwrap_or_else(|| panic!("{r}"))
+    }).collect();
+    let r = p.call("start", go.clone());
+    assert_eq!((&r["error"], &r["detail"]), (&json!("phone_limit"), &json!({"limit": 4})));
+    ui.call("pane.close", json!({"pane": opened[0]}));
+    let t0 = Instant::now();
+    while p.call("start", go.clone())["result"]["pane"].is_null() {
+        assert!(t0.elapsed() < Duration::from_secs(10), "a closed one makes room");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(p.call("start", go)["error"], "phone_limit");
+    let _ = std::fs::remove_dir_all(ts.parent().unwrap());
+}
+
 /// SEC-45 (3): a script in a pane can't open the door, invite, or approve through the pane channel
 #[test]
 fn fr123_pane_channel_has_no_mobile_methods() {
