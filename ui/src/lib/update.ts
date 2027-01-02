@@ -1,5 +1,5 @@
 /// FR-82: result of the daemon's GitHub release check (`update.status` / `update.changed`)
-export type Upd = { latest?: string; published?: string; url?: string; notes?: string; at?: number; failed_at?: number; check?: boolean; brew?: boolean };
+export type Upd = { latest?: string; published?: string; url?: string; notes?: string; at?: number; failed_at?: number; check?: boolean; brew?: boolean; apk?: { url: string; qr: string[] } };
 
 /// "0.1.10" is newer than "0.1.9"; anything that isn't a dotted number is never newer
 export function newer(latest: string | undefined, cur: string): boolean {

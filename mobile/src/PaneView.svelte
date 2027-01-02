@@ -7,6 +7,7 @@
   import { chosen, same, type Mark } from "./pick";
   import { closeOnBack } from "./back";
   import { call, net, watch, type Pane } from "./net.svelte";
+  import { render } from "./md";
   import { ago, clock, err, t } from "./text";
 
   let { pane, tab, ontab, onback, say, now }: { pane: Pane; tab: string; ontab: (t: string) => void; onback: () => void; say: (s: string) => void; now: number } = $props();
@@ -191,7 +192,7 @@
     {#if view === "chat"}
       <div class="scroll stack chat">
         {#each rows as r}
-          {#if r.who === "tool"}<div class="mute mono">{r.text}</div>{:else}<div class={r.who === "me" ? "me" : "said"}>{r.text}</div>{/if}
+          {#if r.who === "tool"}<div class="mute mono">{r.text}</div>{:else if r.who === "me"}<div class="me">{r.text}</div>{:else}<div class="said">{@html render(r.text)}</div>{/if}
         {:else}
           <p class="mute">{t("pane.empty")}</p>
         {/each}
@@ -202,7 +203,7 @@
             <span class="mono"><span class="done">+{r.add}</span> <span class="del">-{r.del}</span></span><Icon n="go" />
           </button>
         {/if}
-        {#if pane.status === "working"}<div class="working">{pane.last || t("st.working")}…</div>{/if}
+        {#if pane.status === "working"}<div class="working">{t("st.working")}…</div>{/if}
         <div bind:this={end}></div>
       </div>
     {:else if view === "term"}

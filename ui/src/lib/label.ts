@@ -5,7 +5,7 @@ const GENERIC = ["claude code", "claude", "codex", "opencode", "omp", "oh my pi"
 export function cleanTitle(raw: string | undefined, folder = ""): string {
   const t = (raw ?? "")
     .replace(/^OC\s*\|\s*/, "")
-    .replace(/^[\s⠀-⣿✳✻✶✢·*•π⌘▲>|]+/u, "")
+    .replace(/^[\s⠀-⣿◐-◓✳✻✶✢·*•π⌘▲>|]+/u, "")
     .trim();
   const low = t.toLowerCase();
   if (!t || GENERIC.includes(low) || (folder && low === folder.toLowerCase())) return "";

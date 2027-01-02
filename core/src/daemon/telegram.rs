@@ -399,7 +399,7 @@ fn flat_tables<'a>(rows: impl Iterator<Item = &'a str>) -> Vec<String> {
 /// FR-69 label without the spinner and generic titles (agent name)
 pub(super) fn label(title: &str, agent: &str) -> Option<String> {
     // spinner (braille), Claude's ✳, omp's `π >` prefix
-    let t = title.trim_start_matches(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c) || matches!(c, '✳' | '✻' | 'π' | '⌘' | '>') || c.is_whitespace()).trim();
+    let t = title.trim_start_matches(|c: char| ('\u{2800}'..='\u{28ff}').contains(&c) || matches!(c, '✳' | '✻' | '◐' | '◓' | '◑' | '◒' | 'π' | '⌘' | '>') || c.is_whitespace()).trim();
     let generic = t.eq_ignore_ascii_case(agent) || t.eq_ignore_ascii_case("claude code") || t.eq_ignore_ascii_case("command code");
     (!t.is_empty() && !generic).then(|| mask_secrets(t).chars().take(120).collect())
 }
@@ -3054,6 +3054,7 @@ mod tests {
         assert!(!stats_row("2026-11-08 tanpa jam"));
         assert_eq!(label("π > Check tasks", "omp").as_deref(), Some("Check tasks"));
         assert_eq!(label("✳ Claude Code", "claude"), None);
+        assert_eq!(label("◐ Sisa rencana", "claude").as_deref(), Some("Sisa rencana"));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { render } from "./md";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { cancel, Format, requestPermissions, scan } from "@tauri-apps/plugin-barcode-scanner";
   import { version } from "../package.json"; // the app version (ci.yml keeps it equal to tauri.conf.json); no IPC permission
@@ -358,7 +359,7 @@
   <div class="screen">
     <header class="head"><button class="icon" aria-label={t("back")} onclick={() => history.back()}><Icon n="back" /></button><div><b>{sleeper.title}</b><div class="mute"><span class="dot"></span>{t("st.asleep")}{sleeper.at ? `, ${ago(sleeper.at, now)}` : ""}</div></div></header>
     <div class="scroll stack">
-      {#each said as r}{#if r.who === "tool"}<div class="mute mono">{r.text}</div>{:else}<div class={r.who === "me" ? "me" : "said"}>{r.text}</div>{/if}{/each}
+      {#each said as r}{#if r.who === "tool"}<div class="mute mono">{r.text}</div>{:else if r.who === "me"}<div class="me">{r.text}</div>{:else}<div class="said">{@html render(r.text)}</div>{/if}{/each}
       <div class="card pad mute">{t(sleeper.agent ? "sleep.card" : "sleep.shell")}</div>
     </div>
     {@render ramrow("ram.fresh")}
@@ -502,7 +503,7 @@
         <h2>{t("set.conn")}</h2>
         <div class="card"><button class="row" onclick={() => go("machines", true)}><span class="grow">{t("set.machines")}</span><span class="mute">{net.machines.length}</span></button></div>
         {#if cur}
-          <button class="btn no" onclick={() => (sure ? forget(cur.id).then(() => go("", true)) : (sure = true))}>{sure ? t("set.dropsure") : t("set.drop", { m: cur.name })}</button>
+          <button class="btn no apart" onclick={() => (sure ? forget(cur.id).then(() => go("", true)) : (sure = true))}>{sure ? t("set.dropsure") : t("set.drop", { m: cur.name })}</button>
           <p class="mute">{t("set.dropsub")}</p>
         {/if}
       {:else}

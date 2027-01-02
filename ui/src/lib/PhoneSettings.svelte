@@ -8,9 +8,10 @@
   import { errText, loc, t } from "./i18n/state.svelte";
   import { isMac } from "./keys.svelte";
   import { tsKeys, type TsPeer } from "./hosts";
+  import type { Upd } from "./update";
 
   // TECH 74.9: `machines` = connected hosts; a phone pairs with each machine on its own, and the page works on the one picked
-  let { page, onpage, ontelegram, machines = [], added = [] }: { page: "mobile" | "tailscale"; onpage: (p: "mobile" | "tailscale") => void; ontelegram: () => void; machines?: { name: string; label: string }[]; added?: { name: string; label: string }[] } = $props();
+  let { page, onpage, ontelegram, machines = [], added = [], upd = null }: { upd?: Upd | null; page: "mobile" | "tailscale"; onpage: (p: "mobile" | "tailscale") => void; ontelegram: () => void; machines?: { name: string; label: string }[]; added?: { name: string; label: string }[] } = $props();
   let on = $state(""); // "" = this Mac
 
   type Phone = { id: string; name: string; key: string; since: number; seen: number; online: boolean; write?: boolean };
@@ -25,6 +26,8 @@
   let now = $state(Date.now());
   let dropAsk = $state("");
   let copied = $state(false);
+  let getApp = $state(false); // pen 332: the code that downloads the phone app
+  let copiedApk = $state(false);
 
   // TECH 79.7, pen 304: a phone paired here goes to the other machines without another scan
   type Card = { host: string; port: number; key: string; name: string };
@@ -200,6 +203,11 @@
 <!-- back from the Tailscale app or its admin page: look again without a click -->
 <svelte:window onfocus={check} />
 
+{#snippet code(rows: string[], label: string)}
+  {@const n = rows.length}
+  <svg viewBox="-3 -3 {n + 6} {n + 6}" role="img" aria-label={label} shape-rendering="crispEdges"><path fill="#fff" d="M-3-3h{n + 6}v{n + 6}h-{n + 6}z" /><path d={qr(rows)} /></svg>
+{/snippet}
+
 {#snippet openBtn()}
   {#if ts?.state === "missing"}
     <button class="mini pri" onclick={() => invoke("open_url", { url: "https://tailscale.com/download" })}>{t("set.ts.get")}</button>
@@ -241,6 +249,27 @@
       </div>
     </div>
   {/if}
+  <h4>{t("set.mob.app")}</h4>
+  <section>
+    {#if upd?.apk && getApp}
+      <div class="qr">
+        {@render code(upd.apk.qr, t("set.mob.appQr"))}
+        <div>
+          <p>{t("set.mob.appScan", { v: upd.latest ?? "" })}</p>
+          <small>{t("set.mob.appAllow")}</small>
+          <div class="acts">
+            <button class="mini" onclick={() => (invoke("copy_text", { text: upd?.apk?.url }), (copiedApk = true), setTimeout(() => (copiedApk = false), 1500))}>{t(copiedApk ? "set.mob.copied" : "set.mob.appCopy")}</button>
+            <button class="mini" onclick={() => (getApp = false)}>{t("set.mob.appHide")}</button>
+          </div>
+        </div>
+      </div>
+    {:else if upd?.apk}
+      <div class="row"><span>Gembala Mobile {upd.latest}<small>{t("set.mob.appSub")}</small></span><button class="mini" onclick={() => (getApp = true)}>{t("set.mob.show")}</button></div>
+    {:else}
+      <div class="row"><span>{t(upd?.latest ? "set.mob.appNone" : "set.mob.appUnknown")}<small>{t("set.mob.appNoneSub")}</small></span><button class="mini" onclick={() => call("update.check").catch(() => {})}>{t("set.mob.appCheck")}</button></div>
+    {/if}
+  </section>
+  <h4>{t("set.mob.link")}</h4>
   <section>
     <div class="row">
       <span>{t("set.mob.on")}<small>{door?.busy ? t("set.mob.busy") : ready || door?.on ? t("set.mob.onSub") : t("set.mob.needTs")}</small></span>
@@ -262,9 +291,8 @@
           </div>
         </div>
       {:else if door.invite && left > 0}
-        {@const n = door.invite.qr.length}
         <div class="qr">
-          <svg viewBox="-3 -3 {n + 6} {n + 6}" role="img" aria-label={t("set.mob.qr")} shape-rendering="crispEdges"><path fill="#fff" d="M-3-3h{n + 6}v{n + 6}h-{n + 6}z" /><path d={qr(door.invite.qr)} /></svg>
+          {@render code(door.invite.qr, t("set.mob.qr"))}
           <div>
             <ol>
               <li>{t("set.mob.s1")}</li>
@@ -547,7 +575,15 @@
     height: 190px;
     border-radius: 6px;
   }
-  .qr > div,
+  .qr > div {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+  }
+  .qr p {
+    margin: 0;
+  }
   .pick {
     display: flex;
     align-items: center;

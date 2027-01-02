@@ -1843,7 +1843,7 @@
         </section>
         <p class="note">{t("set.apps.note")}</p>
       {:else if sec === "mobile" || sec === "tailscale"}
-        <PhoneSettings page={sec} onpage={(p) => (sec = p)} ontelegram={() => (sec = "telegram")} machines={hosts.filter((h) => h.state === "ok").map((h) => ({ name: h.name, label: h.label || h.name }))} added={hosts.map((h) => ({ name: h.name, label: h.label || h.name }))} />
+        <PhoneSettings {upd} page={sec} onpage={(p) => (sec = p)} ontelegram={() => (sec = "telegram")} machines={hosts.filter((h) => h.state === "ok").map((h) => ({ name: h.name, label: h.label || h.name }))} added={hosts.map((h) => ({ name: h.name, label: h.label || h.name }))} />
       {:else if sec === "host"}
         <!-- FR-114 / SEC-44: SSH hosts and paired devices (mockups 46 + 47) -->
         <h4>
