@@ -120,7 +120,8 @@
   $effect(() => {
     const was = toldLight;
     toldLight = isLight;
-    if (was !== undefined && was !== isLight && ready && wantsScheme) call("pane.write", { pane, data: b64(enc.encode(schemeReport(isLight))) });
+    // a pane locked by the harness or a machine that is away refuses the write: the agent just keeps its colours
+    if (was !== undefined && was !== isLight && ready && wantsScheme) call("pane.write", { pane, data: b64(enc.encode(schemeReport(isLight))) }).catch(() => {});
   });
 
   // FR-34: [ui] from config applies right away without a restart; ⌘=/⌘- zoom on top of the config size
@@ -239,6 +240,7 @@
     if (k === "C") onprompt(false);
     if (k === "A") {
       kitty = []; // shell back at the prompt: keyboard flags of an app that crashed don't carry over to the shell
+      wantsScheme = false; // nor its colour-scheme reports: the shell would get them as typed text
       const a = term.registerMarker(0);
       if (a) blocks.push({ a, cmd: "", dir: data.slice(2) }); // `A;<folder>`: folder boleh berisi `;`
       if (blocks.length > 1000) blocks.shift()?.a.dispose(); // ponytail: last 1000 blocks, the rest goes with the scrollback
@@ -647,9 +649,11 @@
       });
     term.parser.registerCsiHandler({ prefix: "?", final: "n" }, (params) => {
       if (params[0] !== 996) return false;
-      if (!replaying) call("pane.write", { pane, data: b64(enc.encode(schemeReport(isLight))) });
+      if (!replaying) call("pane.write", { pane, data: b64(enc.encode(schemeReport(isLight))) }).catch(() => {});
       return true;
     });
+    // a full reset (RIS) ends the mode like every other one
+    term.parser.registerEscHandler({ final: "c" }, () => ((wantsScheme = false), false));
     term.textarea?.addEventListener("focus", () => onfocusin());
     // listener on the parent: block buttons sit outside the xterm element, the cursor may move onto them
     const host = el.parentElement!;

@@ -1334,6 +1334,17 @@ mod tests {
         let mut settings: serde_json::Value = serde_json::from_str(hook_flags(&by("claude"), &h, false).0[1].as_str()).unwrap();
         // FR-34: "auto" hangs on this machine's own Claude settings; the typed wrapper adds it when it runs
         settings.as_object_mut().unwrap().remove("theme");
+        // the account's own folder decides, not Utama's: its env is on the profile by the time the flags are made
+        let acct = std::env::temp_dir().join(format!("gembala-tema-akun-{}", std::process::id()));
+        std::fs::create_dir_all(&acct).unwrap();
+        let mut other = by("claude");
+        other.env.push(("CLAUDE_CONFIG_DIR".into(), acct.to_string_lossy().into_owned()));
+        for (theme, auto) in [("dark", true), ("light-daltonized", false)] {
+            std::fs::write(acct.join("settings.json"), format!(r#"{{"theme": "{theme}"}}"#)).unwrap();
+            let s: serde_json::Value = serde_json::from_str(hook_flags(&other, &h, false).0[1].as_str()).unwrap();
+            assert_eq!(s.get("theme").is_some(), auto, "{theme}");
+        }
+        let _ = std::fs::remove_dir_all(&acct);
         assert_eq!(settings["hooks"]["Stop"][0]["hooks"][0]["command"], "'/Apps/Gem bala/gembala' hook claude stop");
         assert_eq!(settings["hooks"]["PostToolUse"][0]["hooks"][0]["command"], "'/Apps/Gem bala/gembala' hook claude tool");
         assert_eq!(settings["hooks"]["StopFailure"][0]["hooks"][0]["command"], "'/Apps/Gem bala/gembala' hook claude stop");
