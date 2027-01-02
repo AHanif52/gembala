@@ -3360,8 +3360,10 @@ fn check_submits(st: &State) {
 
 /// TECH 43: the Enter never took: logged, and kept on the pane for the "Butuh lu" strip (msg.list `stuck`, `msg.enter_now`)
 fn mark_stuck(st: &State, pane: &Pane, c: SentCheck) {
-    record(st, "unconfirmed", &c.msg, Some("no_enter"));
+    let msg = c.msg.clone();
+    // before the log: its `msg.event` makes the app read `msg.list` at once, and nothing tells it to look again later
     *pane.stuck.lock().unwrap() = Some((c.seq, c.msg));
+    record(st, "unconfirmed", &msg, Some("no_enter"));
 }
 
 /// Queue: expires after 10 minutes; every message is checked again right before writing (SEC-28).
