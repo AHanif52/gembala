@@ -260,10 +260,10 @@
                   <button class="pri" disabled={busy || !commit.text.trim()}>{simple ? t("chg.saveVer") : tn("rev.commit", dirty.length)}</button></span>
               </form>
             {:else}
-              <span class="m grow">{#if files?.length}{t("rev.seenOf", { n: seen, all: files.length })}{/if}{#if again}<br /><span class="amber">{tn("rev.againN", again)}</span>{/if}</span>
+              <span class="m grow">{#if files?.length}{t("rev.seenOf", { n: seen, all: files.length })}{/if}{#if again}<br /><span class="amber">{tn("rev.againN", again)}</span>{/if}{#if written.length && !cur.alive}<br /><span class="amber">{t("rev.paneGone")}</span>{/if}</span>
               <!-- as in the changes panel: a folder on another machine is read, not committed, from here -->
               {#if dirty.length && !cur.host}<button onclick={() => (commit = { text: "", error: "" })}><Icon name="commit" />{simple ? t("chg.saveVer") : tn("rev.commit", dirty.length)}</button>{/if}
-              {#if written.length}<button disabled={busy || !cur.alive} title={cur.alive ? undefined : t("rev.paneGone")} onclick={send}><Icon name="send" />{tn("rev.send", written.length)}</button>{/if}
+              {#if written.length}<button disabled={busy || !cur.alive} onclick={send}><Icon name="send" />{tn("rev.send", written.length)}</button>{/if}
               <button class="pri" onclick={done}><Icon name="check" />{after ? t("rev.doneNext", { name: nameOf(after) }) : t("rev.done")}</button>
             {/if}
           </footer>
@@ -336,6 +336,8 @@
   .note { position: sticky; left: 0; display: grid; gap: 4px; max-width: 720px; margin: 8px 12px 8px 42px; padding: 8px 12px; border: 1px solid var(--tx-blue); border-radius: 8px; background: var(--card); font: 13px/1.45 system-ui, sans-serif; }
   .note > .m { display: flex; justify-content: space-between; font-size: 12px; }
   .note textarea { padding: 0; border: 0; background: none; }
+  .note textarea:focus-visible { outline: none; }
+  .note:has(textarea:focus-visible) { outline: 1px solid var(--accent); }
   textarea { box-sizing: border-box; width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: var(--fg); font: 13px/1.45 system-ui, sans-serif; resize: vertical; }
   footer { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px; border-top: 1px solid var(--line); }
   footer button { display: inline-flex; align-items: center; gap: 7px; min-height: 30px; padding: 0 12px; border: 1px solid var(--btn-line); background: var(--btn); font-weight: 600; }
