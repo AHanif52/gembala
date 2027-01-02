@@ -17,16 +17,44 @@ use std::thread;
 
 pub const KC_SERVICE: &str = "dev.gembala.app";
 
-/// SEC-20: the UI channel secret in the login store, same service/account words on every system.
-/// macOS uses the Keychain through `security-framework`; Linux the Secret Service through `keyring`.
-#[cfg(target_os = "macos")]
-fn secret_get(account: &str) -> Option<String> {
-    security_framework::passwords::get_generic_password(KC_SERVICE, account).ok().and_then(|s| String::from_utf8(s).ok())
+/// A login-store lookup: the item, or nothing there, or there but unreadable. The last two both read as "no value",
+/// but only `Absent` may be replaced: a denied or failed read (`Locked`) must not overwrite an item that exists, or a
+/// user who refuses the password dialog would silently get a fresh item each time (SEC-44).
+enum Got {
+    Found(String),
+    Absent,
+    Locked,
 }
 
+/// macOS Keychain: the only "not there" is `errSecItemNotFound`; a refused dialog is `errSecAuthFailed` and any other
+/// status (no interaction allowed, …) is also a read that failed, not an absence.
+#[cfg(target_os = "macos")]
+fn secret_lookup(account: &str) -> Got {
+    const ITEM_NOT_FOUND: i32 = -25300; // errSecItemNotFound
+    match security_framework::passwords::get_generic_password(KC_SERVICE, account) {
+        Ok(bytes) => String::from_utf8(bytes).map_or(Got::Locked, Got::Found),
+        Err(e) if e.code() == ITEM_NOT_FOUND => Got::Absent,
+        Err(_) => Got::Locked,
+    }
+}
+
+/// Secret Service: `NoEntry` is the only absence; any other error is a store that wouldn't answer.
 #[cfg(not(target_os = "macos"))]
+fn secret_lookup(account: &str) -> Got {
+    match keyring::Entry::new(KC_SERVICE, account).and_then(|e| e.get_password()) {
+        Ok(s) => Got::Found(s),
+        Err(keyring::Error::NoEntry) => Got::Absent,
+        Err(_) => Got::Locked,
+    }
+}
+
+/// SEC-20: the UI channel secret in the login store, same service/account words on every system. A read that failed
+/// reads the same as no value; callers that must tell them apart use `secret_lookup`.
 fn secret_get(account: &str) -> Option<String> {
-    keyring::Entry::new(KC_SERVICE, account).ok()?.get_password().ok()
+    match secret_lookup(account) {
+        Got::Found(s) => Some(s),
+        Got::Absent | Got::Locked => None,
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -585,6 +613,16 @@ fn parse_pair(item: &str) -> Option<(String, SigningKey)> {
     Some((id.to_string(), decode_pair_key(b64).ok()?)).filter(|(id, _)| pair_id_ok(id))
 }
 
+/// A login-store read as `pair_of` needs it: the value if present, `None` if genuinely absent (an item may then be
+/// made), or the `pair_locked` error if the store holds it but wouldn't answer — the caller must not replace it.
+fn item_or_locked(got: Got) -> io::Result<Option<String>> {
+    match got {
+        Got::Found(s) => Ok(Some(s)),
+        Got::Absent => Ok(None),
+        Got::Locked => Err(err("pair_locked")),
+    }
+}
+
 /// SEC-44: per-host pair id and Ed25519 private key in the login store, one item (one dialog after an update, where
 /// two items meant two). `create` = make what is missing on first use. An older pairing's two items are joined into
 /// the one the first time they are read; the old id item is left for `forget_host`.
@@ -594,11 +632,17 @@ fn pair_of(host: &str, create: bool) -> io::Result<Option<(String, SigningKey)>>
         return Ok(Some(p.clone()));
     }
     let account = format!("pair:{host}");
-    let item = secret_get(&account);
+    // SEC-44: a store that has the item but won't hand it over (the user refused the dialog, no interaction allowed) is
+    // never treated as "nothing here" — that would make and save a fresh key under the host the user is still paired to
+    let item = item_or_locked(secret_lookup(&account))?;
     let mut found = item.as_deref().and_then(parse_pair);
     if found.is_none() {
         let key = item.as_deref().map(decode_pair_key).transpose()?; // the older form: the seed alone
-        let id = key.as_ref().and_then(|_| secret_get(&format!("pair-id:{host}"))).filter(|s| pair_id_ok(s));
+        // the older pairing keeps its id in a second item; a refused read there must not invent one either
+        let id = match key.as_ref() {
+            None => None,
+            Some(_) => item_or_locked(secret_lookup(&format!("pair-id:{host}")))?.filter(|s| pair_id_ok(s)),
+        };
         if !create && (key.is_none() || id.is_none()) {
             return Ok(None);
         }
@@ -947,6 +991,16 @@ mod tests {
         assert_eq!(l.iter().map(|h| h["name"].as_str().unwrap()).collect::<Vec<_>>(), ["devbox", "dev2", "nas"]);
         assert_eq!(l[1], json!({"name": "dev2", "user": "aufa", "addr": "10.0.4.12", "via": "bastion"}));
         assert_eq!(l[2]["addr"], "nas.local");
+    }
+
+    /// SEC-44: a store that has the pair item but won't hand it over is a locked read, never an empty slot, so
+    /// `pair_of` refuses instead of making a replacement key under a host the user is still paired to.
+    #[test]
+    fn a_refused_pair_read_is_not_an_empty_slot() {
+        assert_eq!(item_or_locked(Got::Found("v".into())).unwrap().as_deref(), Some("v"));
+        assert_eq!(item_or_locked(Got::Absent).unwrap(), None);
+        let e = item_or_locked(Got::Locked).unwrap_err();
+        assert_eq!(e.to_string(), "pair_locked");
     }
 
     #[test]
