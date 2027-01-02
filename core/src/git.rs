@@ -58,6 +58,59 @@ pub fn worktree_add(cwd: &Path, name: &str, dir: Option<&str>) -> Result<Value, 
     Ok(json!({"dir": d, "branch": branch}))
 }
 
+/// FR-133: toplevel of the repo at `cwd`, and the folder all its worktrees share (the key of a remembered choice)
+fn repo_of(cwd: &Path) -> Result<(std::path::PathBuf, String), &'static str> {
+    let line = |arg| git(cwd, &["rev-parse", arg]).map(|s| s.trim_end_matches('\n').to_string()).filter(|s| !s.is_empty()).ok_or("not_repo");
+    let root = std::path::PathBuf::from(line("--show-toplevel")?);
+    // relative to `cwd` unless git says otherwise; `join` keeps an absolute one
+    let common = cwd.join(line("--git-common-dir")?).canonicalize().map_err(|_| "not_repo")?;
+    Ok((root, common.to_string_lossy().into_owned()))
+}
+
+/// The remembered choice, without the files that are gone by now
+fn saved_choice(root: &Path, common: &str) -> Option<crate::wtsetup::Saved> {
+    let mut s = crate::wtsetup::saved(common)?;
+    s.copy.retain(|p| root.join(p).symlink_metadata().is_ok());
+    Some(s)
+}
+
+/// FR-133: what a new worktree of this repo would lack, and the choice remembered for it
+pub fn worktree_plan(cwd: &Path) -> Result<Value, &'static str> {
+    let (root, common) = repo_of(cwd)?;
+    let listed = git_for(&root, &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], Duration::from_secs(10)).unwrap_or_default();
+    let mut r = crate::wtsetup::files(&root, &listed);
+    r["saved"] = saved_choice(&root, &common).map_or(Value::Null, |s| json!({"copy": s.copy, "cmd": s.cmd}));
+    Ok(r)
+}
+
+/// FR-133: `worktree_add`, then the chosen files. A file that can't be copied leaves the worktree as it is and is named in
+/// `failed`. `choice` = `None` uses what is remembered; `remember`: true keeps the choice, false forgets the repo.
+/// The command isn't run here: the window types it into the worktree's pane, where the user sees it (SEC-49 (4)).
+pub fn worktree_setup(cwd: &Path, name: &str, dir: Option<&str>, choice: Option<crate::wtsetup::Saved>, remember: Option<bool>) -> Result<Value, &'static str> {
+    use crate::wtsetup;
+    let (root, common) = repo_of(cwd)?;
+    if choice.as_ref().is_some_and(|c| !wtsetup::cmd_ok(&c.cmd)) {
+        return Err("bad_cmd");
+    }
+    let c = choice.or_else(|| saved_choice(&root, &common)).unwrap_or_default();
+    let t = std::time::Instant::now();
+    let mut r = worktree_add(cwd, name, dir)?;
+    r["add_ms"] = json!(t.elapsed().as_millis() as u64);
+    let t = std::time::Instant::now();
+    match wtsetup::copy(&root, Path::new(r["dir"].as_str().unwrap_or_default()), &c.copy) {
+        Ok(kept) => r["kept"] = json!(kept),
+        Err(f) => r["failed"] = json!({"code": f.code, "path": f.path}),
+    }
+    r["copy_ms"] = json!(t.elapsed().as_millis() as u64);
+    if let Some(keep) = remember {
+        // the worktree is there either way: say so instead of failing the whole step
+        r["remembered"] = json!(wtsetup::remember(&common, keep.then_some(&c)).is_ok());
+    }
+    r["copy"] = json!(c.copy);
+    r["cmd"] = json!(c.cmd);
+    Ok(r)
+}
+
 /// FR-71: remove an extra worktree (not the main repo). Changes present and no `force` = file list, nothing removed.
 pub fn worktree_remove(dir: &Path, force: bool) -> Result<Value, &'static str> {
     let list = git(dir, &["worktree", "list", "--porcelain"]).ok_or("not_repo")?;
@@ -344,6 +397,36 @@ mod tests {
         assert_eq!(r["files"], json!([{"path": "a.txt", "st": "M", "add": 2, "del": 1}, {"path": "b.txt", "st": "A", "add": 2, "del": 0}]));
         assert_eq!(worktree_remove(&dir, true).unwrap()["removed"], true);
         assert!(!dir.exists());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn worktree_gets_the_chosen_files() {
+        let base = std::env::temp_dir().join(format!("gembala-wtp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        std::fs::create_dir_all(repo.join("ui/node_modules")).unwrap();
+        let sh = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap().status.success(), "{args:?}");
+        sh(&["init", "-q"]);
+        for (f, text) in [(".gitignore", ".env*\nnode_modules/\n"), (".env", "A=1"), (".env.local", "B"), ("ui/node_modules/x.js", "x"), ("ui/a.txt", "a")] {
+            std::fs::write(repo.join(f), text).unwrap();
+        }
+        sh(&["add", ".gitignore", "ui/a.txt"]);
+        sh(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a"]);
+        // from a folder inside the repo the paths are still those of its top
+        let plan = worktree_plan(&repo.join("ui")).unwrap();
+        let rows: Vec<_> = plan["files"].as_array().unwrap().iter().map(|f| (f["path"].as_str().unwrap(), f["on"] == true)).collect();
+        assert_eq!(rows, [(".env", true), (".env.local", true), ("ui/node_modules", false)]);
+        let pick = |copy: &[&str], cmd: &str| Some(crate::wtsetup::Saved { copy: copy.iter().map(|s| s.to_string()).collect(), cmd: cmd.into() });
+        assert_eq!(worktree_setup(&repo, "a", None, pick(&[], "a\nb"), None), Err("bad_cmd"));
+        let r = worktree_setup(&repo.join("ui"), "a", None, pick(&[".env"], "npm ci"), None).unwrap();
+        let dir = std::path::PathBuf::from(r["dir"].as_str().unwrap());
+        assert!(dir.join(".env").exists() && !dir.join(".env.local").exists() && dir.join("ui/a.txt").exists());
+        assert_eq!((r["cmd"].as_str(), r["failed"].is_null(), r["kept"].clone()), (Some("npm ci"), true, json!([])));
+        assert_eq!(repo_of(&dir).unwrap().1, repo_of(&repo).unwrap().1, "one key for every worktree of a repo");
+        let r = worktree_setup(&repo, "b", None, pick(&["../x"], ""), None).unwrap();
+        assert_eq!(r["failed"], json!({"code": "copy_outside", "path": "../x"}));
+        assert_eq!(worktree_plan(&base), Err("not_repo"));
         let _ = std::fs::remove_dir_all(base);
     }
 

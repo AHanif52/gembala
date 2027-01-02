@@ -13,6 +13,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { AGENTS, GLYPH, belowOf, muteEnd, muted, shown, sideOf, type SideShow, type SideSize, type Tab, type Ws } from "$lib/sidebar";
   import { loadOf, portText, sum, type Load, type Port, type Stats, type Use } from "$lib/load";
   import LoadCard from "$lib/LoadCard.svelte";
+  import WtFiles from "$lib/WtFiles.svelte";
+  import WtSetup from "$lib/WtSetup.svelte";
+  import { planOf, runOf, type WtPlan, type WtRun } from "$lib/worktree";
   import PortList from "$lib/PortList.svelte";
   import SideRail from "$lib/SideRail.svelte";
   import Icon, { type IconName } from "$lib/Icon.svelte";
@@ -471,6 +474,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   function rowEnd(p: number, words = simple): { st: string; icon?: IconName; text: string } {
     if (paneCut(p)) return { st: "", text: tt("side.alive") };
     const st = stat(p);
+    if (setups[p] && setups[p].state !== "canceled") return setups[p].code !== undefined || setups[p].copyFailed ? { st: "stuck", text: tt("wts.stateBad") } : { st: "working", text: tt("wts.state") };
     const limit = meta[p]?.limit;
     if (limit && st !== "blocked" && st !== "approve") return { st: "stuck", icon: "timer", text: limit.reset_at ? tt("side.limitAt", { time: resetClock(limit.reset_at) }) : tt("side.limit") };
     const { word, age } = statusParts(p);
@@ -623,9 +627,22 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       // FR-71 + FR-75: "in a worktree" = a new worktree of the asker's repo first, the helper opens there
       if (o.worktree) {
         const name = `${o.profile}-${Date.now().toString(36).slice(-4)}`;
-        const wr = await call("git.worktree_add", { pane: o.from_pane, name }).catch((e) => ({ error: String(e?.message ?? e) }));
+        // FR-133 (7): no `copy` = what the user chose to remember for this repo, or nothing
+        const wr = await makeWorktree({ pane: o.from_pane, name });
         if (wr.error) return void say(tOr(`wt.err.${wr.error}`, errText(wr.error, wr.args)));
         cwd = wr.dir;
+        const run = runOf(wr, Date.now());
+        if (run) {
+          const shell = await createPane({ workspace: o.workspace, cwd });
+          w!.tabs.splice(w!.tabs.indexOf(t) + 1 + w!.tabs.filter((x) => x.parent === t.id).length, 0, { id: uid(), title: name, tree: { pane: shell }, focus: shell, parent: t.id, opener: o.from_pane });
+          if (!(await prepared(shell, run, agentName(o.profile)))) return;
+          const over = await swapToProfile(shell, o.profile, o.account || undefined, false, { under: true, cwd, model: o.model, effort: o.effort });
+          if (over === undefined) return;
+          quietAt[over] = Date.now();
+          const r = await call("open.approve", { id: o.id, pane: over }).catch((e) => ({ error: String(e) }));
+          if (r?.error) call("pane.close", { pane: over }).catch(() => {});
+          return;
+        }
       }
       const id = await createPane({ workspace: o.workspace, profile: o.profile, account: o.account || undefined, cwd, model: o.model, effort: o.effort });
       quietAt[id] = Date.now();
@@ -741,7 +758,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const pickable = $derived(startProfiles.filter((p) => ["claude", "codex", "omp", "commandcode"].includes(p.agent)));
   // FR-71: agent in a new worktree (pen screen 07): name, folder (default `<repo>.<name>`), profile
   // TECH 75.4: `parent` = folder picked with the button next to Folder; the worktree goes in it as <parent>/<name>
-  let wt = $state<{ pane: number; wi: number; root: string; name: string; dir: string; dirSet: boolean; prof: number; err: string; parent?: string } | null>(null);
+  let wt = $state<{ pane: number; wi: number; root: string; name: string; dir: string; dirSet: boolean; prof: number; err: string; parent?: string; plan: WtPlan | null; busy?: boolean } | null>(null);
   const wtDir = (w: { root: string; name: string; parent?: string }) => (w.parent ? `${w.parent}/${w.name.trim()}` : `${w.root}.${w.name.trim()}`);
   async function pickWtParent() {
     const path = await invoke<string | null>("pick_folder").catch(() => null);
@@ -754,22 +771,85 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const root = pane === undefined ? "" : meta[pane]?.git?.root;
     if (pane === undefined || !root) return say(tt("wt.err.not_repo"));
     const name = `agent-${(w.tabs.length + 1).toString()}`;
-    wt = { pane, wi, root, name, dir: `${root}.${name}`, dirSet: false, prof: 0, err: "" };
+    wt = { pane, wi, root, name, dir: `${root}.${name}`, dirSet: false, prof: 0, err: "", plan: null };
+    const mine = wt;
+    // a host with an older Gembala can't list them: the dialog is then what it was
+    call("git.worktree_plan", { pane }).then((r) => wt?.pane === mine.pane && wt.root === mine.root && !wt.plan && (wt.plan = planOf(r))).catch(() => {});
     tick().then(() => document.querySelector<HTMLInputElement>(".wtdlg input")?.select());
   }
   async function createWorktree() {
-    if (!wt) return;
+    if (!wt || wt.busy) return;
     const p = startProfiles[wt.prof];
-    const r = await call("git.worktree_add", { pane: wt.pane, name: wt.name.trim(), dir: wt.dirSet ? wt.dir : undefined }).catch((e) => ({ error: String(e?.message ?? e) }));
-    if (r.error) return void (wt.err = tOr(`wt.err.${r.error}`, errText(r.error, r.args)));
-    const wi = wt.wi;
+    const { plan, wi, name } = wt;
+    Object.assign(wt, { busy: true, err: "" });
+    const choice = plan ? { copy: plan.files.filter((f) => f.on).map((f) => f.path), cmd: plan.cmd, remember: plan.keep } : {}; // not listed yet: what is remembered, as for a helper
+    const r = await makeWorktree({ pane: wt.pane, name: name.trim(), dir: wt.dirSet ? wt.dir : undefined, ...choice });
+    if (r.error) return void (wt && Object.assign(wt, { busy: false, err: tOr(`wt.err.${r.error}`, errText(r.error, r.args)) }));
     wt = null;
-    await newTab(p?.id, wi, p?.account, { cwd: r.dir, from_pane: undefined });
-    say(`Worktree ${home(r.dir)} · branch ${r.branch}`);
+    const run = runOf(r, Date.now());
+    if (!run) {
+      await newTab(p?.id, wi, p?.account, { cwd: r.dir, from_pane: undefined });
+      return say(`Worktree ${home(r.dir)} · branch ${r.branch}`);
+    }
+    // FR-133 (pen 323): the command runs in a plain shell of the worktree; the agent then opens over it
+    const shell = await newTab(undefined, wi, undefined, { cwd: r.dir, from_pane: undefined });
+    const tb = wss[wi]?.tabs.find((x) => panes(x.tree).includes(shell));
+    if (tb) tb.title = name.trim();
+    if (await prepared(shell, run, p?.label ?? "agent")) await swapToProfile(shell, p.id, p.account, false, { under: true, cwd: r.dir });
+  }
+  async function makeWorktree(a: Record<string, unknown>): Promise<any> {
+    const ask = (m: string) => call(m, a).catch((e) => ({ error: String(e?.message ?? e) }));
+    const r = await ask("git.worktree_setup");
+    return /unknown_method/.test(r.error ?? "") ? ask("git.worktree_add") : r;
+  }
+  // FR-133: worktrees being made ready, by the shell pane in them. `go` answers the one waiting to start the agent.
+  let setups = $state<Record<number, WtRun & { agent: string }>>({});
+  const setupGo: Record<number, (start: boolean) => void> = {};
+  /// true = start the agent over this shell now; false = called off, or the pane is gone
+  function prepared(pane: number, run: WtRun, agent: string): Promise<boolean> {
+    setups[pane] = { ...run, agent };
+    if (run.state === "run") void runSetup(pane);
+    return new Promise((done) => (setupGo[pane] = done));
+  }
+  function endSetup(pane: number, start: boolean) {
+    delete setups[pane];
+    setupGo[pane]?.(start);
+    delete setupGo[pane];
+  }
+  const atPromptSoon = async (pane: number, ms: number) => {
+    for (const t0 = Date.now(); !atPrompt[pane] && setups[pane] && Date.now() - t0 < ms; ) await new Promise((r) => setTimeout(r, 50));
+  };
+  async function runSetup(pane: number) {
+    Object.assign(setups[pane], { state: "run", code: undefined, at: Date.now() });
+    await atPromptSoon(pane, 5000); // a shell without Gembala's markers never says so; typed ahead it still runs
+    if (setups[pane]?.state !== "run") return;
+    setups[pane].at = Date.now();
+    atPrompt[pane] = false;
+    ran[pane] = true;
+    toShell(pane, setups[pane].cmd, true);
+  }
+  function setupDone(pane: number, code: number) {
+    const s = setups[pane];
+    if (s?.state !== "run") return;
+    if (code === 0) endSetup(pane, true);
+    else Object.assign(s, { state: "failed", code });
+  }
+  /// FR-50 for the running command; the shell stays
+  async function stopSetup(pane: number) {
+    if (setups[pane]?.state !== "run") return;
+    setups[pane].state = "stopping";
+    await call("pane.kill", { pane }).catch(() => {});
+    await atPromptSoon(pane, 4000);
+  }
+  const skipSetup = async (pane: number) => (await stopSetup(pane), setups[pane] && endSetup(pane, true));
+  const cancelSetup = async (pane: number) => (await stopSetup(pane), setups[pane] && (setups[pane].state = "canceled"));
+  function removeSetup(pane: number) {
+    const dir = setups[pane].dir;
+    endSetup(pane, false);
+    for (const [wi, w] of wss.entries()) for (const t of w.tabs) if (panes(t.tree).includes(pane)) return void removeWorktree(wi, t, dir);
   }
   /// FR-71: close the tab, then remove its worktree; uncommitted changes = a confirmation listing the files
-  async function removeWorktree(wi: number, t: Tab) {
-    const dir = meta[t.focus]?.git?.root;
+  async function removeWorktree(wi: number, t: Tab, dir: string | undefined = meta[t.focus]?.git?.root) {
     if (!dir) return;
     const go = async (force: boolean) => {
       for (const p of withUnder(panes(t.tree))) await call("pane.close", { pane: p }).catch(() => {});
@@ -1902,6 +1982,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   async function onexit(pane: number) {
     if (relaunching.has(pane) || asleep[pane]) return; // FR-125: a slept pane's process ends, its tab stays
     if (confirm?.pane === pane) confirm = null;
+    if (setups[pane]) endSetup(pane, false);
     // FR-107: the hidden shell under a structured pane died: the link goes, closing that pane just removes it
     const over = Object.keys(meta).map(Number).find((k) => meta[k].under === pane);
     if (over !== undefined) {
@@ -4477,7 +4558,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
               </div>
             {/if}
             {@const ed = editorShown(pane) && (!compared || (here && pane === t.focus))}
-            <div class="body" class:withbar={bar} class:withhead={head} class:withedit={ed} class:withpbar={barShown(pane)} oncontextmenu={(e) => paneMenu(e, pane)} role="presentation">
+            <div class="body" class:withbar={bar} class:withhead={head} class:withedit={ed} class:withpbar={barShown(pane) || !!setups[pane]} oncontextmenu={(e) => paneMenu(e, pane)} role="presentation">
               <!-- FR-99 P2: the agent's own question, read from its screen; the buttons are the bot's buttons. The original
                    dialog stays visible in the terminal below. A pane whose bar is off keeps its own dialog as before. -->
               {#if barShown(pane)}
@@ -4531,7 +4612,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                   {#if barError[pane]}<div class="berr" role="alert">{barError[pane]}</div>{/if}
                 </div>
               {/if}
-              <div class="tslot" class:withpbar={barShown(pane)}>
+              {#if setups[pane]}
+                <WtSetup run={{ ...setups[pane], dir: home(setups[pane].dir) }} agent={setups[pane].agent} onretry={() => runSetup(pane)} onskip={() => skipSetup(pane)} oncancel={() => cancelSetup(pane)}
+                  onremove={() => removeSetup(pane)} onkeep={() => endSetup(pane, false)} />
+              {/if}
+              <div class="tslot" class:withpbar={barShown(pane) || !!setups[pane]}>
               {#if active && meta[pane]?.kind === "commandcode"}
               <StructuredPane {pane} agent={meta[pane].agent === "agy" ? "agy" : meta[pane].agent === "omp" ? "omp" : "commandcode"} cwd={meta[pane].cwd ?? ""} efforts={openEfforts}
                 focused={at.ws === wi && at.tab === ti && pane === t.focus && lempar?.pane !== pane && rich?.pane !== pane}
@@ -4544,13 +4629,14 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                   onexit(pane);
                 }}
                 resume={meta[pane].ccResume ?? ""} onresumed={() => meta[pane] && delete meta[pane].ccResume} />
-              {:else if active}
+              {:else if active || setups[pane]}
+              <!-- FR-133: a worktree being made ready keeps its terminal while another tab is open: it reads the command's end -->
               <Tile bind:this={tiles[pane]} {pane} codexPane={agentOf(pane) === "codex"} ssh={sshOn(pane)?.size ?? null} focused={at.ws === wi && at.tab === ti && pane === t.focus && lempar?.pane !== pane && rich?.pane !== pane && !ed} {ui} zoom={zoom + (meta[pane]?.zoom ?? 0)} {onexit} onlink={(url: string) => onlink(pane, url)}
                 onpasted={(path: string) => meta[pane] && (meta[pane].pastes = [...(meta[pane].pastes ?? []), path])}
                 online={(line: string) => onLine(pane, line)} onkey={(key: string) => onMentionKey(pane, key)}
                 onprompt={(on: boolean) => ((atPrompt[pane] = on), on || (ran[pane] = true))}
                 onused={() => (ran[pane] = true)}
-                ondone={(cmd: string, code: number) => setOffer(pane, cmd, code)}
+                ondone={(cmd: string, code: number) => (setups[pane] ? setupDone(pane, code) : setOffer(pane, cmd, code))}
                 busy={atPrompt[pane] === false} fixer={fixerOf(pane) === undefined ? "" : agentLabel(fixerOf(pane)!)}
                 onblock={(kind: string, text: string) => {
                   if (kind === "output") return void (outputOf = pane);
@@ -5347,11 +5433,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
           {#each startProfiles as p, i (p.key)}<option value={i}>{p.label}</option>{/each}
         </select>
       </label>
+      {#if wt.plan}<WtFiles bind:plan={wt.plan} repo={wt.root.split("/").pop() ?? ""} />{/if}
       <span class="m note">{tt("wt.note")}</span>
       {#if wt.err}<span class="err">{wt.err}</span>{/if}
       <span class="acts">
         <button class="mini" onclick={() => (wt = null)}>{tt("common.cancel")} <span class="keys">Esc</span></button>
-        <button class="mini pri" onclick={createWorktree} disabled={!startProfiles.length}>{tt("wt.create")} <span class="keys">Enter</span></button>
+        <button class="mini pri" onclick={createWorktree} disabled={!startProfiles.length || wt.busy}>{tt(wt.busy ? "wts.making" : wt.plan ? "wts.go" : "wt.create")} <span class="keys">Enter</span></button>
       </span>
     </div>
   {/if}
@@ -7710,9 +7797,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .chip.rwarn {
     color: var(--tx-amber);
   }
-  .wtdlg {
-    top: 35%;
+  /* .confirm comes later in this file and sets its own top */
+  .confirm.wtdlg {
+    top: 50%;
     width: min(460px, 86%);
+    max-height: calc(100% - 32px);
+    box-sizing: border-box;
+    overflow-y: auto;
     gap: 10px;
   }
   .wtdlg label {

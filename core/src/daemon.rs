@@ -879,6 +879,12 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
             reply(&tx, id, structured::detach(&st, p, conn));
             continue;
         }
+        // FR-133: measuring or copying a big folder takes seconds to minutes; typing on this connection must not wait for it
+        if matches!(method, "git.worktree_plan" | "git.worktree_setup") {
+            let (st, tx, id, method, p) = (st.clone(), tx.clone(), id.clone(), method.to_string(), p.clone());
+            thread::spawn(move || reply(&tx, &id, ui_method(&st, peer, &method, &p)));
+            continue;
+        }
         let r = ui_method(&st, peer, method, p);
         if method == "pane.write" && st.headless && r.is_ok() {
             console::typed(&st, p); // FR-127: whoever typed last decides the pane's size
@@ -1183,6 +1189,22 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
             let pane = st.pane(p)?;
             let cwd = pty::cwd_of(pane.terminal()?.sid).ok_or("io")?;
             git::worktree_add(&cwd, p["name"].as_str().unwrap_or_default(), p["dir"].as_str())
+        }
+        // FR-133 (SEC-49): the same channel; files and the first command come from the user's choice, never from the repo
+        "git.worktree_plan" | "git.worktree_setup" => {
+            let pane = st.pane(p)?;
+            let cwd = pty::cwd_of(pane.terminal()?.sid).ok_or("io")?;
+            if m == "git.worktree_plan" {
+                return git::worktree_plan(&cwd);
+            }
+            let choice = match &p["copy"] {
+                Value::Null => None,
+                v => Some(crate::wtsetup::Saved {
+                    copy: v.as_array().filter(|a| a.len() <= 200).ok_or("bad_params")?.iter().map(|x| x.as_str().map(String::from)).collect::<Option<_>>().ok_or("bad_params")?,
+                    cmd: p["cmd"].as_str().unwrap_or_default().trim().to_string(),
+                }),
+            };
+            git::worktree_setup(&cwd, p["name"].as_str().unwrap_or_default(), p["dir"].as_str(), choice, p["remember"].as_bool())
         }
         "git.worktree_remove" => {
             let dir = std::path::PathBuf::from(p["dir"].as_str().filter(|d| d.starts_with('/')).ok_or("bad_dir")?);
