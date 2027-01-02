@@ -23,7 +23,7 @@ const QUIET: Duration = Duration::from_secs(45);
 const TICK: Duration = Duration::from_millis(500);
 const LOG_MAX: usize = 60;
 /// TECH 79.8: what a phone may ask to be told about
-const NOTICES: [&str; 3] = ["blocked", "ask", "done"];
+const NOTICES: [&str; 4] = ["blocked", "ask", "done", "limit"];
 /// a connection that only waits for notices pings every 4 minutes
 const NOTICE_QUIET: Duration = Duration::from_secs(600);
 /// how long the bot waits for a phone to say the notice is on its screen
@@ -1041,11 +1041,6 @@ pub(super) fn on_status(st: &State, id: u64, pane: &Pane, status: &str) {
 /// number when a connected phone asked for this kind: the bot then holds its message until `acked` says no phone
 /// showed it. Nothing goes out while the user is at the Mac, as with the bot.
 pub(super) fn notice(st: &State, id: u64, pane: &Pane, status: &str) -> Option<u64> {
-    let wants = |k: &str| -> Vec<Out> { st.mobile.lock().unwrap().live.iter().filter(|l| l.notify.contains(&k)).map(|l| l.out.clone()).collect() };
-    let send = |outs: Vec<Out>, v: Value| {
-        // off this thread: a phone that stopped reading must not hold a status change
-        thread::spawn(move || outs.iter().for_each(|o| drop(push(o, &v))));
-    };
     if status != "blocked" {
         notice_gone(st, id);
     }
@@ -1057,20 +1052,34 @@ pub(super) fn notice(st: &State, id: u64, pane: &Pane, status: &str) -> Option<u
             let text = if asks { &d["question"] } else { &d["ask"] };
             (if asks { "ask" } else { "blocked" }, text.as_str().unwrap_or_default().to_string())
         }
-        "done" if !pane.claude.lock().unwrap().shell => ("done", pane.last_preview.lock().unwrap().clone().unwrap_or_default()),
+        // a turn cut off by the usage limit ends as "done" too (one hook says both): `notice_limit` has told that
+        "done" if !pane.claude.lock().unwrap().shell && pane.limit.lock().unwrap().is_none() => ("done", pane.last_preview.lock().unwrap().clone().unwrap_or_default()),
         _ => return None,
     };
-    let outs = wants(kind);
+    let n = tell(st, id, pane, kind, &text, Value::Null)?;
+    if status == "blocked" {
+        NOTICE_UP.lock().unwrap().push(id);
+    }
+    Some(n)
+}
+
+/// FR-123 (14): the agent hit its usage limit (FR-93). The phone writes the reset time in its own clock.
+pub(super) fn notice_limit(st: &State, id: u64, pane: &Pane, reset_at: Option<i64>) {
+    tell(st, id, pane, "limit", "", json!(reset_at));
+}
+
+/// One notice to every phone that asked for `kind`, while the user is away from this machine
+fn tell(st: &State, id: u64, pane: &Pane, kind: &str, text: &str, reset_at: Value) -> Option<u64> {
+    let outs: Vec<Out> = st.mobile.lock().unwrap().live.iter().filter(|l| l.notify.contains(&kind)).map(|l| l.out.clone()).collect();
     if outs.is_empty() || !telegram::away_now(st) {
         return None;
     }
     let n = NOTICE_N.fetch_add(1, Ordering::Relaxed) + 1;
-    if status == "blocked" {
-        NOTICE_UP.lock().unwrap().push(id);
-    }
     let name = telegram::label(&pane.title.lock().unwrap(), &pane.agent_name().unwrap_or_default()).unwrap_or_else(|| pane.name.lock().unwrap().clone());
-    let text: String = git::redact(&telegram::mask_secrets(&text)).chars().take(200).collect();
-    send(outs, json!({"event": "notice", "params": {"n": n, "kind": kind, "pane": id, "name": name, "text": text}}));
+    let text: String = git::redact(&telegram::mask_secrets(text)).chars().take(200).collect();
+    let v = json!({"event": "notice", "params": {"n": n, "kind": kind, "pane": id, "name": name, "text": text, "reset_at": reset_at}});
+    // off this thread: a phone that stopped reading must not hold a status change
+    thread::spawn(move || outs.iter().for_each(|o| drop(push(o, &v))));
     Some(n)
 }
 

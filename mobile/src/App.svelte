@@ -398,7 +398,7 @@
           <div class="card">
             <label class="row"><span class="grow">{t("nt.on")}</span><input type="checkbox" role="switch" checked={nt.on} onchange={(e) => setNotify({ on: e.currentTarget.checked, machines: nt?.machines.length ? nt.machines : net.machines.map((m) => m.id) })} /></label>
             {#if nt.on}
-              {#each ["blocked", "ask", "done"] as k}
+              {#each ["blocked", "ask", "done", "limit"] as k}
                 <label class="row"><span class="grow">{t(`nt.${k}`)}</span><input type="checkbox" checked={nt.kinds.includes(k)} onchange={() => setNotify({ kinds: flip(nt?.kinds ?? [], k) })} /></label>
               {/each}
               {#each net.machines as m (m.id)}

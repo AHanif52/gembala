@@ -3297,6 +3297,7 @@ fn set_limit(st: &State, id: u64, pane: &Pane) {
     let json = limit_json_q(st, id, &l);
     *pane.limit.lock().unwrap() = Some(l);
     limit_event(st, id, json);
+    mobile::notice_limit(st, id, pane, reset_at);
     // FR-96: a request an owner is waiting on from this pane ends as "limit" instead of leaving the owner waiting for the hold
     let flushes = st.engine.lock().unwrap().fail_where(|m| (m.to == id).then_some("limit"));
     for f in flushes {

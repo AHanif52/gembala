@@ -168,6 +168,7 @@ const T: Record<string, [string, string]> = {
   "nt.blocked": ["Agent butuh izin", "An agent needs permission"],
   "nt.ask": ["Agent nanya", "An agent asks something"],
   "nt.done": ["Agent selesai", "An agent is done"],
+  "nt.limit": ["Agent kena limit", "An agent hit its limit"],
   "nt.hide": ["Sembunyiin isinya di layar kunci", "Hide the content on the lock screen"],
   "nt.off": ["Mati. Kalau dinyalain, app ini tetap nyambung ke mesin yang dipilih di latar dan bikin kabarnya sendiri, tanpa server.", "Off. When on, this app stays connected to the chosen machines in the background and makes its own notices, with no server."],
   "nt.sub": ["Ada tanda kecil \"Gembala nyambung\" selama ini nyala. Kabar cuma datang kalau lu lagi nggak di komputer.", "A small \"Gembala is connected\" mark stays while this is on. Notices come only while you're away from the computer."],
