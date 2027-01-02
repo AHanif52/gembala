@@ -7,15 +7,16 @@
   import { call } from "./daemon";
   import { errText, loc, t } from "./i18n/state.svelte";
   import { isMac } from "./keys.svelte";
+  import { tsKeys, type TsPeer } from "./hosts";
 
   // TECH 74.9: `machines` = connected hosts; a phone pairs with each machine on its own, and the page works on the one picked
-  let { page, onpage, ontelegram, machines = [] }: { page: "mobile" | "tailscale"; onpage: (p: "mobile" | "tailscale") => void; ontelegram: () => void; machines?: { name: string; label: string }[] } = $props();
+  let { page, onpage, ontelegram, machines = [], added = [] }: { page: "mobile" | "tailscale"; onpage: (p: "mobile" | "tailscale") => void; ontelegram: () => void; machines?: { name: string; label: string }[]; added?: { name: string; label: string }[] } = $props();
   let on = $state(""); // "" = this Mac
 
   type Phone = { id: string; name: string; key: string; since: number; seen: number; online: boolean };
   type Door = { on: boolean; open: boolean; busy: boolean; write: boolean; port: number; error: string | null; closed?: { at: number; from: string } | null; phones: Phone[]; invite: { url: string; qr: string[]; secs: number } | null; pending: { name: string; words: string[]; mac: boolean; phone: boolean } | null };
-  type Peer = { name: string; os: string; online: boolean; path: "" | "direct" | "relay"; ms?: number };
-  type Ts = { state: "missing" | "stopped" | "login" | "on"; name?: string; ip?: string; user?: string; serve?: boolean; peers?: Peer[] };
+  type Peer = TsPeer & { path: "" | "direct" | "relay"; ms?: number };
+  type Ts = { state: "missing" | "stopped" | "login" | "on"; name?: string; ip?: string; user?: string; serve?: boolean; peers?: Peer[]; exp?: string | null; expired?: boolean };
 
   let door = $state<Door | null>(null);
   let ts = $state<Ts | null>(null);
@@ -117,6 +118,26 @@
   /// a host is Linux: no Tailscale window to open there
   const mac = $derived(isMac && !on);
   const day = (s: number) => new Date(s * 1000).toLocaleDateString(loc(), { day: "numeric", month: "short", year: "numeric" });
+  // TECH 79.10, pen 244: keys that run out, of this Mac, every added machine (a lost one may be lost for just this) and the phones
+  let aliases = $state<Record<string, string>>({}); // ssh alias -> its HostName
+  const keys = $derived(!on && ready && ts ? tsKeys(ts, added.map((h) => ({ label: h.label, addrs: [h.name, aliases[h.name]].filter(Boolean) })), door?.phones.map((p) => p.name) ?? [], now) : []);
+  // connected machines whose Tailscale refuses Gembala's account; the command is only copied, never run
+  const OPERATOR = "sudo tailscale set --operator=$USER";
+  let denied = $state<string[]>([]);
+  let copiedOp = $state("");
+  const names = $derived(machines.map((m) => m.name).join("\n"));
+  $effect(() => {
+    if (page !== "tailscale") return;
+    const list = names ? names.split("\n") : [];
+    let live = true;
+    void Promise.all(list.map((m) => call("mobile.status", {}, m).then((d) => (d?.error === "ts_denied" ? m : ""), () => ""))).then((r) => live && (denied = r.filter(Boolean)));
+    return () => void (live = false);
+  });
+  async function copyOperator(m: string) {
+    await invoke("copy_text", { text: OPERATOR });
+    copiedOp = m;
+    setTimeout(() => (copiedOp = ""), 1500);
+  }
   const when = (s: number) => new Date(s * 1000).toLocaleString(loc(), { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
   /** one path for the whole code: a run of dark modules per row */
   const qr = (rows: string[]) => rows.flatMap((r, y) => [...r.matchAll(/1+/g)].map((m) => `M${m.index} ${y}h${m[0].length}v1h-${m[0].length}z`)).join("");
@@ -152,6 +173,7 @@
       }
       if (payload.event === "tailscale.changed") ts = payload.params;
     });
+    void invoke<{ name: string; addr: string }[]>("host_names").then((l) => (aliases = Object.fromEntries(l.filter((h) => h.addr).map((h) => [h.name, h.addr])))).catch(() => {});
     void act("mobile.status");
     const tick = setInterval(() => (now = Date.now()), 1000);
     return () => {
@@ -311,6 +333,32 @@
         <div class="row"><span>{t("set.ts.noServe")}<small>{t("set.ts.noServeSub")}</small></span><button class="mini pri" onclick={() => act("mobile.on", { on: true })}>{t("set.ts.again")}</button></div>
       {/if}
     </section>
+    {#if keys.length}
+      <h4>{t("set.ts.keys")}</h4>
+      <section class="keys">
+        {#each keys as k}
+          {@const warn = k.state === "soon" || k.state === "gone"}
+          <div class="row">
+            <span>{k.name || t("host.thisMac")}{#if warn}<small>{t(k.state === "gone" ? "set.ts.keyGone" : "set.ts.keySoon", { d: day(k.at / 1000), name: k.name || t("host.thisMac") })} {t(`set.ts.keyFix.${k.kind}`)}</small>{/if}</span>
+            <span class="acts">
+              <span class="state {k.state}">{k.state === "never" ? t("set.ts.keyNever") : k.state === "gone" ? t("set.ts.keyOver") : k.state === "soon" ? t("set.ts.keyDays", { n: k.days }) : t("set.ts.keyOk", { d: day(k.at / 1000) })}</span>
+              {#if warn}<button class="mini" onclick={() => invoke("open_url", { url: "https://login.tailscale.com/admin/machines" })}>{t("set.ts.keyManage")}</button>{/if}
+            </span>
+          </div>
+        {/each}
+      </section>
+    {/if}
+    {#if denied.length}
+      <h4>{t("set.ts.perm")}</h4>
+      <section>
+        {#each denied as m (m)}
+          <div class="row">
+            <span>{t("set.ts.denied", { host: machines.find((x) => x.name === m)?.label ?? m })}<small>{t("set.ts.deniedSub")}</small><code>{OPERATOR}</code></span>
+            <button class="mini" onclick={() => copyOperator(m)}>{t(copiedOp === m ? "common.copied" : "host.copy")}</button>
+          </div>
+        {/each}
+      </section>
+    {/if}
     {#if ts?.peers?.length}
       <h4>{t("set.ts.peers")}</h4>
       <section>
@@ -376,6 +424,22 @@
     color: var(--muted);
     font-size: 12px;
     line-height: 1.35;
+  }
+  .state.ok {
+    color: var(--tx-green);
+  }
+  .state.soon {
+    color: var(--tx-amber);
+  }
+  .state.gone {
+    color: var(--tx-red);
+  }
+  .row code {
+    font: 12px "SF Mono", Menlo, monospace;
+  }
+  .keys .acts {
+    flex: none;
+    align-items: center;
   }
   .state,
   .mini {
