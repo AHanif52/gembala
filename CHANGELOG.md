@@ -2,6 +2,18 @@
 
 `scripts/rilis.sh` puts the section of the version being released on its GitHub release page.
 
+## 0.1.24
+
+### English
+
+- Claude Code follows the pane: switch a pane between light and dark and Claude Code's own colours switch with it.
+- Fixed: clicking Deny on the macOS password dialog for a paired machine could unpair it. The machine now rests as "locked", says why, and connects again once you allow it. The dialog is no longer raised again on every retry.
+
+### Indonesia
+
+- Claude Code ngikutin pane: ganti pane ke terang atau gelap, warna Claude Code ikut ganti.
+- Diperbaiki: klik Deny di dialog password macOS buat mesin yang udah dipasangkan bisa bikin pasangannya putus. Sekarang mesinnya berstatus "terkunci", ngasih tau sebabnya, dan nyambung lagi begitu lu izinin. Dialognya juga nggak muncul lagi tiap nyoba ulang.
+
 ## 0.1.23
 
 ### English
