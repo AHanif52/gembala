@@ -34,6 +34,9 @@
   let mark = $state<Mark | null>(null);
   let busy = $state(false);
   let end = $state<HTMLElement>();
+  // the chat is read again on every change of state: it follows new lines only while the user is at its end
+  let stick = true;
+  let shownEnd: HTMLElement | undefined;
   let failed = $state.raw<{ text: string; pics: Pic[]; why: string } | null>(null);
   let sending = $state.raw<{ i: number; n: number } | null>(null);
   let wide = $state(false); // the terminal as the computer draws it, turned a quarter (pen A341)
@@ -65,7 +68,8 @@
   });
   $effect(() => {
     void [rows.length, failed, sending];
-    end?.scrollIntoView();
+    if (end !== shownEnd) (shownEnd = end), (stick = true); // the chat was just opened
+    if (stick) end?.scrollIntoView();
   });
 
   async function run(f: () => Promise<unknown>) {
@@ -129,6 +133,7 @@
     });
   async function post(s: string, list: Pic[]) {
     const at = pane.id;
+    stick = true;
     failed = null;
     try {
       const photos: number[] = [];
@@ -155,6 +160,7 @@
       if (!s) return;
       await call("send", { pane: pane.id, text: s });
       text = "";
+      stick = true;
       if (view === "chat") rows = [...rows, { who: "me", text: s }];
     });
   const key = (k: string) => run(() => call("key", { pane: pane.id, key: k }));
@@ -249,7 +255,7 @@
     {/if}
 
     {#if view === "chat"}
-      <div class="scroll stack chat">
+      <div class="scroll stack chat" onscroll={({ currentTarget: b }) => (stick = b.scrollHeight - b.scrollTop - b.clientHeight < 60)}>
         {#each rows as r}
           {#if r.who === "tool"}<div class="mute mono">{r.text}</div>{:else if r.who === "me"}
             {#if r.photos}{@render pictures(shots.get(shot(r.text, r.photos)), r.photos)}{/if}

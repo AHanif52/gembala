@@ -88,6 +88,8 @@ button:disabled {
   overscroll-behavior: contain;
   padding: 0 16px 16px;
 }
+/* a long list scrolls instead of squeezing its cards */
+.scroll.stack > * { flex-shrink: 0; }
 h1 {
   margin: 12px 0 0;
   font-size: 26px;
