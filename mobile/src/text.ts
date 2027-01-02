@@ -76,6 +76,8 @@ const T: Record<string, [string, string]> = {
   "pane.view": ["HP ini cuma bisa lihat. Nyalain \"Boleh jawab izin dari HP\" di komputer, Pengaturan › Mobile.", "This phone can only look. Turn on \"Phones may answer permissions\" on the computer, Settings › Mobile."],
   "pane.gone": ["Pane-nya udah ditutup.", "This pane was closed."],
   "pane.empty": ["Obrolan dari sebelum HP nyambung nggak kesimpen di sini. Lihat Terminal buat layar aslinya.", "Messages from before the phone connected aren't here. The Terminal tab has the real screen."],
+  "close": ["Tutup", "Close"],
+  "pane.turn": ["Lihat terminal penuh, landscape", "Show the whole terminal, sideways"],
   "pane.noterm": ["Pane obrolan ini nggak punya layar terminal.", "This chat pane has no terminal screen."],
   "ask.run": ["Mau jalanin", "Wants to run"],
   "ask.why": ["Kenapa", "Why"],

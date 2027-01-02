@@ -8,6 +8,7 @@
   import { closeOnBack } from "./back";
   import { call, net, watch, type Pane } from "./net.svelte";
   import { render } from "./md";
+  import { cols, fold } from "./term";
   import { ago, clock, err, t } from "./text";
 
   let { pane, tab, ontab, onback, say, now }: { pane: Pane; tab: string; ontab: (t: string) => void; onback: () => void; say: (s: string) => void; now: number } = $props();
@@ -27,6 +28,8 @@
   let mark = $state<Mark | null>(null);
   let busy = $state(false);
   let end = $state<HTMLElement>();
+  let wide = $state(false); // the terminal as the computer draws it, turned a quarter (pen A341)
+  const shown = $derived(net.screen.pane === pane.id ? net.screen.text : "");
 
   const may = $derived(net.up && !!net.state?.write);
   const shell = $derived(!pane.agent);
@@ -71,6 +74,7 @@
   // Android back: the restore sheet first, then the chat peeked at from a permission
   $effect(() => {
     if (back) return closeOnBack(() => (back = null));
+    if (wide) return closeOnBack(() => (wide = false));
     if (peek) return closeOnBack(() => (peek = false));
   });
   const question = $derived(pane.dialog?.ask ? "" : (pane.dialog?.question ?? ""));
@@ -208,8 +212,11 @@
       </div>
     {:else if view === "term"}
       <div class="scroll">
-        {#if pane.structured}<p class="mute">{t("pane.noterm")}</p>{:else}<pre class="card term mono">{net.screen.pane === pane.id ? net.screen.text : ""}</pre>{/if}
+        {#if pane.structured}<p class="mute">{t("pane.noterm")}</p>{:else}
+          <div class="card term mono fold">{#each fold(shown) as l}{#if l}<div style:padding-left="{l.indent + (l.hang ? 2 : 0)}ch" style:text-indent="{l.hang ? -2 : 0}ch">{l.text || "\u00a0"}</div>{:else}<hr />{/if}{/each}</div>
+        {/if}
       </div>
+      {#if !pane.structured && shown}<button class="icon turn" aria-label={t("pane.turn")} onclick={() => (wide = true)}><Icon n="turn" /></button>{/if}
       {#if shell}<div class="card note edge">{t("pane.shell")}</div>{/if}
       {#if !shell && may && !pane.structured}
         <div class="keys">
@@ -271,6 +278,13 @@
   {/if}
 </div>
 
+{#if wide && view === "term"}
+  <div class="wide" role="dialog" aria-modal="true" aria-label={t("pane.term")}>
+    <pre class="mono" style:--cols={cols(shown)}>{shown}</pre>
+    <button class="icon" aria-label={t("close")} onclick={() => (wide = false)}><Icon n="x" /></button>
+  </div>
+{/if}
+
 {#if back}
   {const b = $derived(back)}
   <div class="veil" role="presentation" onclick={(e) => e.target === e.currentTarget && (back = null)}>
@@ -309,7 +323,14 @@
   .note { padding: 12px 14px; color: var(--mute); font-size: 14px; }
   .edge { margin: 8px 16px; }
   .chat { gap: 14px; }
-  pre { min-height: 100%; margin: 0; padding: 12px; overflow: auto; font-size: 11px; line-height: 1.5; overflow-wrap: normal; }
+  .fold { min-height: 100%; padding: 12px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .fold hr { margin: 6px 0; border: 0; border-top: 1px solid var(--line); }
+  .turn { align-self: flex-end; margin: -60px 24px 12px 0; z-index: 1; background: var(--chip); }
+  /* turned by CSS, so it works with the phone's own rotation off; a phone that is already on its side isn't turned again */
+  .wide { --w: 100vh; --h: 100vw; position: fixed; top: 0; left: 100vw; z-index: 6; display: flex; gap: 8px; width: var(--w); height: var(--h); padding: 12px 12px 12px 40px; background: var(--term); transform: rotate(90deg); transform-origin: 0 0; }
+  @media (orientation: landscape) { .wide { --w: 100vw; --h: 100vh; left: 0; transform: none; } }
+  .wide pre { flex: 1; min-width: 0; margin: 0; overflow: auto; font-size: clamp(6px, calc((var(--w) - 112px) / var(--cols) / 0.602), 13px); line-height: 1.4; overflow-wrap: normal; }
+  .wide .icon { background: var(--chip); }
   .keys { display: flex; gap: 6px; padding: 8px 16px 0; }
   .keys button { flex: 1 0 auto; min-height: 44px; padding: 0 4px; border-radius: 10px; background: var(--chip); font-size: 12px; text-align: center; }
   .between { display: flex; justify-content: space-between; }
