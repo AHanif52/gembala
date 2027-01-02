@@ -1940,6 +1940,150 @@ fn fr70_a_turn_read_from_the_screen_is_kept() {
     }
 }
 
+/// FR-132 (criterion 35): finished turns wait in one queue with everything changed since the work began; a tick belongs to
+/// the content, a commit takes only files of the row as they were shown, and the list outlives the daemon without the
+/// agent's words.
+#[test]
+fn fr132_finished_work_waits_to_be_checked() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut d = start("fr132");
+    let mut ui = Cli::ui(&d);
+    let exe = env!("CARGO_BIN_EXE_gembala");
+    let repo = d.dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let out = |a: &[&str]| String::from_utf8(Command::new("git").args(a).current_dir(&repo).output().unwrap().stdout).unwrap();
+    out(&["init", "-q"]);
+    out(&["config", "user.name", "t"]);
+    out(&["config", "user.email", "t@t"]);
+    for f in ["a.txt", "b.txt", "lain.txt"] {
+        std::fs::write(repo.join(f), "satu\ndua\n").unwrap();
+    }
+    out(&["add", "."]);
+    out(&["commit", "-qm", "i"]);
+    std::fs::write(repo.join("lain.txt"), "punya user\n").unwrap(); // the user's own change, before any turn
+    let fake = d.dir.join("claude.sh");
+    script(&fake, &format!("#!/bin/sh\nfor x in satu dua; do mkdir '{r}'/$x.on 2>/dev/null && break; done\nn='{r}'/$x.next\ncd '{r}/repo'\nwhile :; do\nif [ -f $n ]; then mv $n $n.run; sh $n.run; rm $n.run; fi\nsleep 0.1\ndone\n", r = d.dir.display()));
+    profiles(&d, &mut ui, &format!("[[profile]]\nid = \"claude\"\ncommand = {}\n", json!(fake)), "claude.sh");
+    let mut panes = vec![];
+    for n in ["satu", "dua"] {
+        panes.push(ui.call("pane.create", json!({"profile": "claude", "workspace": "w"}))["result"]["pane"].as_u64().unwrap());
+        let t0 = Instant::now();
+        while !d.dir.join(format!("{n}.on")).exists() {
+            assert!(t0.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    let dir = d.dir.clone();
+    // one turn: the snapshot before it is done once its ref exists, so the work can't slip in front of it
+    let turn = |ui: &mut Cli, id: &str, pane: u64, work: &str, says: &str| {
+        let turns = |ui: &mut Cli| ui.call("git.turns", json!({"pane": pane}))["result"].as_array().unwrap().len();
+        let had = turns(ui);
+        std::fs::write(dir.join(format!("{id}.json")), json!({"hook_event_name": "Stop", "last_assistant_message": says}).to_string()).unwrap();
+        let tmp = dir.join(format!("{id}.tmp"));
+        std::fs::write(&tmp, format!("echo '{{}}' | '{exe}' hook claude prompt\nsleep 1.5\n{work}\n'{exe}' hook claude stop < '{}'\n", dir.join(format!("{id}.json")).display())).unwrap();
+        std::fs::rename(&tmp, dir.join(format!("{id}.next"))).unwrap();
+        let t0 = Instant::now();
+        while turns(ui) == had {
+            assert!(t0.elapsed() < Duration::from_secs(30), "{id}: the turn didn't end");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let list = |ui: &mut Cli| ui.call("review.list", json!({}))["result"]["items"].clone();
+    let get = |ui: &mut Cli, id: &Value| ui.call("review.get", json!({"id": id}))["result"]["files"].clone();
+
+    // an answer changes nothing: history only, and several in a row are one
+    turn(&mut ui, "dua", panes[1], ":", "Jawaban saja");
+    turn(&mut ui, "dua", panes[1], ":", "Jawaban lagi");
+    let l = list(&mut ui);
+    assert_eq!((l.as_array().unwrap().len(), &l[0]["answer"]), (1, &json!(true)), "{l}");
+    assert!(l[0]["done"].is_u64(), "{l}");
+
+    // two turns of one agent: one row, from before the first to after the second
+    turn(&mut ui, "satu", panes[0], "echo tiga >> a.txt", "Langkah satu");
+    turn(&mut ui, "satu", panes[0], "echo empat >> a.txt; echo baru > baru.txt", "Langkah dua selesai");
+    let l = list(&mut ui);
+    let row = l[1].clone();
+    assert_eq!((l.as_array().unwrap().len(), &row["pane"], &row["files"], &row["add"], &row["del"]), (2, &json!(panes[0]), &json!(2), &json!(3), &json!(0)), "{l}");
+    assert_eq!((&row["summary"], &row["done"], &row["alive"], &row["gone"]), (&json!("Langkah dua selesai"), &Value::Null, &json!(true), &json!(false)), "{l}");
+    assert!(row.get("root").is_none() && row.get("before").is_none(), "{row}");
+    let id = row["id"].clone();
+    let f = get(&mut ui, &id);
+    assert_eq!(f.as_array().unwrap().iter().map(|x| x["path"].as_str().unwrap()).collect::<Vec<_>>(), ["a.txt", "baru.txt"], "only its own files: {f}");
+    assert!(f[0]["seen"] == false && f[0]["again"] == false && f[0]["dirty"] == true, "{f}");
+    let diff = ui.call("review.get", json!({"id": id, "path": "a.txt"}))["result"]["diff"].as_str().unwrap().to_string();
+    assert!(diff.contains("+tiga") && diff.contains("+empat"), "{diff}");
+    assert_eq!(ui.call("review.get", json!({"id": id, "path": "lain.txt"}))["error"]["code"], "bad_params");
+
+    // the tick follows the content
+    let (ha, hb) = (f[0]["hash"].clone(), f[1]["hash"].clone());
+    ui.call("review.seen", json!({"id": id, "path": "a.txt", "hash": ha}));
+    assert_eq!(get(&mut ui, &id)[0]["seen"], true);
+    std::fs::write(repo.join("a.txt"), "satu\ndua\ntiga\nempat\nlima\n").unwrap();
+    let f = get(&mut ui, &id);
+    assert!(f[0]["seen"] == false && f[0]["again"] == true && f[0]["add"] == 3, "{f}");
+    assert_eq!(f[1]["again"], false, "{f}");
+
+    // a commit of content the user wasn't shown, of a file outside the row, or without a message does nothing
+    let commit = |ui: &mut Cli, files: Value, msg: &str| ui.call("review.commit", json!({"id": id, "message": msg, "files": files}));
+    assert_eq!(commit(&mut ui, json!({"a.txt": ha, "baru.txt": hb}), "x")["error"]["code"], "review_changed");
+    assert_eq!(commit(&mut ui, json!({"lain.txt": ""}), "x")["error"]["code"], "bad_params");
+    let now = json!({"a.txt": f[0]["hash"], "baru.txt": hb});
+    assert!(commit(&mut ui, now.clone(), " ").to_string().contains("empty_message"));
+    assert_eq!(out(&["log", "--format=%s"]).trim(), "i");
+    assert_eq!(list(&mut ui)[1]["done"], Value::Null, "a refused commit leaves the row");
+
+    // on disk: private, and without the agent's words
+    let file = d.dir.join("cfg/review.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("baru.txt") && !text.contains("selesai") && !text.contains("Langkah"), "{text}");
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+
+    // another daemon: the row, its files and its diff are still there; nothing can be sent to the pane
+    let _ = d.child.kill();
+    let _ = d.child.wait();
+    let _ = std::fs::remove_file(d.dir.join("gembala.lock"));
+    let fresh = spawn_in(d.dir.clone(), 3600, &[]);
+    let old = std::mem::replace(&mut d, fresh);
+    std::mem::forget(old); // its Drop would delete the shared folder
+    let mut ui = Cli::ui(&d);
+    std::thread::sleep(Duration::from_secs(2)); // the startup prune has run
+    let l = list(&mut ui);
+    assert!(l[1]["id"] == id && l[1]["alive"] == false && l[1]["gone"] == false && l[1]["summary"].is_null() && l[1]["name"] == row["name"], "{l}");
+    assert_eq!(get(&mut ui, &id), f);
+    assert!(ui.call("review.get", json!({"id": id, "path": "baru.txt"}))["result"]["diff"].as_str().unwrap().contains("+baru"));
+    assert_eq!(ui.call("review.send", json!({"id": id, "body": "x", "n": 1}))["error"]["code"], "no_such_pane");
+
+    // the commit holds the row's files and nothing else, and closes it
+    let r = commit(&mut ui, now, "kerjaan agent");
+    assert!(r["result"]["commit"].is_string(), "{r}");
+    assert_eq!(out(&["show", "--name-only", "--format=%s"]).split_whitespace().collect::<Vec<_>>(), ["kerjaan", "agent", "a.txt", "baru.txt"]);
+    assert!(out(&["status", "--porcelain"]).contains("lain.txt"));
+    let l = list(&mut ui);
+    assert!(l[1]["done"].is_u64() && l[1]["commit"] == r["result"]["commit"], "{l}");
+    // checked: what the last turn left, not the folder now
+    assert_eq!(get(&mut ui, &id)[0]["add"], 2);
+
+    // HEAD moves during a turn: the agent's own commit is its work, what another branch brings is not
+    out(&["checkout", "-q", "-b", "cabang"]);
+    std::fs::write(repo.join("bawaan.txt"), "dari cabang\n").unwrap();
+    std::fs::write(repo.join("b.txt"), "dari cabang\n").unwrap();
+    out(&["add", "bawaan.txt", "b.txt"]);
+    out(&["commit", "-qm", "cabang"]);
+    out(&["checkout", "-q", "-"]);
+    std::thread::sleep(Duration::from_millis(1100)); // the reflog counts in seconds
+    let pane = ui.call("pane.create", json!({"profile": "claude", "workspace": "w"}))["result"]["pane"].as_u64().unwrap();
+    std::thread::sleep(Duration::from_secs(4)); // past the start screen
+    turn(&mut ui, "dua", pane, "echo x > sendiri.txt; git add sendiri.txt; git commit -qm sendiri", "");
+    let row = list(&mut ui)[2].clone();
+    assert!(row["files"] == 1 && row["moved"].is_null(), "{row}");
+    assert_eq!(get(&mut ui, &row["id"])[0]["dirty"], false, "already committed by the agent, still to be checked");
+    turn(&mut ui, "dua", pane, "git checkout -q cabang; echo y > milik.txt; echo z > ikut.txt; git add ikut.txt; git commit -qm ikut; echo ubah >> bawaan.txt", "");
+    let row = list(&mut ui)[2].clone();
+    assert_eq!(row["moved"], true, "{row}");
+    let f = get(&mut ui, &row["id"]);
+    assert_eq!(f.as_array().unwrap().iter().map(|x| x["path"].as_str().unwrap()).collect::<Vec<_>>(), ["bawaan.txt", "ikut.txt", "milik.txt"], "b.txt came with the branch: {f}");
+}
+
 /// FR-131 (criterion 34): two agents that changed the same file in one folder are told apart by line; other files, other
 /// worktrees and paths outside the folder are not; an agent that doesn't report is only a guess, and only when nobody
 /// else could have made the change.

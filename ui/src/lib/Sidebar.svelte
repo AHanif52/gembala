@@ -20,7 +20,7 @@
 
   let {
     wss = $bindable(), editing = $bindable(), updOpen = $bindable(),
-    at, meta, hosts, hostGroups, hostState, hostTry, hostUpd, hostEdit = $bindable(), runs, needList, order, rtabs, showKey, previews, showPreview, labels, loads, ports, shared, loadOpen, dragging,
+    at, meta, hosts, hostGroups, hostState, hostTry, hostUpd, hostEdit = $bindable(), runs, needList, order, rtabs, showKey, previews, showPreview, labels, loads, ports, shared, review, loadOpen, dragging,
     latestHelper, helperTip, asking, mdPane, simple, full, now, upd, updNew, appVer, width, foot, fn, compact = false, show, needOnly = $bindable(false),
   }: {
     wss: Ws[];
@@ -44,6 +44,7 @@
     labels: Record<number, string>; // FR-69: what the agent says it is doing
     ports: Record<number, Port[]>; // FR-134: by pane
     shared: Record<number, unknown[]>; // FR-131: files another working agent changed too, by pane
+    review: { open: number; shown: boolean } | null; // FR-132: null = nothing finished yet
     loads: Record<string, Load>; // CPU and memory per machine ("" = this Mac); empty in Sederhana
     loadOpen: string | null; // whose load card is open
     dragging: { kind: "tab" | "ws"; wi: number; ti: number; over: { wi: number; ti: number }; line: { top: number; left: number; width: number } } | null;
@@ -199,6 +200,10 @@
     {/if}
     <NeedStrip rows={needList} {simple} nextKey={combo("pane.attention.next")} titleOf={needTitle} whoOf={needWho} iconOf={needIcon} dotOf={dotOf}
       paramsOf={rowParams} subOf={needSub} ageOf={(at) => ago(now - at)} onneed={goNeed} onsend={sendNow} {compact} />
+    {#if review && !needOnly}
+      <!-- FR-132 (pen 320, 321) -->
+      <button class="revrow" class:on={review.shown} class:some={review.open} aria-expanded={review.shown} title={compact ? tt("rev.title") : undefined} onclick={fn.openReview}><Icon name="checks" size={14} /><b>{tt("rev.title")}</b><span>{compact ? review.open || "" : review.open ? tt("rev.left", { n: review.open }) : tt("rev.allShort")}</span></button>
+    {/if}
     {#each hosts.length || !simple ? hostGroups : [{ key: "", name: "" }] as g (g.key)}
       {@const st = g.key ? hostShown(g.key) : "ok"}
       <!-- FR-125: an update on offer or running shows in place of the green dot -->
@@ -602,6 +607,13 @@
     padding: 0;
   }
   /* FR-129 (2): the "needs you" filter is on */
+  .revrow { display: flex; flex: none; align-items: center; gap: 8px; min-height: 32px; padding: 0 10px; border: 0; border-radius: 8px; background: var(--field); color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
+  .revrow.on { background: var(--btn); }
+  .revrow b { flex: 1; font-weight: 600; }
+  .revrow span { color: var(--muted); font-size: 11px; white-space: nowrap; }
+  .revrow > :global(svg) { flex: none; color: var(--muted); }
+  .revrow.some > :global(svg) { color: var(--tx-green); }
+  .revrow:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
   .filt {
     display: flex;
     flex: none;

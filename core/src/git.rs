@@ -31,6 +31,31 @@ pub(crate) fn dirty(root: &Path, paths: &[&str]) -> Option<Vec<String>> {
     Some(git(root, &args)?.split('\0').filter_map(|e| e.get(3..).filter(|p| !p.is_empty()).map(String::from)).collect())
 }
 
+/// FR-132: what moved HEAD since `since` (epoch seconds), from the reflog. `Some(files)` = a checkout, pull, merge, reset or
+/// rebase did, and it brought these files; files of commits made in the meantime are never among them. `None` = only commits.
+pub(crate) fn brought(root: &Path, since: u64) -> Option<std::collections::HashSet<String>> {
+    let log = git(root, &["log", "-g", "-n", "500", "--date=unix", "--format=%H%x09%gd%x09%gs", "HEAD", "--"])?;
+    let rows: Vec<(&str, u64, &str)> = log.lines().filter_map(|l| {
+        let mut f = l.splitn(3, '\t');
+        let (id, at, what) = (f.next()?, f.next()?, f.next()?);
+        Some((id, at.rsplit_once('{')?.1.trim_end_matches('}').parse().ok()?, what))
+    }).collect();
+    let files = |from: &str, to: &str| git(root, &["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", from, to, "--"]).unwrap_or_default().split('\0').filter(|p| !p.is_empty()).map(String::from).collect::<Vec<_>>();
+    let (mut moved, mut theirs, mut own) = (false, std::collections::HashSet::new(), Vec::new());
+    // newest first: the entry after this one is where HEAD was before
+    for w in rows.windows(2).take_while(|w| w[0].1 >= since) {
+        let ((to, _, what), from) = (w[0], w[1].0);
+        if what.starts_with("commit") {
+            own.extend(files(from, to));
+        } else if ["checkout", "pull", "merge", "reset", "rebase"].iter().any(|k| what.starts_with(k)) && !what.contains("(pick)") && from != to {
+            moved = true;
+            theirs.extend(files(from, to));
+        }
+    }
+    theirs.retain(|f| !own.contains(f));
+    moved.then_some(theirs)
+}
+
 /// FR-131: the runs of lines that differ between `old` and the file now
 pub(crate) fn changed_runs(root: &Path, old: &str, rel: &str) -> Option<Vec<crate::edit::Hunk>> {
     let mut c = Command::new("git");
