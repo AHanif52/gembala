@@ -229,7 +229,9 @@
                   {#each d?.rows ?? [] as r, k (k)}
                     {#if r.t === "@"}<span class="gap">⋯</span>{:else}
                       {@const n = noteOn(f.path, r)}
-                      <span class="l" class:plus={r.t === "+"} class:minus={r.t === "-"}>
+                      <!-- the whole line takes the click; the number is the button for the keyboard. Selecting text to copy adds nothing -->
+                      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+                      <span class="l" class:plus={r.t === "+"} class:minus={r.t === "-"} class:can={!cur.done && !n} onclick={() => getSelection()?.isCollapsed && addNote(f.path, r)}>
                         <button class="num" disabled={!!cur.done || !!n} title={cur.done ? undefined : t("rev.noteAdd")} aria-label={t("rev.noteOn", { line: r.n })} onclick={() => addNote(f.path, r)}>{r.n}</button><b>{r.t}</b><code>{r.s}</code></span>
                       {#if n}
                         <!-- svelte-ignore a11y_autofocus -->
@@ -324,7 +326,8 @@
   .l.plus { background: color-mix(in srgb, var(--tx-green) 12%, transparent); }
   .l.minus { background: color-mix(in srgb, var(--tx-red) 14%, transparent); }
   .num { flex: none; width: 52px; padding: 0 8px 0 0; border-radius: 0; color: var(--muted); text-align: right; user-select: none; }
-  .num:not(:disabled):hover { background: var(--accent); color: #fff; }
+  .l.can { cursor: pointer; }
+  .l.can:hover .num { background: var(--accent); color: #fff; }
   .l b { flex: none; width: 1ch; font-weight: 400; }
   .plus b { color: var(--tx-green); }
   .minus b { color: var(--tx-red); }
