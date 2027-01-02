@@ -263,6 +263,8 @@ impl Door {
             q.pop_front();
         }
         // `n` counts the pane's lines from the first one: `state` carries the newest, so a line is news by itself
+        // ponytail: a log emptied (door shut, pane closed) starts at 1 again, so one line after that can carry the number
+        // the phone saw last; a counter kept beside the log if that ever shows
         let n = q.back().and_then(|r| r["n"].as_u64()).unwrap_or(0) + 1;
         q.push_back(json!({"who": who, "text": text, "at": history::now(), "n": n}));
         q.back_mut().unwrap()
