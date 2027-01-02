@@ -85,6 +85,8 @@
     for (const p of st?.panes ?? []) if (p.status !== "blocked") g.set(p.ws, [...(g.get(p.ws) ?? []), p]);
     return [...g].map(([ws, panes]) => ({ name: st?.names[ws] ?? "", panes }));
   });
+  /** who uses the machine's RAM now, for the new-chat screen (pen A314) */
+  const awake = $derived((st?.panes ?? []).filter((p) => p.agent && p.status !== "asleep").slice(0, 3).map((p) => p.title || p.name).join(", "));
   const count = (k: string) => (st?.panes ?? []).filter((p) => rank(p) === k).length;
   const adding = $derived(route === "add" || (net.ready && !net.machines.length));
 
@@ -297,7 +299,7 @@
   <div class="screen"><header class="head"><button class="icon" aria-label={t("back")} onclick={() => go("", true)}><Icon n="back" /></button></header><div class="scroll mute">{t("pane.gone")}</div></div>
 {:else if sleeper}
   <div class="screen">
-    <header class="head"><button class="icon" aria-label={t("back")} onclick={() => history.back()}><Icon n="back" /></button><div><b>{sleeper.title}</b><div class="mute"><span class="dot"></span>{t("st.asleep")}</div></div></header>
+    <header class="head"><button class="icon" aria-label={t("back")} onclick={() => history.back()}><Icon n="back" /></button><div><b>{sleeper.title}</b><div class="mute"><span class="dot"></span>{t("st.asleep")}{sleeper.at ? `, ${ago(sleeper.at, now)}` : ""}</div></div></header>
     <div class="scroll"><div class="card pad mute">{t(sleeper.agent ? "sleep.card" : "sleep.shell")}</div></div>
     {@render ramrow("ram.fresh")}
     {#if sleeper.agent}<form class="write" onsubmit={(e) => (e.preventDefault(), void wake())}>
@@ -315,9 +317,10 @@
         <h2>{t("new.ws")}</h2>
         <div class="card" role="radiogroup" aria-label={t("new.ws")}>{#each opts.workspaces as w (w.id)}<button class={["row", { sel: ws === w.id }]} role="radio" aria-checked={ws === w.id} onclick={() => (ws = w.id)}><span class="grow">{w.name}{#if w.root}<span class="mute block cut">{w.root}</span>{/if}</span>{#if ws === w.id}<Icon n="ok" />{/if}</button>{:else}<div class="row mute">{t("new.nows")}</div>{/each}</div>
         {#if opts.workspaces.some((w) => w.default)}<p class="mute small">{t("new.only")}</p>{/if}
-        {#if opts.room}<p class={["small", opts.room.running >= opts.room.suggested ? "blocked" : "mute"]}>{t(opts.room.running >= opts.room.suggested ? "new.roomfull" : "new.room", { n: opts.room.running, s: opts.room.suggested })}</p>{/if}
         <h2>{t("new.agent")}</h2>
         <div class="card" role="radiogroup" aria-label={t("new.agent")}>{#each opts.agents as a (a.id)}<button class={["row", { sel: agent === a.id }]} role="radio" aria-checked={agent === a.id} onclick={() => (agent = a.id)}><span class="ag">{ICON[a.id] ?? "◇"}</span><span class="grow">{a.name}</span>{#if agent === a.id}<Icon n="ok" />{/if}</button>{:else}<div class="row mute">{t("new.none")}</div>{/each}</div>
+        {#if opts.agents.length}<p class="mute small">{t("new.have")}</p>{/if}
+        {#if opts.room}<p class={["small", opts.room.running >= opts.room.suggested ? "blocked" : "mute"]}>{t(opts.room.running >= opts.room.suggested ? "new.roomfull" : "new.room", { n: opts.room.running, s: opts.room.suggested })}{awake ? ` ${t("new.awake", { l: awake })}` : ""}</p>{/if}
         {#if agent}<div class="card perm"><div class="row"><Icon n="lock" /><span class="grow">{t("new.perm", { p: opts.agents.find((a) => a.id === agent)?.permission || "default" })}<span class="mute block">{t("new.permsub")}</span></span></div></div>{/if}
       {/if}
     </div>
