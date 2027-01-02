@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import test from "node:test";
 import assert from "node:assert/strict";
-import { gb, gbWhole, loadOf, others, sum } from "./load.ts";
+import { gb, gbWhole, loadOf, others, portText, sum } from "./load.ts";
 
 const G = 1024 ** 3;
 const at = (t, busy, total, panes, daemon = 0) => ({
@@ -41,4 +41,11 @@ test("load: sizes", () => {
   assert.equal(gb(0.74 * G, "id"), "0,7 GB");
   assert.equal(gb(11.2 * G, "en"), "11.2 GB");
   assert.equal(gbWhole(953 * 1024 ** 2), "1 GB");
+});
+
+test("FR-134: the port chip names the lowest port and counts the rest once", () => {
+  const p = (port, pid = 1) => ({ pane: 1, pid, name: "node", port, open: false });
+  assert.equal(portText([]), "");
+  assert.equal(portText([p(5173)]), "5173");
+  assert.equal(portText([p(8080), p(3000), p(3000, 2)]), "3000 +1");
 });

@@ -1083,7 +1083,8 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
         "pair.list" | "pair.approve" | "pair.reject" | "pair.remove" => pair_method(st, m, p),
         // FR-125: panes a restarted host still knows about (hostpanes.rs)
         "host.panes" | "host.wake" | "host.forget" | "host.sleep" | "host.idle" => hostpanes::method(st, m, p),
-        "host.stats" => hoststats::stats(st),
+        "host.stats" => hoststats::stats_with(st, p["ports"].as_bool() == Some(true)),
+        "port.stop" => hoststats::port_stop(st, p),
         // FR-46: is the Mac held awake right now (Settings › General, pen 302)
         "awake.status" => Ok(awake::status()),
         "console.status" | "console.enable" | "console.disable" | "console.kick" => console::ui(st, m, p),

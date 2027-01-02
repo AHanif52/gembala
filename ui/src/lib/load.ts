@@ -8,7 +8,15 @@ export type Stats = {
   at?: number;
   daemon?: { rss: number; cpu_ms: number };
   panes: { pane: number; rss: number; cpu_ms?: number }[];
+  ports?: Port[] | null; // a daemon older than FR-134 has none
 };
+/// FR-134: a TCP port a pane's process listens on; `open` = reachable from the network too
+export type Port = { pane: number; pid: number; name: string; port: number; open: boolean };
+/// The ports of one pane for its chip: "5173", "5173 +2", or "" for none
+export function portText(ports: Port[]): string {
+  const n = [...new Set(ports.map((p) => p.port))].sort((a, b) => a - b);
+  return n.length ? `${n[0]}${n.length > 1 ? ` +${n.length - 1}` : ""}` : "";
+}
 /// CPU in percent of the whole machine; null = not known yet (one answer isn't enough)
 export type Use = { cpu: number | null; rss: number };
 export type Load = { cpu: number | null; used: number; total: number; panes: Record<number, Use>; daemon: Use };

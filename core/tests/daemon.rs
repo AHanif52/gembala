@@ -605,6 +605,49 @@ fn wait_name(ui: &mut Cli, pane: u64, name: &str, within: Duration) -> Value {
     }
 }
 
+/// FR-134 (TECH 84.5): ports of a pane's processes are listed, and only the process that holds one is stopped.
+#[test]
+fn fr134_ports_of_a_pane() {
+    let d = start("ports");
+    let mut ui = Cli::ui(&d);
+    let mut pane = || ui.call("pane.create", json!({}))["result"]["pane"].as_u64().unwrap();
+    let (a, b) = (pane(), pane());
+    // the test itself listens too, and it is in no pane
+    let outside = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let perl = r#"perl -MIO::Socket::INET -e '$a=IO::Socket::INET->new(Listen=>1,LocalAddr=>"127.0.0.1");$b=IO::Socket::INET->new(Listen=>1,LocalAddr=>"0.0.0.0");sleep 60'"#;
+    ui.call("pane.write", json!({"pane": a, "data": B64.encode(format!("{perl}\r"))}));
+    let ports = |ui: &mut Cli| ui.call("host.stats", json!({"ports": true}))["result"]["ports"].as_array().unwrap().clone();
+    let t0 = Instant::now();
+    let found = loop {
+        let v = ports(&mut ui);
+        if v.len() == 2 {
+            break v;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(15), "{v:?}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(found.iter().all(|p| p["pane"] == a && p["name"].as_str().unwrap().starts_with("perl")), "{found:?}");
+    assert_eq!(found.iter().filter(|p| p["open"] == true).count(), 1, "0.0.0.0 is open to the network, 127.0.0.1 is not: {found:?}");
+    assert!(ui.call("host.stats", json!({}))["result"]["ports"].is_null(), "only for a client that asks");
+
+    let (pid, port) = (found[0]["pid"].clone(), found[0]["port"].clone());
+    let stop = |ui: &mut Cli, pane: u64, pid: Value, port: Value| ui.call("port.stop", json!({"pane": pane, "pid": pid, "port": port}));
+    let mine = json!(std::process::id());
+    for (pane, pid, port) in [(b, pid.clone(), port.clone()), (a, mine, json!(outside.local_addr().unwrap().port())), (a, pid.clone(), json!(1)), (a, json!(-1), port.clone()), (a, json!(0), port.clone())] {
+        let r = stop(&mut ui, pane, pid, port);
+        assert!(r["error"].to_string().contains("port_gone"), "{r}");
+    }
+    assert_eq!(ports(&mut ui).len(), 2, "nothing was stopped by a refused call");
+
+    assert_eq!(stop(&mut ui, a, pid, port)["result"]["stopped"], true);
+    let t0 = Instant::now();
+    while !ports(&mut ui).is_empty() {
+        assert!(t0.elapsed() < Duration::from_secs(5), "the port is still there");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(wait_info(&mut ui, a, false, Duration::from_secs(5))["busy"], false, "the pane's shell stays");
+}
+
 /// FR-38 process name for the close confirmation; FR-50 stop: TERM first, KILL after 3 seconds, shell stays.
 #[test]
 fn info_dan_hentikan_proses() {

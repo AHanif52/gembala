@@ -7,7 +7,7 @@
 //! (31 Dec 2026) `max - current` said 95 MB while 834 MB was available, 757 MB of it file cache.
 
 use super::*;
-use crate::procs;
+use crate::{ports, procs};
 
 const MB: u64 = 1024 * 1024;
 
@@ -75,7 +75,59 @@ fn home_disk() -> Option<(u64, u64)> {
     disk(Path::new(&std::env::var_os("HOME")?))
 }
 
+/// (pane, pid its processes hang under) of every pane that runs
+fn roots(st: &State) -> Vec<(u64, i32)> {
+    st.panes.lock().unwrap().iter().filter(|(_, p)| !p.exited.load(Ordering::Relaxed)).map(|(id, p)| (*id, match &p.kind {
+        PaneKind::Terminal(t) => t.sid,
+        PaneKind::Structured(cc) => cc.pid.load(Ordering::Acquire),
+    })).filter(|(_, root)| *root > 0).collect()
+}
+
+/// FR-134: every port a pane's processes listen on
+fn ports_of(all: &[procs::Proc], roots: &[(u64, i32)]) -> Vec<Value> {
+    let own = procs::owners(all, &roots.iter().map(|r| r.1).collect::<Vec<_>>());
+    let mut pids: Vec<i32> = own.keys().copied().collect();
+    pids.sort_unstable(); // the same answer twice looks the same
+    let pane = |pid: &i32| roots.iter().find(|r| r.1 == own[pid]).map(|r| r.0);
+    ports::listening(&pids).iter().filter_map(|(pid, found)| Some((pid, pane(pid)?, ports::name(*pid), found)))
+        .flat_map(|(pid, pane, name, found)| found.iter().map(move |f| json!({"pane": pane, "pid": pid, "name": name, "port": f.port, "open": f.open})))
+        .collect()
+}
+
+/// FR-134 (4): stop the process that holds a port, and only that one. What the window showed may be five seconds old, so
+/// the pid has to belong to the pane and hold the port right now. The pane's own process is not a target: the pane would close.
+pub fn port_stop(st: &State, p: &Value) -> Res {
+    let (pane, pid, port) = (p["pane"].as_u64().ok_or("bad_params")?, p["pid"].as_i64().and_then(|n| i32::try_from(n).ok()).ok_or("bad_params")?, p["port"].as_u64().ok_or("bad_params")?);
+    let (_, root) = roots(st).into_iter().find(|r| r.0 == pane).ok_or("no_such_pane")?;
+    if pid == root {
+        return Err("port_pane");
+    }
+    let mine = move || procs::owners(&procs::all(), &[root]).contains_key(&pid);
+    if !mine() || !ports::listening(&[pid]).iter().any(|(_, v)| v.iter().any(|f| u64::from(f.port) == port)) {
+        return Err("port_gone");
+    }
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    thread::spawn(move || {
+        for _ in 0..30 {
+            thread::sleep(Duration::from_millis(100));
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                return;
+            }
+        }
+        // the pid may have gone to another program in the meantime
+        if mine() {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    });
+    Ok(json!({"stopped": true}))
+}
+
 pub fn stats(st: &State) -> Res {
+    stats_with(st, false)
+}
+
+/// `ports` is only filled in for a window that asks for it: a phone gets none
+pub fn stats_with(st: &State, ports: bool) -> Res {
     // `mem()` stays Linux only: the guard below must not start refusing agents on a Mac
     #[cfg(target_os = "macos")]
     let ram = procs::mac_mem();
@@ -85,10 +137,7 @@ pub fn stats(st: &State) -> Res {
     let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let (saran, mentok) = limits(total);
     // the lock is let go before the process table is read
-    let roots: Vec<(u64, i32)> = st.panes.lock().unwrap().iter().filter(|(_, p)| !p.exited.load(Ordering::Relaxed)).map(|(id, p)| (*id, match &p.kind {
-        PaneKind::Terminal(t) => t.sid,
-        PaneKind::Structured(cc) => cc.pid.load(Ordering::Acquire),
-    })).filter(|(_, root)| *root > 0).collect();
+    let roots = roots(st);
     let all = procs::all();
     let sums = procs::by_root(&all, &roots.iter().map(|r| r.1).collect::<Vec<_>>());
     let panes: Vec<Value> = roots.iter().map(|(id, root)| json!({"pane": id, "rss": sums[root].0, "cpu_ms": sums[root].1})).collect();
@@ -107,6 +156,7 @@ pub fn stats(st: &State) -> Res {
         "daemon": {"rss": own_rss, "cpu_ms": own_cpu},
         "agents": {"suggested": saran, "max": mentok},
         "panes": panes,
+        "ports": ports.then(|| ports_of(&all, &roots)),
         "asleep": st.asleep.lock().unwrap().len(),
         "idle_sleep": st.idle_sleep.load(Ordering::Relaxed),
     }))
