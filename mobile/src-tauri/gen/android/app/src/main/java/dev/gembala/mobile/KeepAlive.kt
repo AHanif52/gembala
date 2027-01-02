@@ -19,7 +19,7 @@ class KeepAlive : Service() {
     // the lowest importance: no sound, folded away; this one only says the link is held
     nm.createNotificationChannel(NotificationChannel("sambungan", "Gembala", NotificationManager.IMPORTANCE_MIN))
     val n = Notification.Builder(this, "sambungan")
-      .setSmallIcon(applicationInfo.icon)
+      .setSmallIcon(R.drawable.ic_mark)
       .setContentTitle(intent?.getStringExtra("title") ?: "Gembala")
       .setOngoing(true)
       .build()
