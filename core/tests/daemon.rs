@@ -5000,6 +5000,30 @@ fn fr123_phone_wakes_a_host_pane() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// TECH 85.5: a daemon that starts takes the phones off its list that were not seen for `stale_days`, door open or not,
+/// and the settings can still name them.
+#[test]
+fn tech85_old_phones_are_off_the_list_at_the_start() {
+    let dir = std::env::temp_dir().join(format!("gbl-{}-hplama", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::DirBuilder::new().mode(0o700).recursive(true).create(dir.join("cfg")).unwrap();
+    let a = "00000000000000a1";
+    assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
+    let day = 86400;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let phone = |id: &str, seen: u64| json!({"id": id, "name": id, "key": gembala_link::encode(&[id.len() as u8; 32]), "since": now - 200 * day, "seen": now - seen * day});
+    let (private, _) = gembala_link::keypair().unwrap();
+    std::fs::write(dir.join("cfg/mobile.json"), json!({"on": false, "port": 0, "key": gembala_link::encode(&private), "phones": [phone("lama", 91), phone("kemarin", 89)]}).to_string()).unwrap();
+    let mut x = Bridge::open_env(&dir, &[]);
+    assert!(x.hello(1, a).get("result").is_some());
+    let v = x.call("mobile.status", json!({}))["result"].clone();
+    assert_eq!((v["phones"].as_array().map(Vec::len), &v["phones"][0]["name"], &v["dropped"][0]["name"], &v["stale_days"]), (Some(1), &json!("kemarin"), &json!("lama"), &json!(90)), "{v}");
+    let file = std::fs::read_to_string(dir.join("cfg/mobile.json")).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&file).unwrap()["phones"].as_array().map(Vec::len), Some(1), "{file}");
+    let _ = x.call("daemon.stop", json!({}));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// TECH 74.14: a headless daemon has no layout (only the desktop app writes one), so the phone gets one workspace named
 /// after the host, in ~/gembala: made 0700 when an agent first starts there, refused when the path is a symlink or a
 /// file, used as it is when the folder is already there. Panes under the Mac's workspace ids group under it; the
@@ -5536,7 +5560,9 @@ fn tech79_5_daemon_started_during_a_reset_waits_for_it() {
     let a = "00000000000000a1";
     assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
     let door = dir.join("cfg/mobile.json");
-    let phone = json!({"on": false, "port": 0, "phones": [{"id": "p1", "name": "Pixel", "key": gembala_link::encode(&[7u8; 32]), "since": 1}]}).to_string();
+    // paired today: one from long ago would be off the list at the start (TECH 85.5)
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let phone = json!({"on": false, "port": 0, "phones": [{"id": "p1", "name": "Pixel", "key": gembala_link::encode(&[7u8; 32]), "since": now}]}).to_string();
 
     // the file as a daemon finds it without a reset: the phone is known
     std::fs::write(&door, &phone).unwrap();

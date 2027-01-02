@@ -4382,6 +4382,10 @@ fn save_logs_loop(st: Arc<State>) {
             history::sweep_in(&handoff_dir());
             snap::sweep();
             snap::startup();
+            mobile::sweep(&st);
+        }
+        if n == 4 {
+            mobile::tell_dropped(&st);
         }
         thread::sleep(Duration::from_secs(15));
         save_logs(&st, &mut saved);

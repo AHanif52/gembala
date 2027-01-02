@@ -25,6 +25,8 @@ const PER_PHONE: usize = 4;
 const HANDSHAKE: Duration = Duration::from_secs(3);
 /// TECH 85.3: agents opened from phones and still there, on a desktop machine; on a host the RAM guard decides
 const STARTED_MAX: usize = 4;
+/// phones taken off for not being seen that the settings still name
+const DROPPED_MAX: usize = 5;
 const REQ_MAX: usize = 32 * 1024;
 /// a phone pings every 15 seconds; quiet this long = gone
 const QUIET: Duration = Duration::from_secs(45);
@@ -88,6 +90,10 @@ pub(super) struct Door {
     open: Option<Arc<AtomicBool>>,
     /// TECH 79.6: shut from the machine itself (`gembala tutup-hp`): when, and from where by the command's own word
     closed: Option<(u64, String)>,
+    /// phones taken off for not being seen (name, last seen, when), newest last
+    dropped: Vec<(String, u64, u64)>,
+    /// of those, the ones the app has not been told about
+    untold: Vec<String>,
     busy: bool,
     error: &'static str,
     invite: Option<(String, Instant, u32)>,
@@ -101,6 +107,10 @@ pub(super) struct Door {
     log: HashMap<u64, VecDeque<Value>>,
     /// the same for panes asleep on a host, by history key: pen A313 shows it, and a woken pane gets it back
     slept: HashMap<String, VecDeque<Value>>,
+}
+
+fn dropped(l: &[(String, u64, u64)]) -> Value {
+    l.iter().map(|(name, seen, at)| json!({"name": name, "seen": seen, "at": at})).collect()
 }
 
 fn file() -> PathBuf {
@@ -117,7 +127,8 @@ impl Door {
             .take(PHONES_MAX).collect();
         let key = Some(s(&v["key"])).filter(|k| link::decode(k).is_some()).unwrap_or_default();
         let closed = v["closed"]["at"].as_u64().map(|at| (at, clean_from(v["closed"]["from"].as_str().unwrap_or_default())));
-        Door { on: v["on"] == true && !key.is_empty(), write: v["write"] != false, port: v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(0), key, phones, closed, saved: text.into(), ..Default::default() }
+        let dropped = v["dropped"].as_array().into_iter().flatten().map(|p| (s(&p["name"]), p["seen"].as_u64().unwrap_or(0), p["at"].as_u64().unwrap_or(0))).take(DROPPED_MAX).collect();
+        Door { on: v["on"] == true && !key.is_empty(), write: v["write"] != false, port: v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(0), key, phones, closed, dropped, saved: text.into(), ..Default::default() }
     }
 
     fn save(&mut self) -> Result<(), &'static str> {
@@ -125,6 +136,9 @@ impl Door {
         let mut v = json!({"on": self.on, "write": self.write, "port": self.port, "key": self.key, "phones": phones});
         if let Some((at, from)) = &self.closed {
             v["closed"] = json!({"at": at, "from": from});
+        }
+        if !self.dropped.is_empty() {
+            v["dropped"] = dropped(&self.dropped);
         }
         let text = format!("{v:#}\n");
         config::write_atomic(&file(), text.as_bytes()).map_err(|_| "io")?;
@@ -162,6 +176,26 @@ impl Door {
             let _ = self.live.remove(i).sock.shutdown(Shutdown::Both);
         }
         self.live.push(l);
+    }
+
+    /// TECH 85.5: phones not seen for `days` go, except one that is connected now. One that never came counts from the day
+    /// it was paired; one without any date stays, there is nothing to judge it by.
+    fn drop_stale(&mut self, now: u64, days: u64) -> bool {
+        if days == 0 {
+            return false;
+        }
+        let live: Vec<String> = self.live.iter().map(|l| l.phone.clone()).collect();
+        let old = |p: &Phone| {
+            let last = p.seen.max(p.since);
+            last != 0 && !live.contains(&p.id) && now.saturating_sub(last) > days * 86400
+        };
+        let (gone, kept): (Vec<Phone>, Vec<Phone>) = self.phones.drain(..).partition(old);
+        self.phones = kept;
+        self.untold.extend(gone.iter().map(|p| p.name.clone()));
+        self.dropped.extend(gone.iter().map(|p| (p.name.clone(), p.seen, now)));
+        let over = self.dropped.len().saturating_sub(DROPPED_MAX);
+        self.dropped.drain(..over);
+        !gone.is_empty()
     }
 
     /// The switch for all phones and this one's own
@@ -213,7 +247,34 @@ fn push(out: &Out, v: &Value) -> io::Result<()> {
     tx.send(sock, &v.to_string())
 }
 
+/// At the daemon's start, before the door opens, then daily
+pub(super) fn sweep(st: &State) {
+    let days = stale_days(st);
+    let mut d = st.mobile.lock().unwrap();
+    // a list changed from outside is not written over: the door closes on it as always
+    d.check_file();
+    if d.error == "mobile_changed" || !d.drop_stale(history::now(), days) {
+        return;
+    }
+    let _ = d.save();
+    drop(d);
+    changed(st);
+}
+
+/// A minute after each sweep, so the app that started the daemon is there to hear it
+pub(super) fn tell_dropped(st: &State) {
+    let names = std::mem::take(&mut st.mobile.lock().unwrap().untold);
+    if !names.is_empty() {
+        ui_broadcast(st, &line(json!({"event": "mobile.dropped", "params": {"names": names}})));
+    }
+}
+
+fn stale_days(st: &State) -> u64 {
+    st.config.lock().unwrap()["values"]["mobile"]["stale_days"].as_u64().unwrap_or(90)
+}
+
 fn status(st: &State) -> Value {
+    let stale = stale_days(st);
     let mut d = st.mobile.lock().unwrap();
     d.check_file();
     let invite = d.invite.as_ref().filter(|(_, at, _)| at.elapsed() < CODE_TTL).map(|(url, at, _)| {
@@ -227,6 +288,7 @@ fn status(st: &State) -> Value {
         "closed": d.closed.as_ref().map(|(at, from)| json!({"at": at, "from": from})),
         // `key` is the phone's public key: the app hands it to another machine (`mobile.enroll`, TECH 79.7)
         "phones": d.phones.iter().map(|p| json!({"id": p.id, "name": p.name, "key": p.key, "since": p.since, "seen": p.seen, "write": p.write, "online": d.live.iter().any(|l| l.phone == p.id)})).collect::<Vec<_>>(),
+        "stale_days": stale, "dropped": dropped(&d.dropped),
         "invite": invite,
         "pending": d.pending.as_ref().map(|p| json!({"name": p.name, "words": p.words, "mac": p.mac, "phone": p.phone})),
     })
@@ -245,6 +307,7 @@ pub(super) fn wanted(st: &State) -> bool {
 pub(super) fn start_saved(st: &Arc<State>) {
     let Ok(text) = fs::read_to_string(file()) else { return };
     *st.mobile.lock().unwrap() = Door::load(&text);
+    sweep(st);
     if st.mobile.lock().unwrap().on
         && let Err(e) = open(st)
     {
@@ -1219,6 +1282,22 @@ mod tests {
         assert!(d.phones[0].write);
         // no key of our own = nothing a phone could trust: stays off
         assert!(!Door::load(r#"{"on":true}"#).on && !Door::load("junk").on);
+    }
+
+    /// TECH 85.5
+    #[test]
+    fn phones_not_seen_for_long_are_dropped() {
+        const DAY: u64 = 86400;
+        let now = 1000 * DAY;
+        let phone = |id: &str, since: u64, seen: u64| Phone { id: id.into(), name: id.into(), key: String::new(), since: now - since * DAY, seen: if seen == 0 { 0 } else { now - seen * DAY }, write: true };
+        let all = || Door { phones: vec![phone("91", 200, 91), phone("89", 200, 89), phone("baru", 10, 0), phone("tak-pernah", 91, 0)], ..Default::default() };
+        let left = |d: &Door| d.phones.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        let mut d = all();
+        assert!(d.drop_stale(now, 90) && left(&d) == ["89", "baru"] && d.untold == ["91", "tak-pernah"]);
+        assert_eq!(d.dropped[0], ("91".into(), now - 91 * DAY, now));
+        assert!(!d.drop_stale(now, 90), "nothing left to drop");
+        let mut d = all();
+        assert!(!d.drop_stale(now, 0) && d.phones.len() == 4, "0 = never");
     }
 
     #[test]
