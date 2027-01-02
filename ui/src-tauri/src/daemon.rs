@@ -751,6 +751,8 @@ pub fn pair_host(name: &str, bin: Option<&str>) -> io::Result<Value> {
     if !host_name_ok(name) {
         return Err(err("invalid_host"));
     }
+    // SEC-44: pairing is a user action; a read refused earlier this run must not make this button fail with pair_locked
+    clear_pair_lock(name);
     let bin = remote_bin(bin)?;
     let (id, key) = pair_of(name, true)?.ok_or_else(|| err("invalid_pair_key"))?;
     let pub_b64 = STANDARD.encode(key.verifying_key().to_bytes());
