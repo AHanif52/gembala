@@ -1247,7 +1247,15 @@ pub(super) fn acked(n: u64, within: Duration) -> bool {
 
 pub(super) fn forget(st: &State, id: u64) {
     notice_gone(st, id);
-    st.mobile.lock().unwrap().log.remove(&id);
+    let mut d = st.mobile.lock().unwrap();
+    d.log.remove(&id);
+    let before = d.started.len();
+    d.started.retain(|p| *p != id);
+    let counted = d.started.len() != before;
+    drop(d);
+    if counted {
+        changed(st);
+    }
 }
 
 /// FR-125: a pane goes to sleep; what was said in it stays readable, in RAM as before
