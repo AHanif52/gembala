@@ -211,6 +211,7 @@ const T: Record<string, [string, string]> = {
   "err.unreachable": ["Nggak nyampe ke komputernya. Cek Tailscale di HP sama di komputer.", "Can't reach the computer. Check Tailscale on both."],
   "err.offline": ["Lagi putus. Belum kekirim.", "Disconnected. Not sent."],
   "err.bad_link": ["Itu bukan kode Gembala.", "That isn't a Gembala code."],
+  "err.camera": ["Kameranya gagal dibuka. Tempel tautannya aja dulu. ({e})", "The camera didn't open. Paste the link instead. ({e})"],
   "err.no_camera": ["Kameranya belum diizinin. Bisa juga tempel tautannya.", "The camera isn't allowed. You can paste the link instead."],
   "err.ws_folder": ["Folder ~/gembala di mesin itu bukan folder biasa (berkas atau symlink). Beresin dulu di sana.", "~/gembala on that machine isn't a plain folder (a file or a symlink). Sort it out there first."],
   "err.no_lock": ["HP ini belum pakai kunci layar. Pasang dulu biar bisa jawab izin.", "This phone has no screen lock. Set one up to answer permissions."],

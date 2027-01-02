@@ -19,3 +19,7 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# The QR reader (ML Kit) makes these by reflection. Without their constructors the camera never starts, and only in a
+# release build, which is the one that is shrunk.
+-keep class * implements com.google.firebase.components.ComponentRegistrar { <init>(); }

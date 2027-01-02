@@ -142,8 +142,9 @@
       const r = await scan({ windowed: true, formats: [Format.QRCode] });
       done();
       await dial(r.content);
-    } catch {
-      if (scanning) say(t("err.no_camera"));
+    } catch (e) {
+      // allowed, and still no picture: not the permission's fault, so don't send the user to it
+      if (scanning) say(t("err.camera", { e: err(e) }));
       done();
     }
   }
