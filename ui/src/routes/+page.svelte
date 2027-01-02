@@ -4197,6 +4197,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         const [rec] = cleanSleepers([payload.params.sleeper]);
         if (rec && meta[payload.params.pane]) slept(payload.params.pane, rec);
       }
+      if (payload.event === "mobile.dropped") say([payload.host && payload.host !== "local" ? labelOf(payload.host) : "", tt("set.mob.droppedNow", { names: payload.params.names.join(", ") })].filter(Boolean).join(" · "));
       if (payload.event === "host.low" && payload.host) say(tt("host.ramLow", { host: labelOf(payload.host) }));
       if (payload.event === "console.changed" && payload.host) setConsoles(payload.host, payload.params);
       if (payload.event === "msg.event") (onMsgEvent(payload.params), refreshMsgs().then(sweep));

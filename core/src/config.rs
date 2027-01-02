@@ -106,7 +106,9 @@ const HARNESS: &[(&str, Kind)] = &[
     ("notify_blocked", Bool(true)),
     ("notify_done", Bool(true)),
 ];
-const SECTIONS: &[(&str, &[(&str, Kind)])] = &[("ui", UI), ("limits", LIMITS), ("notify", NOTIFY), ("toolbar", TOOLBAR), ("telegram", TELEGRAM), ("update", UPDATE), ("harness", HARNESS), ("awake", AWAKE)];
+/// TECH 85.5: a phone not seen for this many days is taken off the list; 0 = never
+const MOBILE: &[(&str, Kind)] = &[("stale_days", Int(0, 365, 90))];
+const SECTIONS: &[(&str, &[(&str, Kind)])] = &[("ui", UI), ("limits", LIMITS), ("notify", NOTIFY), ("toolbar", TOOLBAR), ("telegram", TELEGRAM), ("update", UPDATE), ("harness", HARNESS), ("awake", AWAKE), ("mobile", MOBILE)];
 
 pub struct Config {
     /// Built-in profiles + `[[profile]]` entries that pass validation (FR-29). Secret references come along, values don't.

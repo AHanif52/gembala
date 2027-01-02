@@ -13,8 +13,8 @@
   let { page, onpage, ontelegram, machines = [], added = [] }: { page: "mobile" | "tailscale"; onpage: (p: "mobile" | "tailscale") => void; ontelegram: () => void; machines?: { name: string; label: string }[]; added?: { name: string; label: string }[] } = $props();
   let on = $state(""); // "" = this Mac
 
-  type Phone = { id: string; name: string; key: string; since: number; seen: number; online: boolean };
-  type Door = { on: boolean; open: boolean; busy: boolean; write: boolean; port: number; error: string | null; closed?: { at: number; from: string } | null; phones: Phone[]; invite: { url: string; qr: string[]; secs: number } | null; pending: { name: string; words: string[]; mac: boolean; phone: boolean } | null };
+  type Phone = { id: string; name: string; key: string; since: number; seen: number; online: boolean; write?: boolean };
+  type Door = { on: boolean; open: boolean; busy: boolean; write: boolean; port: number; error: string | null; closed?: { at: number; from: string } | null; phones: Phone[]; stale_days?: number; dropped?: { name: string; seen: number; at: number }[]; invite: { url: string; qr: string[]; secs: number } | null; pending: { name: string; words: string[]; mac: boolean; phone: boolean } | null };
   type Peer = TsPeer & { path: "" | "direct" | "relay"; ms?: number };
   type Ts = { state: "missing" | "stopped" | "login" | "on"; name?: string; ip?: string; user?: string; serve?: boolean; peers?: Peer[]; exp?: string | null; expired?: boolean };
 
@@ -113,6 +113,18 @@
       if (host === on) err = errText(String(e));
     }
   }
+  async function setStale(days: number) {
+    const host = on;
+    err = "";
+    try {
+      const r = await call("config.set", { section: "mobile", key: "stale_days", value: days }, host || undefined);
+      if (r?.error) throw r.error;
+    } catch (e) {
+      if (host === on) err = errText(String(e));
+      return;
+    }
+    if (host === on) await act("mobile.status");
+  }
   // FR-124 (4): latency per device only on the Tailscale page, each time it is looked at
   const check = () => act("tailscale.check", page === "tailscale" ? { ping: true } : {});
   /// a host is Linux: no Tailscale window to open there
@@ -207,7 +219,7 @@
   <section>
     <div class="row">
       <span>{t("set.mob.machine")}</span>
-      <select aria-label={t("set.mob.machine")} value={on} onchange={(e) => pick(e.currentTarget.value)}>
+      <select class="mini" aria-label={t("set.mob.machine")} value={on} onchange={(e) => pick(e.currentTarget.value)}>
         <option value="">{t("host.thisMac")}</option>
         {#each machines as m (m.name)}<option value={m.name}>{m.label}</option>{/each}
       </select>
@@ -282,6 +294,13 @@
         <div class="row">
           <span>{p.name}<small>{p.online ? t("set.mob.online") : t("set.mob.seen", { d: day(p.seen) })} · {t("set.mob.since", { d: day(p.since) })}</small></span>
           <span class="acts">
+            <!-- a machine on an older Gembala knows only the switch for all phones, and would turn that one -->
+            {#if p.write !== undefined}
+              <select class="mini" aria-label={t("set.mob.may", { name: p.name })} disabled={!door.write} value={p.write && door.write ? "1" : ""} onchange={(e) => act("mobile.write", { phone: p.id, on: !!e.currentTarget.value })}>
+                <option value="1">{t("set.mob.mayAnswer")}</option>
+                <option value="">{t("set.mob.mayLook")}</option>
+              </select>
+            {/if}
             {#if others.length}<button class="mini" aria-expanded={shareOf === p.id} onclick={() => ((shareOf = shareOf === p.id ? "" : p.id), (picks = {}), (shared = {}), (sentNote = ""))}>{t("set.mob.share")}</button>{/if}
             <button class="mini danger" onclick={() => (dropAsk === p.id ? act("mobile.remove", { id: p.id }) : (dropAsk = p.id))}>{t(dropAsk === p.id ? "set.mob.dropSure" : "set.mob.drop")}</button>
           </span>
@@ -314,6 +333,17 @@
         <span>{t("set.mob.write")}<small>{t("set.mob.writeSub")}</small></span>
         <input type="checkbox" role="switch" aria-label={t("set.mob.write")} checked={door.write} onchange={(e) => act("mobile.write", { on: e.currentTarget.checked })} />
       </div>
+      {#if door.stale_days !== undefined}
+        <div class="row">
+          <span>{t("set.mob.stale")}<small>{t("set.mob.staleSub")}</small></span>
+          <select class="mini" aria-label={t("set.mob.stale")} value={door.stale_days} onchange={(e) => setStale(+e.currentTarget.value)}>
+            {#each [...new Set([30, 60, 90, 180, 365, 0, door.stale_days])] as n}<option value={n}>{n ? t("set.mob.staleDays", { n }) : t("set.mob.staleNever")}</option>{/each}
+          </select>
+        </div>
+        {#each [...(door.dropped ?? [])].reverse() as d}
+          <div class="row"><span>{d.name}<small>{t("set.mob.dropped", { at: day(d.at) })}{d.seen ? ` ${t("set.mob.droppedSeen", { d: day(d.seen) })}` : ""}</small></span></div>
+        {/each}
+      {/if}
     </section>
   {/if}
   <p class="warnbox">{t("set.mob.cant")}</p>

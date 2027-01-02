@@ -307,8 +307,6 @@
   .note { padding: 12px 14px; color: var(--mute); font-size: 14px; }
   .edge { margin: 8px 16px; }
   .chat { gap: 14px; }
-  .me { align-self: flex-end; max-width: 82%; padding: 10px 14px; border-radius: 18px; background: var(--chip); }
-  .me, .said { white-space: pre-wrap; overflow-wrap: anywhere; }
   pre { min-height: 100%; margin: 0; padding: 12px; overflow: auto; font-size: 11px; line-height: 1.5; overflow-wrap: normal; }
   .keys { display: flex; gap: 6px; padding: 8px 16px 0; }
   .keys button { flex: 1 0 auto; min-height: 44px; padding: 0 4px; border-radius: 10px; background: var(--chip); font-size: 12px; text-align: center; }

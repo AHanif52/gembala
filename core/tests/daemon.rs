@@ -5334,7 +5334,7 @@ fn fr123_phone_wakes_a_host_pane() {
     std::fs::write(dir.join("cfg/config.toml"), format!("[[profile]]\nid = \"codex\"\ncommand = {}\n", json!(run.to_string_lossy()))).unwrap();
     let (ka, ks) = ("00000000000000c1", "00000000000000c2");
     std::fs::write(dir.join("cfg/panes.json"), json!({"panes": [
-        {"key": ka, "name": "codex-1", "agent": "codex", "workspace": "w1", "session": "s-1", "status": "idle", "policy": "auto", "born": {"profile": "codex"}},
+        {"key": ka, "name": "codex-1", "agent": "codex", "workspace": "w1", "session": "019b7a00-0000-7000-8000-0000000000c1", "status": "idle", "policy": "auto", "born": {"profile": "codex"}},
         {"key": ks, "name": "shell-2", "agent": "shell", "workspace": "w1", "status": "idle", "born": {}},
     ]}).to_string()).unwrap();
     let ts = fake_tailscale("hpwake");
@@ -5380,6 +5380,44 @@ fn fr123_phone_wakes_a_host_pane() {
     let left = x.call("host.panes", json!({}))["result"]["asleep"].clone();
     assert_eq!(left.as_array().map(|l| l.iter().map(|r| r["key"].clone()).collect::<Vec<_>>()), Some(vec![json!(ks)]), "{left}");
     p.event("state", |v| v["panes"].as_array().is_some_and(|l| l.iter().any(|r| r["id"] == id)));
+    // pen A313: what was said stays readable while it sleeps, and comes back with it
+    let said = |v: &Value| v["result"].as_array().into_iter().flatten().map(|r| r["text"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>();
+    assert_eq!(said(&p.call("chat", json!({"pane": id}))), ["halo"]);
+    assert_eq!(x.call("host.sleep", json!({"pane": id, "force": true}))["result"]["key"], ka);
+    assert_eq!(said(&p.call("chat", json!({"key": ka}))), ["halo"]);
+    assert_eq!(p.call("chat", json!({"key": ks}))["result"], json!([]));
+    let woke = p.call("wake", json!({"key": ka, "text": "lagi"}));
+    let id = woke["result"]["pane"].as_u64().unwrap_or_else(|| panic!("{woke}"));
+    assert_eq!(said(&p.call("chat", json!({"pane": id}))), ["halo", "lagi"]);
+    assert_eq!(p.call("chat", json!({"key": ka}))["result"], json!([]));
+    // gone for good, or the door shut: nothing is kept
+    x.call("host.sleep", json!({"pane": id, "force": true}));
+    x.call("host.forget", json!({"key": ka}));
+    assert_eq!(p.call("chat", json!({"key": ka}))["result"], json!([]));
+    let _ = x.call("daemon.stop", json!({}));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// TECH 85.5: a daemon that starts takes the phones off its list that were not seen for `stale_days`, door open or not,
+/// and the settings can still name them.
+#[test]
+fn tech85_old_phones_are_off_the_list_at_the_start() {
+    let dir = std::env::temp_dir().join(format!("gbl-{}-hplama", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::DirBuilder::new().mode(0o700).recursive(true).create(dir.join("cfg")).unwrap();
+    let a = "00000000000000a1";
+    assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
+    let day = 86400;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let phone = |id: &str, seen: u64| json!({"id": id, "name": id, "key": gembala_link::encode(&[id.len() as u8; 32]), "since": now - 200 * day, "seen": now - seen * day});
+    let (private, _) = gembala_link::keypair().unwrap();
+    std::fs::write(dir.join("cfg/mobile.json"), json!({"on": false, "port": 0, "key": gembala_link::encode(&private), "phones": [phone("lama", 91), phone("kemarin", 89)]}).to_string()).unwrap();
+    let mut x = Bridge::open_env(&dir, &[]);
+    assert!(x.hello(1, a).get("result").is_some());
+    let v = x.call("mobile.status", json!({}))["result"].clone();
+    assert_eq!((v["phones"].as_array().map(Vec::len), &v["phones"][0]["name"], &v["dropped"][0]["name"], &v["stale_days"]), (Some(1), &json!("kemarin"), &json!("lama"), &json!(90)), "{v}");
+    let file = std::fs::read_to_string(dir.join("cfg/mobile.json")).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&file).unwrap()["phones"].as_array().map(Vec::len), Some(1), "{file}");
     let _ = x.call("daemon.stop", json!({}));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -5735,6 +5773,89 @@ fn fr123_phone_pairs_answers_and_is_revoked() {
     let _ = std::fs::remove_dir_all(ts.parent().unwrap());
 }
 
+/// TECH 85.1, 85.3: silent strangers don't keep a registered phone out, and the oldest of them makes room; four agents
+/// opened from phones is the most on a desktop machine, those opened at the machine itself don't count.
+#[test]
+fn tech85_phone_places_and_agents_are_limited() {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    let ts = fake_tailscale("batas");
+    // `start` offers only agents found on PATH, and CI has no codex: a stand-in that is looked up, never run
+    let bin = ts.with_file_name("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("codex"), "#!/bin/sh\necho codex-cli 0.0.0\n").unwrap();
+    std::fs::set_permissions(bin.join("codex"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = PathBuf::from(format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+    let d = start_env("batas", 3600, &[("GEMBALA_TAILSCALE", &ts), ("PATH", &path)]);
+    let run = d.dir.join("run.sh");
+    std::fs::write(&run, "#!/bin/sh\nsleep 60\n").unwrap();
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut ui = Cli::ui(&d);
+    profiles(&d, &mut ui, &format!("[[profile]]\nid = \"codex\"\ncommand = {}\n", json!(run.to_string_lossy())), "run.sh");
+    std::fs::write(d.dir.join("cfg/layout.json"), json!({"workspaces": [{"id": "w1", "name": "gembala", "root": d.dir, "tabs": []}]}).to_string()).unwrap();
+    ui.call("mobile.on", json!({"on": true}));
+    mobile_until(&mut ui, "door", |v| v["open"] == true && v["busy"] == false);
+    let (private, _) = gembala_link::keypair().unwrap();
+    let (inv, mut p) = pair_phone(&mut ui, &private);
+    p.send(json!({"method": "confirm"}));
+    mobile_until(&mut ui, "phone confirm", |v| v["pending"]["phone"] == true);
+    ui.call("mobile.approve", json!({"words": p.l.words}));
+    p.event("paired", |v| v["ok"] == true);
+
+    let mut p = Phone::hello(&inv, &private);
+    p.event("state", |_| true);
+    let guest = || std::net::TcpStream::connect((inv.host.as_str(), inv.port)).unwrap();
+    let hung_up = |s: &mut std::net::TcpStream, wait: u64| {
+        s.set_read_timeout(Some(Duration::from_millis(wait))).unwrap();
+        !matches!(s.read(&mut [0u8; 1]), Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut))
+    };
+    let t0 = Instant::now();
+    let mut first = guest();
+    let _more: Vec<_> = (0..16).map(|_| guest()).collect();
+    assert!(hung_up(&mut first, 2000) && t0.elapsed() < Duration::from_millis(2500), "the oldest stranger makes room before its time is up");
+    assert_eq!(p.call("ping", json!({}))["result"], json!({}), "the phone that is in stays in");
+    let mut again = Phone::hello(&inv, &private);
+    again.event("state", |_| true);
+    let mut quiet = guest();
+    assert!(hung_up(&mut quiet, 6000), "a silent stranger is out after the handshake time");
+
+    let pane = ui.call("pane.create", json!({"profile": "codex"}))["result"]["pane"].clone();
+    let go = json!({"ws": "w1", "agent": "codex", "text": "halo"});
+
+    // TECH 85.5: one phone only looks while another may act; the switch for all phones stays above both
+    let (other, public) = gembala_link::keypair().unwrap();
+    let all = ui.call("mobile.enroll", json!({"name": "HP kedua", "key": gembala_link::encode(&public)}))["result"]["phones"].clone();
+    let me = all[0]["id"].clone();
+    let mut q = Phone::hello(&inv, &other);
+    q.event("state", |v| v["write"] == true);
+    assert_eq!(ui.call("mobile.write", json!({"phone": "x", "on": false}))["error"]["code"], "mobile_gone");
+    let r = ui.call("mobile.write", json!({"phone": me, "on": false}))["result"].clone();
+    assert_eq!((&r["write"], &r["phones"][0]["write"], &r["phones"][1]["write"]), (&json!(true), &json!(false), &json!(true)));
+    p.event("state", |v| v["write"] == false);
+    for (m, v) in [("start", go.clone()), ("send", json!({"pane": pane, "text": "halo"})), ("answer", json!({"pane": pane, "key": "1", "seq": 0}))] {
+        assert_eq!(p.call(m, v.clone())["error"], "view_only", "{m}");
+        assert_ne!(q.call(m, if m == "start" { json!({}) } else { v })["error"], "view_only", "{m}");
+    }
+    ui.call("mobile.write", json!({"phone": me, "on": true}));
+    ui.call("mobile.write", json!({"on": false}));
+    assert_eq!((&p.call("start", go.clone())["error"], &q.call("start", go.clone())["error"]), (&json!("view_only"), &json!("view_only")));
+    ui.call("mobile.write", json!({"on": true}));
+    let opened: Vec<u64> = (0..4).map(|_| {
+        let r = p.call("start", go.clone());
+        r["result"]["pane"].as_u64().unwrap_or_else(|| panic!("{r}"))
+    }).collect();
+    let r = p.call("start", go.clone());
+    assert_eq!((&r["error"], &r["detail"]), (&json!("phone_limit"), &json!({"limit": 4})));
+    ui.call("pane.close", json!({"pane": opened[0]}));
+    let t0 = Instant::now();
+    while p.call("start", go.clone())["result"]["pane"].is_null() {
+        assert!(t0.elapsed() < Duration::from_secs(10), "a closed one makes room");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(p.call("start", go)["error"], "phone_limit");
+    let _ = std::fs::remove_dir_all(ts.parent().unwrap());
+}
+
 /// SEC-45 (3): a script in a pane can't open the door, invite, or approve through the pane channel
 #[test]
 fn fr123_pane_channel_has_no_mobile_methods() {
@@ -5837,7 +5958,9 @@ fn tech79_5_daemon_started_during_a_reset_waits_for_it() {
     let a = "00000000000000a1";
     assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
     let door = dir.join("cfg/mobile.json");
-    let phone = json!({"on": false, "port": 0, "phones": [{"id": "p1", "name": "Pixel", "key": gembala_link::encode(&[7u8; 32]), "since": 1}]}).to_string();
+    // paired today: one from long ago would be off the list at the start (TECH 85.5)
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let phone = json!({"on": false, "port": 0, "phones": [{"id": "p1", "name": "Pixel", "key": gembala_link::encode(&[7u8; 32]), "since": now}]}).to_string();
 
     // the file as a daemon finds it without a reset: the phone is known
     std::fs::write(&door, &phone).unwrap();

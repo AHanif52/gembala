@@ -161,7 +161,7 @@
   type Room = { running: number; suggested: number; max: number };
   let opts = $state<{ workspaces: { id: string; name: string; root?: string; default?: boolean }[]; agents: { id: string; name: string; permission: string }[]; room?: Room } | null>(null);
   // TECH 79.15, pen 313/314: the machine refused for RAM. The message stays in the box; this row says who holds the memory.
-  type Full = { total?: number; available?: number; panes?: { name: string; rss: number }[] };
+  type Full = { total?: number; available?: number; panes?: { name: string; rss: number }[]; limit?: number };
   let full = $state<Full | null>(null);
   // picking another machine to take the message to
   let moving = $state(false);
@@ -170,7 +170,9 @@
     if (route !== "new" && part[0] !== "sleep") full = null;
   });
   const refused = (e: unknown) => {
-    const x = e as Error & { detail?: { ram?: Full } };
+    const x = e as Error & { detail?: { ram?: Full; limit?: number } };
+    // TECH 85.3, pen 327: as many agents from phones as this machine takes
+    if (x?.message === "phone_limit") return void (full = { limit: x.detail?.limit ?? 4 });
     if (!x?.message?.startsWith("ram_")) return say(err(e));
     full = x.detail?.ram ?? {};
   };
@@ -202,6 +204,14 @@
 
   // pen 174: a pane asleep on a host wakes with the first message
   const sleeper = $derived(part[0] === "sleep" ? st?.panes.find((p) => p.status === "asleep" && p.key === part[1]) : undefined);
+  let said = $state<{ who: string; text: string }[]>([]);
+  const asleep = $derived(net.up ? sleeper?.key : undefined);
+  $effect(() => {
+    const key = asleep;
+    said = [];
+    // a machine on an older Gembala has no such answer: the card alone stays
+    if (key) call("chat", { key }).then((r) => key === asleep && (said = r)).catch(() => {});
+  });
   async function wake() {
     if (starting || !first.trim() || !sleeper) return;
     starting = true;
@@ -236,9 +246,15 @@
 {#snippet ramrow(move: string)}
   {#if full}
     <div class="card pad stack gap ramfull" role="alert">
+      {#if full.limit}
+        <b>{t("lim.title")}</b>
+        <span class="mute">{t("lim.sub", { n: full.limit })} {t("ram.kept")}</span>
+        <button class="btn" onclick={() => go("")}>{t("lim.see")}</button>
+      {:else}
       <b>{t("ram.title")}</b>
       <span class="mute">{full.total ? t("ram.used", { u: gbUsed(full.total - (full.available ?? 0), lang), t: gbTotal(full.total) }) + " " : ""}{full.panes?.length ? t("ram.by", { l: full.panes.map((p) => `${p.name} ${mb(p.rss)} MB`).join(", ") }) + " " : ""}{t("ram.kept")}</span>
       {#if net.machines.length > 1}<button class="btn" onclick={() => ((moving = true), go("machines"))}>{t(move)}</button>{/if}
+      {/if}
     </div>
   {/if}
 {/snippet}
@@ -300,7 +316,10 @@
 {:else if sleeper}
   <div class="screen">
     <header class="head"><button class="icon" aria-label={t("back")} onclick={() => history.back()}><Icon n="back" /></button><div><b>{sleeper.title}</b><div class="mute"><span class="dot"></span>{t("st.asleep")}{sleeper.at ? `, ${ago(sleeper.at, now)}` : ""}</div></div></header>
-    <div class="scroll"><div class="card pad mute">{t(sleeper.agent ? "sleep.card" : "sleep.shell")}</div></div>
+    <div class="scroll stack">
+      {#each said as r}{#if r.who === "tool"}<div class="mute mono">{r.text}</div>{:else}<div class={r.who === "me" ? "me" : "said"}>{r.text}</div>{/if}{/each}
+      <div class="card pad mute">{t(sleeper.agent ? "sleep.card" : "sleep.shell")}</div>
+    </div>
     {@render ramrow("ram.fresh")}
     {#if sleeper.agent}<form class="write" onsubmit={(e) => (e.preventDefault(), void wake())}>
       <textarea class="field" rows="2" bind:value={first} placeholder={t("sleep.write")} aria-label={t("sleep.write")}></textarea>

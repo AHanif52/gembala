@@ -110,6 +110,7 @@ fn sleep(st: &Arc<State>, p: &Value) -> Res {
     }
     rec["state"] = json!(if busy { "keputus" } else { "tidur" });
     rec["since"] = json!(unix_now());
+    mobile::slept(st, id, &pane.key); // first, so a phone that sees the sleeper can read it
     // before the pane's own exit event, so the app keeps its tab
     ui_broadcast(st, &line(json!({"event": "host.slept", "params": {"pane": id, "sleeper": rec}})));
     st.asleep.lock().unwrap().push(rec);
@@ -242,8 +243,9 @@ pub(super) fn wake(st: &Arc<State>, key: &str, p: &Value) -> Res {
         asleep.remove(i)
     };
     let out = start(st, &rec, p);
-    if out.is_err() {
-        st.asleep.lock().unwrap().push(rec);
+    match &out {
+        Ok(v) => mobile::woke(st, key, v["pane"].as_u64()),
+        Err(_) => st.asleep.lock().unwrap().push(rec),
     }
     save(st);
     out
@@ -288,6 +290,7 @@ pub fn method(st: &Arc<State>, m: &str, p: &Value) -> Res {
             if st.asleep.lock().unwrap().len() == n {
                 return Err("no_such_pane");
             }
+            mobile::woke(st, key, None);
             save(st);
             Ok(json!({}))
         }
