@@ -2,10 +2,8 @@
 //! size, never by content; only plain paths inside the repo are copied and nothing in the worktree is overwritten.
 //! The choice per repo lives in Gembala's own folder: no file inside a repo is ever read for it.
 
-use std::ffi::CString;
 use std::fs;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -133,7 +131,8 @@ fn one(from: &Path, to: &Path, rel: &Path, kept: &mut Vec<String>) -> Result<(),
 fn file(src: &Path, dst: &Path, mode: u32) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     {
-        let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(io::Error::other);
+        use std::os::unix::ffi::OsStrExt;
+        let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(io::Error::other);
         let (a, b) = (c(src)?, c(dst)?);
         const CLONE_NOFOLLOW: u32 = 1;
         // shares the blocks on APFS, so a big folder costs neither time nor disk; another disk can't and is copied below
