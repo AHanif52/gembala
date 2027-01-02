@@ -400,8 +400,9 @@ fn fr23_restore_and_commit_through_ui() {
     std::fs::write(repo.join("a.txt"), "satu\nDUA\ntiga\nempat\n").unwrap();
     std::fs::write(repo.join("b.txt"), "isi b berubah\n").unwrap();
     pit(&["add", "b.txt"]);
-    let pv = ui.call("git.file_preview", json!({"pane": pane, "paths": ["a.txt"]}))["result"].clone();
-    assert_eq!(pv["files"][0]["kind"], "mod", "{pv}");
+    let asked = ui.call("git.file_preview", json!({"pane": pane, "paths": ["a.txt"]}));
+    let pv = asked["result"].clone();
+    assert_eq!(pv["files"][0]["kind"], "mod", "{asked}");
     assert_eq!((pv["files"][0]["add"].as_u64(), pv["files"][0]["del"].as_u64()), (Some(2), Some(1)), "{pv}");
 
     // restore a.txt only: back to HEAD, the staged change in b.txt stays
@@ -602,6 +603,124 @@ fn wait_name(ui: &mut Cli, pane: u64, name: &str, within: Duration) -> Value {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// FR-133 (TECH 84.4, SEC-49): a worktree gets the files the user picked, the choice is kept in Gembala's folder, a file
+/// inside the repo is never one, and an agent in a pane can't reach any of it.
+#[test]
+fn fr133_worktree_setup() {
+    let d = start("wtsetup");
+    let repo = d.dir.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap().status.success(), "{args:?}");
+    git(&["init", "-q"]);
+    std::fs::write(repo.join(".gitignore"), ".env*\n").unwrap();
+    std::fs::write(repo.join(".env"), "umpan-rahasia-133").unwrap();
+    std::fs::write(repo.join("worktree.toml"), "[repo.\"x\"]\ncmd = \"touch kena\"\n").unwrap();
+    git(&["add", ".gitignore", "worktree.toml"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a"]);
+    let mut ui = Cli::ui(&d);
+    let pane = ui.call("pane.create", json!({"cwd": repo.to_str().unwrap()}))["result"]["pane"].as_u64().unwrap();
+
+    let plan = ui.call("git.worktree_plan", json!({"pane": pane}));
+    assert_eq!(plan["result"]["files"][0]["path"], ".env", "{plan}");
+    assert!(plan["result"]["saved"].is_null() && !plan.to_string().contains("umpan"), "{plan}");
+    // nothing remembered: nothing is copied and there is no command, whatever the repo carries
+    let r = ui.call("git.worktree_setup", json!({"pane": pane, "name": "satu"}));
+    assert_eq!((&r["result"]["copy"], &r["result"]["cmd"]), (&json!([]), &json!("")), "{r}");
+    let r = ui.call("git.worktree_setup", json!({"pane": pane, "name": "dua", "copy": [".env"], "cmd": " npm ci ", "remember": true}));
+    assert_eq!((&r["result"]["cmd"], &r["result"]["remembered"]), (&json!("npm ci"), &json!(true)), "{r}");
+    let dir = |r: &Value| PathBuf::from(r["result"]["dir"].as_str().unwrap());
+    assert!(dir(&r).join(".env").exists());
+    assert!(d.dir.join("cfg/worktree.toml").exists());
+    let r = ui.call("git.worktree_setup", json!({"pane": pane, "name": "tiga"}));
+    assert!(dir(&r).join(".env").exists() && r["result"]["cmd"] == "npm ci", "a helper uses what was remembered: {r}");
+    std::fs::remove_file(repo.join(".env")).unwrap();
+    let r = ui.call("git.worktree_setup", json!({"pane": pane, "name": "hilang"}));
+    assert!(r["result"]["failed"].is_null() && r["result"]["copy"] == json!([]), "a remembered file that is gone is skipped: {r}");
+    let r = ui.call("git.worktree_setup", json!({"pane": pane, "name": "empat", "copy": [], "cmd": "", "remember": false}));
+    assert!(!dir(&r).join(".env").exists() && ui.call("git.worktree_plan", json!({"pane": pane}))["result"]["saved"].is_null(), "{r}");
+    assert!(ui.call("git.worktree_setup", json!({"pane": pane, "name": "lima", "copy": [5]}))["error"].to_string().contains("bad_params"));
+
+    let script = r#"(printf '%s\n' '{"id":1,"method":"hello","params":{"proto":1}}' '{"id":2,"method":"git.worktree_plan","params":{"pane":1}}' '{"id":3,"method":"git.worktree_setup","params":{"pane":1,"name":"x","copy":[],"cmd":"id"}}'; sleep 1) | nc -U "$GEMBALA_SOCKET"; echo SELESAI-133"#;
+    let p = ui.call("pane.create", json!({"cmd": script}))["result"]["pane"].as_u64().unwrap();
+    let out = ui.attach_until(p, &["SELESAI-133"]);
+    assert!(out.contains(r#"{"error":{"code":"not_allowed"},"id":2}"#) && out.contains(r#"{"error":{"code":"not_allowed"},"id":3}"#), "{out}");
+}
+
+/// FR-133: a slow plan or setup holds up nothing else on the app's one connection (every keystroke goes over it).
+#[test]
+fn fr133_a_slow_repo_does_not_hold_the_connection() {
+    let bin = std::env::temp_dir().join(format!("gbl-{}-wtslow-bin", std::process::id()));
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = std::env::var("PATH").unwrap_or_default();
+    script(&bin.join("git"), &format!("#!/bin/sh\nsleep 0.7\nPATH='{path}' exec git \"$@\"\n"));
+    let d = start_env("wtslow", 3600, &[("PATH", &PathBuf::from(format!("{}:{path}", bin.display())))]);
+    let repo = d.dir.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    for args in [&["init", "-q"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "a"]] {
+        assert!(Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap().status.success());
+    }
+    let mut ui = Cli::ui(&d);
+    let pane = ui.call("pane.create", json!({"cwd": repo.to_str().unwrap()}))["result"]["pane"].as_u64().unwrap();
+    for (id, method, params) in [(9001, "git.worktree_plan", json!({"pane": pane})), (9002, "git.worktree_setup", json!({"pane": pane, "name": "a"}))] {
+        writeln!(ui.w, "{}", json!({"id": id, "method": method, "params": params})).unwrap();
+        ui.events.clear();
+        assert!(ui.call("pane.write", json!({"pane": pane, "data": ""}))["error"].is_null());
+        assert!(!ui.events.iter().any(|e| e["id"] == id), "{method} was answered first");
+        let r = loop {
+            let v = ui.recv();
+            assert!(!v.is_null(), "{method} never answered");
+            if v["id"] == id {
+                break v;
+            }
+        };
+        assert!(r["error"].is_null(), "{r}");
+    }
+    let _ = std::fs::remove_dir_all(bin);
+}
+
+/// FR-134 (TECH 84.5): ports of a pane's processes are listed, and only the process that holds one is stopped.
+#[test]
+fn fr134_ports_of_a_pane() {
+    let d = start("ports");
+    let mut ui = Cli::ui(&d);
+    let mut pane = || ui.call("pane.create", json!({}))["result"]["pane"].as_u64().unwrap();
+    let (a, b) = (pane(), pane());
+    // the test itself listens too, and it is in no pane
+    let outside = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let perl = r#"perl -MIO::Socket::INET -e '$a=IO::Socket::INET->new(Listen=>1,LocalAddr=>"127.0.0.1");$b=IO::Socket::INET->new(Listen=>1,LocalAddr=>"0.0.0.0");sleep 60'"#;
+    ui.call("pane.write", json!({"pane": a, "data": B64.encode(format!("{perl}\r"))}));
+    let ports = |ui: &mut Cli| ui.call("host.stats", json!({"ports": true}))["result"]["ports"].as_array().unwrap().clone();
+    let t0 = Instant::now();
+    let found = loop {
+        let v = ports(&mut ui);
+        if v.len() == 2 {
+            break v;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(15), "{v:?}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(found.iter().all(|p| p["pane"] == a && p["name"].as_str().unwrap().starts_with("perl")), "{found:?}");
+    assert_eq!(found.iter().filter(|p| p["open"] == true).count(), 1, "0.0.0.0 is open to the network, 127.0.0.1 is not: {found:?}");
+    assert!(ui.call("host.stats", json!({}))["result"]["ports"].is_null(), "only for a client that asks");
+
+    let (pid, port) = (found[0]["pid"].clone(), found[0]["port"].clone());
+    let stop = |ui: &mut Cli, pane: u64, pid: Value, port: Value| ui.call("port.stop", json!({"pane": pane, "pid": pid, "port": port}));
+    let mine = json!(std::process::id());
+    for (pane, pid, port) in [(b, pid.clone(), port.clone()), (a, mine, json!(outside.local_addr().unwrap().port())), (a, pid.clone(), json!(1)), (a, json!(-1), port.clone()), (a, json!(0), port.clone())] {
+        let r = stop(&mut ui, pane, pid, port);
+        assert!(r["error"].to_string().contains("port_gone"), "{r}");
+    }
+    assert_eq!(ports(&mut ui).len(), 2, "nothing was stopped by a refused call");
+
+    assert_eq!(stop(&mut ui, a, pid, port)["result"]["stopped"], true);
+    let t0 = Instant::now();
+    while !ports(&mut ui).is_empty() {
+        assert!(t0.elapsed() < Duration::from_secs(5), "the port is still there");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(wait_info(&mut ui, a, false, Duration::from_secs(5))["busy"], false, "the pane's shell stays");
 }
 
 /// FR-38 process name for the close confirmation; FR-50 stop: TERM first, KILL after 3 seconds, shell stays.
@@ -1035,7 +1154,9 @@ fn status_dari_hook() {
     assert_eq!(e["params"]["status"], "blocked", "{e}");
     let info = &ui.call("pane.info", json!({"pane": pane}))["result"];
     assert_eq!(info["status"], "blocked");
-    assert_eq!(info["status_at"], e["params"]["status_at"]);
+    // whole seconds counted back from now, so two reads of the same moment can differ by one
+    let at = |v: &Value| v["status_at"].as_u64().unwrap();
+    assert!(at(info).abs_diff(at(&e["params"])) <= 1, "{info} {e}");
     // a process outside a pane can't change anyone's status
     let mut outsider = Cli::connect(&d, "pane.sock");
     assert_eq!(outsider.call("hello", json!({"proto": 1}))["error"]["code"], "not_a_pane");
@@ -2978,9 +3099,12 @@ fn b1_builder_render_dan_simpan() {
     assert_eq!((got["status"].clone(), got["text"].clone()), (json!("approved"), v["text"].clone()));
 }
 
+/// Another process writes it: a fork in a test thread keeps a file this process has open, and running it then fails with
+/// "Text file busy" (Linux; same as `test_script` in profile.rs).
 fn script(path: &std::path::Path, body: &str) {
-    std::fs::write(path, body).unwrap();
-    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let mut sh = Command::new("/bin/sh").args(["-c", "cat > \"$0\" && chmod 700 \"$0\""]).arg(path).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    sh.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+    assert!(sh.wait().unwrap().success());
 }
 
 fn wait_state(ui: &mut Cli, run: &str, want: &[&str]) -> Value {
@@ -4169,6 +4293,68 @@ impl Bridge {
     }
 }
 
+/// A daemon started by `gembala bridge` is nobody's child: a test that panics before `daemon.stop` would leave it running,
+/// with its panes and its phone door port (47600-47609, ten in all). It is found by the socket in this test's own folder,
+/// so no other daemon is touched. Declared before the bridges = dropped after them.
+struct Headless(PathBuf);
+
+impl Headless {
+    fn pid(&self) -> Option<i32> {
+        use std::os::fd::AsRawFd;
+        let s = UnixStream::connect(self.0.join("pane.sock")).ok()?;
+        #[cfg(target_os = "macos")]
+        let pid = {
+            let (mut pid, mut len) = (0 as libc::pid_t, std::mem::size_of::<libc::pid_t>() as libc::socklen_t);
+            let rc = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERPID, (&raw mut pid).cast(), &mut len) };
+            if rc == 0 { pid } else { 0 }
+        };
+        #[cfg(target_os = "linux")]
+        let pid = {
+            let mut c: libc::ucred = unsafe { std::mem::zeroed() };
+            let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+            let rc = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut c).cast(), &mut len) };
+            if rc == 0 { c.pid } else { 0 }
+        };
+        (pid > 1).then_some(pid)
+    }
+}
+
+impl Drop for Headless {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid() {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_panicking_test_leaves_no_headless_daemon() {
+    let dir = std::env::temp_dir().join(format!("gbl-{}-nosisa", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let a = "00000000000000a1";
+    assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
+    let pid = std::sync::Mutex::new(0);
+    let r = std::panic::catch_unwind(|| {
+        let guard = Headless(dir.clone());
+        let mut x = Bridge::open(&dir);
+        assert!(x.hello(1, a).get("result").is_some());
+        // a pane keeps it from leaving by itself when idle
+        x.call("pane.create", json!({"cmd": "sleep 60"}));
+        *pid.lock().unwrap() = guard.pid().unwrap();
+        std::panic::resume_unwind(Box::new("as a failing assert would"));
+    });
+    assert!(r.is_err());
+    let pid = *pid.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let t0 = Instant::now();
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        assert!(t0.elapsed() < Duration::from_secs(10), "daemon {pid} outlived its test");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!dir.exists());
+}
+
 impl Drop for Bridge {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -4197,6 +4383,7 @@ fn pair_cli(dir: &std::path::Path, seed: u8, id: &str) -> Value {
 fn ssh_bridge_pairing() {
     let dir = std::env::temp_dir().join(format!("gbl-{}-bridge", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let _daemon = Headless(dir.clone());
     std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let (a, b) = ("00000000000000a1", "00000000000000b2");
 
@@ -4249,6 +4436,7 @@ fn ssh_bridge_pairing() {
 fn host_tidurin_pane_yang_hidup() {
     let dir = std::env::temp_dir().join(format!("gbl-{}-hostsleep", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let _daemon = Headless(dir.clone());
     std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let a = "00000000000000a1";
     assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
@@ -4288,6 +4476,7 @@ fn host_tidurin_pane_yang_hidup() {
 fn host_console_kode_dan_hak() {
     let dir = std::env::temp_dir().join(format!("gbl-{}-console", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let _daemon = Headless(dir.clone());
     std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let a = "00000000000000a1";
     assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
@@ -4306,7 +4495,8 @@ fn host_console_kode_dan_hak() {
     let code = on["code"].as_str().unwrap().to_string();
     assert_eq!(code.split(' ').count(), 6);
     let file = std::fs::read_to_string(dir.join("cfg/console.json")).unwrap();
-    assert!(!file.contains(code.split(' ').next().unwrap()) && !on["status"].to_string().contains(&code), "{file}");
+    // the whole code: a single word of it can be "name" or "salt", which the file has as its own field names
+    assert!(!file.contains(&code) && !on["status"].to_string().contains(&code), "{file}");
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(dir.join("cfg/console.json")).unwrap().permissions()) & 0o777, 0o600);
     // asking without a code is not a try
     for _ in 0..7 {
@@ -4385,6 +4575,7 @@ fn host_console_kode_dan_hak() {
 fn host_pesan_tidak_bangunin_tanpa_izin() {
     let dir = std::env::temp_dir().join(format!("gbl-{}-hostacl", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let _daemon = Headless(dir.clone());
     std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let a = "00000000000000a1";
     assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
@@ -4415,6 +4606,7 @@ fn host_pesan_tidak_bangunin_tanpa_izin() {
 fn host_ingat_pane_setelah_daemon_mati() {
     let dir = std::env::temp_dir().join(format!("gbl-{}-hostpanes", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let _daemon = Headless(dir.clone());
     std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let a = "00000000000000a1";
     assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
@@ -4734,6 +4926,7 @@ fn fr123_phone_wakes_a_host_pane() {
     use std::os::unix::fs::PermissionsExt;
     let dir = std::env::temp_dir().join(format!("gbl-{}-hpwake", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let _daemon = Headless(dir.clone());
     std::fs::DirBuilder::new().mode(0o700).recursive(true).create(dir.join("cfg")).unwrap();
     let a = "00000000000000a1";
     assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
@@ -4816,6 +5009,7 @@ fn fr123_headless_default_workspace() {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let dir = std::env::temp_dir().join(format!("gbl-{}-hlws", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let _daemon = Headless(dir.clone());
     std::fs::DirBuilder::new().mode(0o700).recursive(true).create(dir.join("cfg")).unwrap();
     let home = dir.join("home");
     std::fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
@@ -5252,4 +5446,197 @@ fn fr123_pane_channel_has_no_mobile_methods() {
         assert!(out.contains(&format!(r#"{{"error":{{"code":"not_allowed"}},"id":{id}}}"#)), "{id}: {out}");
     }
     assert_eq!(ui.call("mobile.status", json!({}))["result"]["open"], false);
+}
+
+/// TECH 79.5, SEC-44 (8): the only trusted Mac is gone. `pairs reset` on the host asks for the machine's name, forgets
+/// every Mac and phone, and stops the daemon; after the restart the old key is refused and the first Mac is trusted again.
+#[test]
+fn tech79_5_pairs_reset_forgets_every_mac_and_stops_the_daemon() {
+    let dir = std::env::temp_dir().join(format!("gbl-{}-pairsreset", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _daemon = Headless(dir.clone());
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let (a, b, c) = ("00000000000000a1", "00000000000000b2", "00000000000000c3");
+    let host = {
+        let mut buf = [0u8; 256];
+        assert_eq!(unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) }, 0);
+        let full = String::from_utf8_lossy(&buf[..buf.iter().position(|x| *x == 0).unwrap()]).into_owned();
+        full.split('.').next().unwrap().to_string()
+    };
+    let reset = |typed: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_gembala"))
+            .args(["pairs", "reset"])
+            .env("GEMBALA_RUNDIR", &dir)
+            .env("GEMBALA_CONFIG", dir.join("cfg/config.toml"))
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{typed}").unwrap();
+        let out = child.wait_with_output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+
+    assert_eq!(pair_cli(&dir, 1, a), json!({"status": "paired", "active": []}));
+    let mut old = Bridge::open(&dir);
+    assert!(old.hello(1, a).get("result").is_some());
+    assert!(old.call("pane.create", json!({"cwd": dir.display().to_string(), "workspace": "kebun"})).get("result").is_some());
+    // a second Mac is left waiting, and learns whose approval it waits for: a name and a date, no key and no id
+    let waiting = pair_cli(&dir, 2, b);
+    assert_eq!(waiting["status"], "pending");
+    let who = waiting["active"].as_array().unwrap();
+    assert_eq!(who.len(), 1, "{waiting}");
+    assert_eq!(who[0]["name"], "mac-1");
+    assert!(who[0]["since"].as_u64() > Some(0));
+    assert_eq!(who[0].as_object().unwrap().len(), 2, "only name and since: {waiting}");
+    let door = dir.join("cfg/mobile.json");
+    std::fs::write(&door, json!({"on": false, "port": 0, "phones": [{"id": "p1", "name": "Pixel"}]}).to_string()).unwrap();
+
+    // the wrong name changes nothing: the daemon runs on and still knows the old Mac
+    let (ok, said) = reset("bukan-mesin-ini");
+    assert!(!ok && said.contains(&host) && said.contains("1 pane"), "{said}");
+    let mut x = Bridge::open(&dir);
+    assert!(x.hello(1, a).get("result").is_some());
+    assert!(door.exists());
+    drop(x);
+
+    let (ok, said) = reset(&host);
+    assert!(ok, "{said}");
+    assert!(old.call("pane.list", json!({})).is_null(), "the daemon kept running");
+    assert_eq!(std::fs::read_to_string(dir.join("cfg/pairs.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()), Some(json!({"active": [], "pending": []})));
+    assert!(!door.exists(), "the phone list survived");
+    drop(old);
+
+    // the next bridge starts a fresh daemon: the old key is refused, the waiting Mac was dropped too
+    let mut x = Bridge::open(&dir);
+    assert_eq!(x.hello(1, a)["error"]["code"], "unauthorized");
+    let mut x = Bridge::open(&dir);
+    assert_eq!(x.hello(2, b)["error"]["code"], "unauthorized");
+    // and the first Mac to pair now is the trusted one
+    assert_eq!(pair_cli(&dir, 3, c)["status"], "paired");
+    let mut new = Bridge::open(&dir);
+    assert!(new.hello(3, c).get("result").is_some());
+    // the pane that was running is offered again, asleep
+    let asleep = new.call("host.panes", json!({}));
+    assert_eq!(asleep["result"]["asleep"].as_array().map(Vec::len), Some(1), "{asleep}");
+
+    let _ = new.call("daemon.stop", json!({}));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// SEC-44 (8): a daemon that starts while `pairs reset` is still at work waits for it, so the phones that are being
+/// revoked are never read back. Here the test holds the lock the reset holds.
+#[test]
+fn tech79_5_daemon_started_during_a_reset_waits_for_it() {
+    use std::os::fd::AsRawFd;
+    let dir = std::env::temp_dir().join(format!("gbl-{}-resetwait", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _daemon = Headless(dir.clone());
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let a = "00000000000000a1";
+    assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
+    let door = dir.join("cfg/mobile.json");
+    let phone = json!({"on": false, "port": 0, "phones": [{"id": "p1", "name": "Pixel", "key": gembala_link::encode(&[7u8; 32]), "since": 1}]}).to_string();
+
+    // the file as a daemon finds it without a reset: the phone is known
+    std::fs::write(&door, &phone).unwrap();
+    let mut x = Bridge::open(&dir);
+    assert!(x.hello(1, a).get("result").is_some());
+    let seen = x.call("mobile.status", json!({}));
+    assert_eq!(seen["result"]["phones"].as_array().map(Vec::len), Some(1), "{seen}");
+    let _ = x.call("daemon.stop", json!({}));
+    drop(x);
+    std::thread::sleep(Duration::from_millis(300));
+
+    // a reset is at work: the lock is held, the file is still there
+    std::fs::write(&door, &phone).unwrap();
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("cfg/pairs.lock")).unwrap();
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let mut x = Bridge::open(&dir); // starts a daemon, which waits
+    std::thread::sleep(Duration::from_millis(1500));
+    std::fs::remove_file(&door).unwrap();
+    drop(lock);
+    assert!(x.hello(1, a).get("result").is_some());
+    let seen = x.call("mobile.status", json!({}));
+    assert_eq!(seen["result"]["phones"].as_array().map(Vec::len), Some(0), "{seen}");
+
+    let _ = x.call("daemon.stop", json!({}));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// FR-46 (TECH 79.2): with `[awake] on`, a working agent makes the daemon hold one `caffeinate -i -w <daemon>`; on
+/// battery (`ac_only`) nothing is held; turning it off lets go at once; and the keeper never outlives the daemon.
+#[cfg(target_os = "macos")]
+#[test]
+fn fr46_mac_stays_awake_while_an_agent_works() {
+    let keepers = |daemon: u32| -> Vec<i32> {
+        let out = Command::new("/usr/bin/pgrep").args(["-P", &daemon.to_string(), "-x", "caffeinate"]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse().ok()).collect()
+    };
+    let changed = |ui: &mut Cli, ok: &dyn Fn(&Value) -> bool| -> Value {
+        loop {
+            let e = next_event(ui, "awake.changed", Duration::from_secs(10));
+            assert!(!e.is_null(), "no awake.changed");
+            if ok(&e["params"]) {
+                return e["params"].clone();
+            }
+        }
+    };
+    let ac = std::env::temp_dir().join(format!("gbl-{}-awake46.ac", std::process::id()));
+    std::fs::write(&ac, "0").unwrap();
+    let d = start_env("awake46", 3600, &[("GEMBALA_AWAKE_AC", &ac)]);
+    let daemon = d.child.id();
+    let mut ui = Cli::ui(&d);
+    let g = env!("CARGO_BIN_EXE_gembala");
+    profiles(&d, &mut ui, &sh_profile("src", &format!("stty raw -echo; '{g}' token > '{}/w.token'; cat -v", d.dir.display())), "src");
+    assert_eq!(ui.call("awake.status", json!({}))["result"], json!({"held": false, "agents": 0, "ac": true}));
+    let made = ui.call("pane.create", json!({"profile":"src", "workspace":"w"}));
+    assert!(made["result"]["pane"].as_u64().is_some(), "{made}");
+    let path = d.dir.join("w.token");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let token = loop {
+        if let Ok(t) = std::fs::read_to_string(&path) && !t.trim().is_empty() { break t; }
+        assert!(Instant::now() < deadline, "token missing");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut pane = Cli::connect(&d, "pane.sock");
+    assert_eq!(pane.call("hello", json!({"proto":1,"client":"cli","token":token.trim()}))["result"]["proto"], 1);
+    assert!(pane.call("hook", json!({"agent":"omp","status":"working"})).get("result").is_some());
+    // off by default: an agent works, nothing is held and nothing is said
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(keepers(daemon).is_empty(), "held while [awake] is off");
+    // on, but on battery: the agent is counted, the Mac is not held
+    assert!(ui.call("config.set", json!({"section":"awake","key":"on","value":true})).get("result").is_some());
+    let e = changed(&mut ui, &|p| p["ac"] == false);
+    assert_eq!(e, json!({"held": false, "agents": 1, "ac": false}));
+    assert!(keepers(daemon).is_empty(), "held on battery");
+    // battery allowed: held, by exactly one keeper that belongs to this daemon
+    assert!(ui.call("config.set", json!({"section":"awake","key":"ac_only","value":false})).get("result").is_some());
+    changed(&mut ui, &|p| p["held"] == true);
+    std::thread::sleep(Duration::from_millis(2200));
+    let held = keepers(daemon);
+    assert_eq!(held.len(), 1, "one keeper, not one per tick");
+    assert_eq!(ui.call("awake.status", json!({}))["result"]["held"], true);
+    // waiting for an answer still counts as working
+    assert!(pane.call("hook", json!({"agent":"omp","status":"blocked"})).get("result").is_some());
+    std::thread::sleep(Duration::from_millis(2200));
+    assert_eq!(keepers(daemon), held);
+    // turned off: let go at once
+    assert!(ui.call("config.set", json!({"section":"awake","key":"on","value":false})).get("result").is_some());
+    changed(&mut ui, &|p| p["held"] == false);
+    assert!(keepers(daemon).is_empty());
+    // on again, then the daemon dies without a goodbye: the keeper goes with it
+    assert!(ui.call("config.set", json!({"section":"awake","key":"on","value":true})).get("result").is_some());
+    changed(&mut ui, &|p| p["held"] == true);
+    let last = keepers(daemon);
+    assert_eq!(last.len(), 1);
+    drop(ui);
+    drop(pane);
+    drop(d);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while unsafe { libc::kill(last[0], 0) } == 0 {
+        assert!(Instant::now() < deadline, "caffeinate {} outlived its daemon", last[0]);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = std::fs::remove_file(&ac);
 }

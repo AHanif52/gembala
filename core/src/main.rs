@@ -21,6 +21,7 @@ mod os;
 mod omp_rpc;
 mod outbox;
 mod pair;
+mod ports;
 mod procs;
 mod profile;
 mod pty;
@@ -32,6 +33,7 @@ mod snap;
 mod tailscale;
 mod tasks;
 mod unit;
+mod wtsetup;
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -58,6 +60,7 @@ const USAGE: &str = "usage: gembala                 (on a host, in a terminal: l
        gembala --version
        gembala pair < {\"pub\":…,\"name\":…,\"id\":…}
        gembala unpair <id>
+       gembala pairs reset          (on a host: forget every Mac and phone, stop the daemon)
        gembala tutup-hp               (shut the phone door on this machine; it opens again only from the app)
        gembala send <pane> <message…> [--queue] [--note] [--parent <msg_id>] [--reply-to <msg_id>] [--model <id>] [--effort <level>]
        gembala wait [<pane>] [--reply <msg_id> [--while-working]] [--pattern <regex>] [--timeout <seconds>]
@@ -91,6 +94,10 @@ fn main() -> ExitCode {
         }
         "unpair" => match &args[1..] {
             [id] => unpair_cli(id),
+            _ => usage(),
+        },
+        "pairs" => match &args[1..] {
+            [a] if a == "reset" => pairs_reset_cli(),
             _ => usage(),
         },
         "hook" => hook(&args[1..]),
@@ -637,17 +644,91 @@ fn pair_cli() -> ExitCode {
         pair::locked(&path, || {
             let mut ps = pair::load(&path);
             let status = pair::add(&mut ps, p);
-            pair::save(&path, &ps).map(|_| status)
+            // TECH 79.5: a Mac left waiting is told whose approval it waits for (name and date, never a key or an id)
+            let who = if status == "pending" { pair::trusted(&ps) } else { serde_json::json!([]) };
+            pair::save(&path, &ps).map(|_| (status, who))
         })
         .map_err(|_| "io")
     });
     match r {
-        Ok(s) => {
-            println!("{}", serde_json::json!({"status": s}));
+        Ok((s, active)) => {
+            println!("{}", serde_json::json!({"status": s, "active": active}));
             ExitCode::SUCCESS
         }
         Err(e) => {
             println!("{}", serde_json::json!({"error": e}));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// This machine's name as its prompt shows it: the part before the first dot.
+fn host_short() -> String {
+    let mut buf = [0u8; 256];
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return String::new();
+    }
+    let full = String::from_utf8_lossy(&buf[..buf.iter().position(|b| *b == 0).unwrap_or(buf.len())]).into_owned();
+    full.split('.').next().unwrap_or_default().to_string()
+}
+
+/// TECH 79.5, SEC-44 (8): the only trusted Mac is gone, so nobody can approve a new one. Run by the user over ssh:
+/// forgets every paired Mac and phone, closes the phone door, and stops the daemon, because a running daemon reads its
+/// trusted list once. The machine's name is typed as the confirmation, so a pasted command alone does nothing.
+fn pairs_reset_cli() -> ExitCode {
+    let host = host_short();
+    if host.is_empty() {
+        eprintln!("gembala pairs reset: this machine has no name to confirm with");
+        return ExitCode::FAILURE;
+    }
+    let dir = daemon::default_dir();
+    let running = ipc::ui_stream(&dir).ok().and_then(|s| ipc::peer_pid(&s).ok()).filter(|pid| *pid > 1);
+    // a pane's shell leads its own session under the daemon
+    let panes = running.map_or(0, |d| procs::all().iter().filter(|p| p.child_session_of(d)).count());
+    eprintln!("This forgets every Mac and phone paired with {host}, and closes the phone door.\nSemua Mac dan HP yang pernah disambungin ke {host} kecabut, dan pintu HP ditutup.");
+    match running {
+        Some(_) => eprintln!("Gembala stops here: {panes} pane(s) stop; their sessions can be resumed.\nGembala di sini berhenti: {panes} pane ikut berhenti; sesinya bisa dilanjutin."),
+        None => eprintln!("Gembala isn't running here, so nothing stops.\nGembala lagi nggak jalan di sini, jadi nggak ada yang berhenti."),
+    }
+    eprint!("Type {host} to go on / Ketik {host} buat lanjut: ");
+    let mut typed = String::new();
+    let _ = std::io::stdin().read_line(&mut typed);
+    if typed.trim() != host {
+        eprintln!("Not the same. Nothing was changed. / Nggak sama. Nggak ada yang diubah.");
+        return ExitCode::FAILURE;
+    }
+    let (pairs, door) = (pair::path(), config::path().with_file_name("mobile.json"));
+    // the door's port, read before its file goes: the Tailscale entry pointing at it is taken down too
+    let port = std::fs::read_to_string(&door).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|v| v["port"].as_u64()).and_then(|p| u16::try_from(p).ok()).filter(|p| *p != 0);
+    let r = pair::locked(&pairs, || {
+        let n = pair::reset(&pairs)?;
+        let _ = std::fs::remove_file(&door);
+        if let Some(pid) = running {
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+            // the daemon saves its screens on SIGTERM; only a dead daemon can no longer write the phone list back
+            for _ in 0..100 {
+                if unsafe { libc::kill(pid, 0) } != 0 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            if unsafe { libc::kill(pid, 0) } == 0 {
+                return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the daemon did not stop"));
+            }
+            let _ = std::fs::remove_file(&door);
+        }
+        Ok(n)
+    });
+    match r {
+        Ok(n) => {
+            if let Some(p) = port {
+                tailscale::unserve(p);
+            }
+            eprintln!("Done: {n} Mac(s) forgotten. The first Mac to connect now is the trusted one.\nBeres: {n} Mac dilupain. Mac pertama yang nyambung sesudah ini yang dipercaya.");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("gembala pairs reset: {e}");
             ExitCode::FAILURE
         }
     }

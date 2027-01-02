@@ -14,13 +14,13 @@
   import type { RTab } from "$lib/recipe-builder";
   import type { Host, HostState } from "$lib/remote";
   import { AGENTS, keepTab, muted, paneState, stageBar, statusCounts, type SideShow, type Tab, type Ws } from "$lib/sidebar";
-  import { gb, sum, type Load } from "$lib/load";
+  import { gb, portText, sum, type Load, type Port } from "$lib/load";
   import { crossLink, needsUser, ownerDot, relRows } from "$lib/subtabs";
   import { noteLines, upgradeCmd, type Upd } from "$lib/update";
 
   let {
     wss = $bindable(), editing = $bindable(), updOpen = $bindable(),
-    at, meta, hosts, hostGroups, hostState, hostTry, hostUpd, hostEdit = $bindable(), runs, needList, order, rtabs, showKey, previews, showPreview, labels, loads, loadOpen, dragging,
+    at, meta, hosts, hostGroups, hostState, hostTry, hostUpd, hostEdit = $bindable(), runs, needList, order, rtabs, showKey, previews, showPreview, labels, loads, ports, loadOpen, dragging,
     latestHelper, helperTip, asking, mdPane, simple, full, now, upd, updNew, appVer, width, foot, fn, compact = false, show, needOnly = $bindable(false),
   }: {
     wss: Ws[];
@@ -42,6 +42,7 @@
     previews: Record<number, string>;
     showPreview: boolean;
     labels: Record<number, string>; // FR-69: what the agent says it is doing
+    ports: Record<number, Port[]>; // FR-134: by pane
     loads: Record<string, Load>; // CPU and memory per machine ("" = this Mac); empty in Sederhana
     loadOpen: string | null; // whose load card is open
     dragging: { kind: "tab" | "ws"; wi: number; ti: number; over: { wi: number; ti: number }; line: { top: number; left: number; width: number } } | null;
@@ -69,7 +70,7 @@
     acctOf, addHostWorkspace, addWorkspace, agentLabel, ago, asDot, boxDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
     hostClick, hostLine, hostMenu, hostOld, hostShown, renameHost,
     dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostName, jumpTo, needCountIn, needIcon,
-    needSub, needTitle, needWho, newTab, newTask, openFlow, openLoad, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowEnd, rowParams, saveEdit, sendNow,
+    needSub, needTitle, needWho, newTab, newTask, openFlow, openLoad, openPalette, openPorts, openTab, paneAgent, paneCut, profileMenu, relLink, rowEnd, rowParams, saveEdit, sendNow,
     showRecipe, sideMenu, skipUpdate, splitOf, startDrag, startHelperDrag, stat, tabMenu, tabStatus, title, wsMenu, wsPane,
   } = fn;
   const ws = $derived(wss[at.ws]);
@@ -142,6 +143,14 @@
           <span class="fold relchip" role="button" tabindex="0" aria-expanded={!!o.open} aria-label={tt("rel.toggle", { n: o.kids })} title={tt("rel.toggle", { n: o.kids })}
             onpointerdown={(e) => e.stopPropagation()} ondblclick={(e) => e.stopPropagation()} onclick={toggle} onkeydown={(e) => (e.key === "Enter" || e.key === " ") && toggle(e)}>{o.kids}<Icon name={o.open ? "down" : "right"} size={10} /></span>
         {/if}
+        {#if !compact}
+          {@const mine = ps.flatMap((x) => ports[x] ?? [])}
+          {#if mine.length}
+            {@const show = (e: Event) => (e.preventDefault(), e.stopPropagation(), openPorts(mine[0].pane, e))}
+            <span class="away portchip" role="button" tabindex="0" title={tt("port.title")} aria-label="{tt("port.title")}: {portText(mine)}"
+              onpointerdown={(e) => e.stopPropagation()} ondblclick={(e) => e.stopPropagation()} onclick={show} onkeydown={(e) => (e.key === "Enter" || e.key === " ") && show(e)}><Icon name="globe" size={11} />{portText(mine)}</span>
+          {/if}
+        {/if}
         <span class="end">
           {#if !sp}{@render status(rowEnd(p))}{/if}
           {#if card && o.key && !simple}<span class="key">{o.key}</span>{/if}
@@ -213,8 +222,8 @@
           <button class="hadd" title={g.key ? tt("host.addWs") : tt("side.addWs")} aria-label={g.key ? tt("host.addWs") : tt("side.addWs")} disabled={st !== "ok"} onclick={() => (g.key ? addHostWorkspace(g.key) : addWorkspace())}><Icon name="plus" /></button>
           {#if g.key}<button class="hadd" title={tt("hostm.more", { host: g.name })} aria-label={tt("hostm.more", { host: g.name })} onclick={(e) => hostMenu(e, g.key)}><Icon name="dots" /></button>{/if}
         </div>
-        {#if g.key && (st === "lost" || st === "outdated")}
-          <div class="again"><span>{st === "outdated" ? tt("host.outdated") : tt("side.retry", { s: Math.max(0, Math.ceil(((hostTry[g.key]?.at ?? now) - now) / 1000)) })}</span>
+        {#if g.key && (st === "lost" || st === "outdated" || st === "newer")}
+          <div class="again"><span>{st === "outdated" ? tt("host.outdated") : st === "newer" ? tt("host.newer") : tt("side.retry", { s: Math.max(0, Math.ceil(((hostTry[g.key]?.at ?? now) - now) / 1000)) })}</span>
             <button onclick={() => hostClick(g.key)}>{tt("host.connectNow")}</button></div>
         {/if}
       {/if}
@@ -847,6 +856,13 @@
     gap: 3px;
     color: var(--muted);
     font-size: 11px;
+  }
+  .portchip:hover {
+    color: var(--fg);
+  }
+  .portchip:focus-visible {
+    border-radius: 4px;
+    outline: 2px solid var(--accent);
   }
   .fold {
     display: flex;

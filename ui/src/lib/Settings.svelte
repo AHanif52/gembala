@@ -14,7 +14,7 @@
   import RecipeSummary from "./RecipeSummary.svelte";
   import AgentBox from "./AgentBox.svelte";
   import Icon from "./Icon.svelte";
-  import { FULL_ONLY, GROUPS as NAV, SECTIONS, find, type Section } from "./settings";
+  import { FULL_ONLY, GROUPS as NAV, SECTIONS, find, ramHues, ramParts, type RamPart, type Section } from "./settings";
   import appIcon from "../../src-tauri/icons/128x128.png";
   import PhoneSettings from "./PhoneSettings.svelte";
   import type { AiAsk, AiDraft } from "./harness";
@@ -384,13 +384,27 @@
   // label: set.proc.role.<role>, keterangan: set.proc.role.<role>Sub
   let procs = $state<Proc[]>([]);
   let panePid = $state<Record<number, string>>({});
+  let paneTitle = $state<Record<string, string>>({});
+  let macUsed = $state(0); // bytes
   let stopAsk = $state(false);
   async function loadProcs() {
     procs = (await invoke<Proc[] | null>("proc_list").catch(() => null)) ?? [];
     const ids: number[] = await call("pane.list").catch(() => []);
     const infos = await Promise.all(ids.map((pane) => call("pane.info", { pane }).catch(() => null)));
     panePid = Object.fromEntries(infos.filter((i) => i?.pid).map((i) => [i.pid, i.pane_name]));
+    // pen 237: a pane is called by its tab title where it has one; what this Mac has in use, for the line beside the total
+    paneTitle = Object.fromEntries(infos.filter((i) => i?.pane_name && i.title).map((i) => [i.pane_name, i.title]));
+    macUsed = await call("host.stats").then((s) => (s?.ram?.total ? s.ram.total - s.ram.available : 0), () => 0);
   }
+  // FR-46 (pen 302): what the daemon holds right now; asked only while the page shows it
+  let awake = $state<{ held: boolean; agents: number; ac: boolean } | null>(null);
+  $effect(() => {
+    if (sec !== "umum" || !cfg.values.awake?.on) return void (awake = null);
+    const read = () => call("awake.status").then((r) => (awake = r), () => {});
+    read();
+    const t = setInterval(read, 2000);
+    return () => clearInterval(t);
+  });
   $effect(() => {
     if (sec !== "proses") return;
     loadProcs();
@@ -419,6 +433,32 @@
     }).sort((a, b) => +a.idle - +b.idle || b.rss - a.rss);
   });
   let openGroups = $state<string[]>([]);
+  // TECH 76.13: the stretch under the cursor or focus, the colour slot each pane holds while the page is open
+  let hot = $state<number | null>(null);
+  // the balloon hangs under the stretch it is about, kept inside the card
+  let segs = $state<HTMLElement[]>([]);
+  let hotX = $state(0);
+  function heat(i: number | null) {
+    hot = i;
+    const el = i === null ? null : segs[i];
+    if (el?.parentElement) hotX = Math.max(0, Math.min(el.offsetLeft, el.parentElement.clientWidth - 236));
+  }
+  /// "612 MB" below a gigabyte, "1,5 GB" from there on
+  const gbs = (bytes: number) => `${(bytes / 1024 ** 3).toLocaleString(loc(), { maximumFractionDigits: 1 })} GB`;
+  const size = (kb: number) => (kb >= 1024 * 1024 ? gbs(kb * 1024) : mb(kb));
+  const titleOf = (name: string) => paneTitle[name] || name || t("set.proc.otherPane");
+  const pct = (p: RamPart) => String(total.rss ? Math.round((p.rss / total.rss) * 100) : 0);
+  const heldHue = new Map<string, number>();
+  const partName = (p: RamPart) => (p.kind === "self" ? t("set.proc.total") : p.kind === "rest" ? tn("set.proc.rest", p.names.length) : titleOf(p.name));
+  const partTip = (p: RamPart) => t("set.proc.part", { name: partName(p), ram: mb(p.rss), pct: pct(p), cpu: p.cpu.toFixed(1) });
+  /// a click on a stretch opens its pane rows (the small ones for "rest") and brings the first into view
+  async function showPart(p: RamPart) {
+    if (p.kind !== "self") openGroups = [...new Set([...openGroups, ...p.names])];
+    await tick();
+    const row = body?.querySelector<HTMLElement>(p.kind === "self" ? "[data-own]" : `[data-g="${CSS.escape(p.names[0] ?? "")}"]`);
+    row?.scrollIntoView({ block: "center" });
+    if (p.kind !== "self") row?.focus({ preventScroll: true });
+  }
   const total = $derived({ rss: procs.reduce((s, p) => s + p.rss_kb, 0), cpu: procs.reduce((s, p) => s + p.cpu, 0) });
   // svelte-ignore state_referenced_locally
   let sec = $state<Section>(SECTIONS.find((s) => s === start) ?? "umum");
@@ -970,6 +1010,30 @@
             </select>
           </div>
         </section>
+        {#if cfg.values.awake}
+          {@const aw = cfg.values.awake}
+          <h4>{t("set.awake.head")}</h4>
+          {#if aw.on && awake}
+            <p class="warnbox awake" class:held={awake.held} role="status">{awake.held ? tn("set.awake.held", awake.agents) + (aw.ac_only ? t("set.awake.heldAc") : ".") : aw.ac_only && !awake.ac && awake.agents ? t("set.awake.battery") : t("set.awake.idle")}</p>
+          {/if}
+          <section>
+            <div class="row">
+              <span>{t("set.awake.on")}<small>{t("set.awake.onSub")}</small></span>
+              <input type="checkbox" role="switch" aria-label={t("set.awake.on")} checked={aw.on} onchange={(e) => set("on" as keyof Ui, e.currentTarget.checked as never, "awake")} />
+            </div>
+            <div class="row">
+              <span>{t("set.awake.ac")}<small>{t("set.awake.acSub")}</small></span>
+              <input type="checkbox" role="switch" aria-label={t("set.awake.ac")} checked={aw.ac_only} disabled={!aw.on} onchange={(e) => set("ac_only" as keyof Ui, e.currentTarget.checked as never, "awake")} />
+            </div>
+            <div class="row">
+              <span>{t("set.awake.release")}<small>{t("set.awake.releaseSub")}</small></span>
+              <select aria-label={t("set.awake.release")} value={aw.release_mins} disabled={!aw.on} onchange={(e) => set("release_mins" as keyof Ui, +e.currentTarget.value as never, "awake")}>
+                {#each [...new Set([1, 5, 10, 30, 60, aw.release_mins])].sort((a, b) => a - b) as n}<option value={n}>{t("set.general.mins", { n })}</option>{/each}
+              </select>
+            </div>
+          </section>
+          <p class="warnbox">{t("set.awake.lid")}</p>
+        {/if}
         <h4>{t("set.general.quit")}</h4>
         <section>
           <div class="row">
@@ -1599,13 +1663,29 @@
       {:else if sec === "proses"}
         <!-- pen 69: the total first, one stretch per pane, Gembala's own part last -->
         {@const hue = ["var(--tx-claude)", "var(--tx-green)", "var(--tx-purple)", "var(--tx-blue)", "var(--tx-amber)"]}
-        {@const parts = [...paneGroups.slice(0, 5).map((g, i) => ({ name: g.name || t("set.proc.otherPane"), rss: g.rss, c: hue[i] })), { name: t("set.proc.total"), rss: procs.filter((p) => p.role !== "pane").reduce((s, p) => s + p.rss_kb, 0), c: "var(--dot-idle)" }]}
+        {@const own = procs.filter((p) => p.role !== "pane")}
+        {@const parts = ramParts(paneGroups.map((g) => ({ name: g.name, rss: g.rss, cpu: g.cpu })), { rss: own.reduce((s, p) => s + p.rss_kb, 0), cpu: own.reduce((s, p) => s + p.cpu, 0) })}
+        {@const hues = ramHues(heldHue, parts.filter((p) => p.kind === "pane").map((p) => p.name))}
+        {@const colour = (p: RamPart, i: number) => (p.kind === "pane" ? hue[hues[i]] : p.kind === "rest" ? "color-mix(in srgb, var(--muted) 45%, transparent)" : "var(--dot-idle)")}
         {#if procs.length}<section class="sumup">
-          <div><b>{mb(total.rss)}</b><small>RAM</small><b>{total.cpu.toFixed(1)}%</b><small>CPU</small></div>
-          <div class="stack">{#each parts as p}<i style:flex-grow={p.rss} style:background={p.c} title="{p.name} · {mb(p.rss)}"></i>{/each}</div>
-          <div class="keyline">{#each parts as p}<span><i style:background={p.c}></i>{p.name} <small>{mb(p.rss)}</small></span>{/each}</div>
+          <div><b>{size(total.rss)}</b><small>RAM</small><b>{total.cpu.toFixed(1)}%</b><small>CPU</small>{#if macUsed}<span class="ofmac">{t("set.proc.ofMac", { used: gbs(macUsed) })}</span>{/if}</div>
+          <!-- the stretches repeat the named buttons below for the mouse; the keyboard and a screen reader use the names -->
+          <div class="stack">{#each parts as p, i}<button class="seg" bind:this={segs[i]} class:dimmed={hot !== null && hot !== i} tabindex="-1" aria-hidden="true" style:flex-grow={p.rss} style:background={colour(p, i)}
+            onmouseenter={() => heat(i)} onmouseleave={() => heat(null)} onclick={() => showPart(p)}></button>{/each}
+            {#if hot !== null && parts[hot]}
+              {@const p = parts[hot]}
+              <div class="ptip" style:left="{hotX}px" role="presentation">
+                <b>{partName(p)}{#if p.kind === "pane" && paneTitle[p.name]}<small>{p.name}</small>{/if}</b>
+                <span>RAM<i>{t("set.proc.tipRam", { ram: mb(p.rss), pct: pct(p) })}</i></span>
+                <span>CPU<i>{p.cpu.toFixed(1)}%</i></span>
+                <small>{t("set.proc.tipClick")}</small>
+              </div>
+            {/if}
+          </div>
+          <div class="keyline">{#each parts as p, i}<button class:dimmed={hot !== null && hot !== i} aria-label={partTip(p)}
+            onmouseenter={() => heat(i)} onmouseleave={() => heat(null)} onfocus={() => heat(i)} onblur={() => heat(null)} onclick={() => showPart(p)}><i style:background={colour(p, i)}></i><span>{partName(p)}</span><small>{mb(p.rss)}</small></button>{/each}</div>
         </section>{/if}
-        <section>
+        <section data-own>
           {#each procs.filter((p) => p.role !== "pane") as p (p.pid)}
             <div class="row">
               <span>{tOr(`set.proc.role.${p.role}`, p.role)} · <code>{p.name}</code><small>{tOr(`set.proc.role.${p.role}Sub`, "")}</small></span>
@@ -1619,13 +1699,13 @@
             <span class="m">{mb(procs.filter((p) => p.role !== "pane").reduce((s, p) => s + p.rss_kb, 0))}</span>
           </div>
         </section>
-        <h4>{t("set.proc.panes")} <small>{t("set.proc.sum")} {mb(paneGroups.reduce((s, g) => s + g.rss, 0))}</small></h4>
+        <h4 class="colhead">{t("set.proc.panes")} <small>{t("set.proc.sum")} {mb(paneGroups.reduce((s, g) => s + g.rss, 0))}</small><span class="m cols"><i>CPU</i><i>RAM</i></span></h4>
         <section>
           {#each paneGroups as g (g.name)}
             {@const open = openGroups.includes(g.name)}
-            <button class="row grp" aria-expanded={open} onclick={() => (openGroups = open ? openGroups.filter((x) => x !== g.name) : [...openGroups, g.name])}>
-              <span>{open ? "▾" : "▸"} {g.name || t("set.proc.otherPane")}<small>{g.run || t("set.proc.idleShell")}</small></span>
-              <span class="m">{mb(g.rss)} · CPU {g.cpu.toFixed(1)}%</span>
+            <button class="row grp" data-g={g.name} aria-expanded={open} onclick={() => (openGroups = open ? openGroups.filter((x) => x !== g.name) : [...openGroups, g.name])}>
+              <span>{open ? "▾" : "▸"} {titleOf(g.name)}<small>{paneTitle[g.name] ? `${g.name} · ` : ""}{g.run || t("set.proc.idleShell")}</small></span>
+              <span class="m cols"><i>{g.cpu.toFixed(1)}%</i><i>{mb(g.rss)}</i></span>
             </button>
             {#if open}
               {#each g.ps as p (p.pid)}
@@ -1763,7 +1843,7 @@
         </section>
         <p class="note">{t("set.apps.note")}</p>
       {:else if sec === "mobile" || sec === "tailscale"}
-        <PhoneSettings page={sec} onpage={(p) => (sec = p)} ontelegram={() => (sec = "telegram")} machines={hosts.filter((h) => h.state === "ok").map((h) => ({ name: h.name, label: h.label || h.name }))} />
+        <PhoneSettings page={sec} onpage={(p) => (sec = p)} ontelegram={() => (sec = "telegram")} machines={hosts.filter((h) => h.state === "ok").map((h) => ({ name: h.name, label: h.label || h.name }))} added={hosts.map((h) => ({ name: h.name, label: h.label || h.name }))} />
       {:else if sec === "host"}
         <!-- FR-114 / SEC-44: SSH hosts and paired devices (mockups 46 + 47) -->
         <h4>
@@ -2656,6 +2736,7 @@
   /* pen 69 */
   .sumup {
     padding: 14px 16px;
+    overflow: visible; /* the balloon under the bar may hang past the card */
   }
   .sumup > div:first-child {
     display: flex;
@@ -2674,11 +2755,82 @@
     gap: 3px;
     margin: 12px 0;
   }
-  .stack i {
+  .stack .seg {
     flex: 1 1 0;
     min-width: 3px;
     height: 9px;
+    padding: 0;
+    border: 0;
     border-radius: 3px;
+    cursor: pointer;
+  }
+  .stack .seg,
+  .keyline button {
+    transition: opacity 0.12s;
+  }
+  .dimmed {
+    opacity: 0.35;
+  }
+  .ofmac {
+    margin-left: auto;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .stack {
+    position: relative;
+  }
+  .ptip {
+    position: absolute;
+    top: 17px;
+    z-index: 2;
+    display: grid;
+    gap: 4px;
+    width: 236px;
+    padding: 9px 11px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--card);
+    box-shadow: 0 8px 24px rgb(0 0 0 / 0.28);
+    font-size: 12px;
+    pointer-events: none;
+  }
+  .ptip b {
+    font-size: 13px;
+  }
+  .ptip b small {
+    margin-left: 7px;
+    color: var(--muted);
+    font-weight: 400;
+  }
+  .ptip span {
+    display: flex;
+    justify-content: space-between;
+    color: var(--muted);
+  }
+  .ptip span i {
+    color: var(--fg);
+    font-style: normal;
+  }
+  .ptip > small {
+    color: var(--muted);
+  }
+  .m.cols {
+    display: flex;
+  }
+  .m.cols i {
+    width: 76px;
+    text-align: right;
+    font-style: normal;
+  }
+  h4.colhead .cols {
+    margin-left: auto;
+    padding-right: 14px;
+    font-weight: 400;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  button.grp[aria-expanded="true"] {
+    background: color-mix(in srgb, var(--tx-green) 8%, transparent);
   }
   .keyline {
     display: flex;
@@ -2687,12 +2839,27 @@
     color: var(--muted);
     font-size: 12px;
   }
-  .keyline span {
-    display: flex;
+  .keyline button {
+    display: grid;
+    grid-template-columns: auto auto;
+    justify-content: start;
     align-items: center;
-    gap: 7px;
+    gap: 1px 7px;
+    text-align: left;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  .keyline button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+    border-radius: 3px;
   }
   .keyline small {
+    grid-column: 2;
     font-size: inherit;
     color: var(--fg);
   }
@@ -3198,6 +3365,14 @@
   }
   .empty span {
     color: var(--muted);
+  }
+  .warnbox.awake {
+    margin: 0 0 8px;
+  }
+  .warnbox.awake.held {
+    border-color: color-mix(in srgb, var(--tx-green) 45%, var(--line));
+    background: color-mix(in srgb, var(--tx-green) 9%, transparent);
+    color: var(--fg);
   }
   .warnbox {
     margin: 18px 0 0;

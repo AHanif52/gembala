@@ -6,7 +6,7 @@ export const SLOT = 1_000_000;
 /// A host as saved in layout.json: ssh name (alias or user@host), gembala path there when not on PATH, id slot.
 /// `label` = the name shown (the ssh name stays the address), `off` = kept but not connected; its panes go on over there.
 export type Host = { name: string; bin?: string; slot: number; label?: string; off?: boolean };
-export type HostState = "connecting" | "ok" | "lost" | "outdated" | "off";
+export type HostState = "connecting" | "ok" | "lost" | "outdated" | "newer" | "off"; // newer = TECH 79.4, this app is the old side
 export const hostLabel = (h: Host) => h.label || h.name;
 export const cleanLabel = (s: unknown) => (typeof s === "string" ? s.replace(/\p{Cc}/gu, " ").trim().slice(0, 40) : "");
 

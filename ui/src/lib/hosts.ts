@@ -27,7 +27,7 @@ export const hostQuiet = (infos: ({ status?: string; busy?: string | null } | nu
 export type HostItem = {
   name: string;
   bin: string;
-  state: "ok" | "lost" | "login" | "outdated" | "connecting" | "off"; // login = lost because ssh needs a person
+  state: "ok" | "lost" | "login" | "outdated" | "newer" | "connecting" | "off"; // login = lost because ssh needs a person
   label?: string;
 };
 
@@ -305,7 +305,7 @@ export function ramLine(s: Pick<HostStats, "ram">): { used: string; total: strin
 }
 
 /// FR-124 (3), pen 148 (TECH 74.6): a machine in the user's tailnet, as `tailscale.check` lists it
-export type TsPeer = { name: string; os: string; ip: string | null; online: boolean; seen?: string | null; dns?: string | null };
+export type TsPeer = { name: string; os: string; ip: string | null; online: boolean; seen?: string | null; dns?: string | null; exp?: string | null; expired?: boolean };
 
 /// the ssh user typed under "Masuk sebagai": empty = ssh's own default
 export const tsUserOk = (u: string) => u === "" || (!u.startsWith("-") && !/[\s@\x00-\x1f\x7f]/.test(u));
@@ -313,10 +313,77 @@ export const tsUserOk = (u: string) => u === "" || (!u.startsWith("-") && !/[\s@
 /// ssh goes to the tailnet IP: it answers without MagicDNS
 export const tsTarget = (ip: string, user: string) => (user ? `${user}@${ip}` : ip);
 
+/// one of `addrs` (user@host, IP, MagicDNS name or short name) is this peer
+export function tsIs(p: TsPeer, addrs: string[]): boolean {
+  const have = new Set(addrs.map((k) => k.split("@").pop()!.toLowerCase()));
+  return [p.ip, p.dns, p.dns?.split(".")[0], p.name].some((a) => !!a && have.has(a.toLowerCase()));
+}
+
+/// FR-124 (7), pen 244 (TECH 79.10): how long a device's Tailscale key still works. Started days count, so "1 day left"
+/// is the last one. A missing or unreadable date = Tailscale says it doesn't run out.
+export const KEY_SOON = 14;
+export type TsKey = { state: "never" | "ok" | "soon" | "gone"; days: number; at: number };
+export function tsKey(exp: string | null | undefined, expired: boolean | undefined, now: number): TsKey {
+  const at = exp ? Date.parse(exp) : NaN;
+  if (expired) return { state: "gone", days: 0, at: at || 0 };
+  if (!(at > 0)) return { state: "never", days: 0, at: 0 };
+  const days = Math.ceil((at - now) / 86_400_000);
+  return { state: days <= 0 ? "gone" : days <= KEY_SOON ? "soon" : "ok", days: Math.max(0, days), at };
+}
+
+export type TsKeyRow = { kind: "mac" | "host" | "phone"; name: string } & TsKey;
+const tsPhone = (os: string) => /android|ios/i.test(os);
+const plain = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/// Whose keys are shown: this Mac, the machines added to Gembala, and its phones; never the whole tailnet. The next to
+/// run out comes first. The daemon can't see a phone's address (every connection reaches it through `tailscale serve`),
+/// so a paired phone is found by name; when none is, every phone of the tailnet is listed rather than none.
+export function tsKeys(ts: { name?: string; exp?: string | null; expired?: boolean; peers?: TsPeer[] }, hosts: { addrs: string[]; label: string }[], phones: string[], now: number): TsKeyRow[] {
+  const peers = ts.peers ?? [];
+  const rows: TsKeyRow[] = [{ kind: "mac", name: ts.name ?? "", ...tsKey(ts.exp, ts.expired, now) }];
+  const used = new Set<TsPeer>();
+  for (const h of hosts) {
+    const p = peers.find((p) => !used.has(p) && tsIs(p, h.addrs));
+    if (p) used.add(p), rows.push({ kind: "host", name: h.label, ...tsKey(p.exp, p.expired, now) });
+  }
+  const all = phones.length ? peers.filter((p) => tsPhone(p.os) && !used.has(p)) : [];
+  const named = all.filter((p) => phones.some((n) => plain(n) === plain(p.name)));
+  for (const p of named.length ? named : all) rows.push({ kind: "phone", name: p.name, ...tsKey(p.exp, p.expired, now) });
+  const rank = { gone: 0, soon: 1, ok: 2, never: 2 };
+  return rows.map((r, i) => ({ r, i })).sort((a, b) => rank[a.r.state] - rank[b.r.state] || (rank[a.r.state] < 2 ? a.r.at - b.r.at : 0) || a.i - b.i).map((x) => x.r);
+}
+
 /// tailnet machines not added yet; only Linux online can be picked (host daemon is Linux only, FR-125).
 /// `known` = added hosts plus the HostName of added ssh aliases: a peer matches by IP, MagicDNS name or short name.
 export function tsRows(peers: TsPeer[], known: string[]) {
-  const have = new Set(known.map((k) => k.split("@").pop()!.toLowerCase()));
-  const added = (p: TsPeer) => [p.ip, p.dns, p.dns?.split(".")[0], p.name].some((a) => a && have.has(a.toLowerCase()));
-  return peers.filter((p) => p.ip && !added(p)).map((p) => ({ ...p, linux: p.os === "linux", pick: p.os === "linux" && p.online }));
+  return peers.filter((p) => p.ip && !tsIs(p, known)).map((p) => ({ ...p, linux: p.os === "linux", pick: p.os === "linux" && p.online }));
 }
+
+/// TECH 79.4: which side is behind. The protocol still matches = the host works, a newer one only gets a mark
+/// (`newer_ok`). `version_mismatch` with a newer host = this app needs the update (`newer`), not the machine.
+export type HostSide = "same" | "newer_ok" | "newer" | "outdated";
+export function hostSide(remoteVer: string, appVer: string, mismatch: boolean): HostSide {
+  const ahead = newer(remoteVer, appVer);
+  if (mismatch) return ahead ? "newer" : "outdated";
+  return ahead ? "newer_ok" : "same";
+}
+
+/// TECH 79.1: one machine in the quit dialog. `lost` = no checkbox: what runs there can't be stopped from here.
+export type QuitRow = { key: string; label: string; lost: boolean; panes: number[]; busy: number };
+export const QUIT_LOCAL = "local";
+
+/// What is checked when the dialog opens. No remembered choice = this Mac only. A host the record doesn't name (a new
+/// one) is never checked, and neither is a lost one. layout.json is untrusted: anything but a list of strings = no record.
+export function quitChecked(rows: QuitRow[], saved: unknown): Record<string, boolean> {
+  const list = Array.isArray(saved) && saved.every((x) => typeof x === "string") ? (saved as string[]) : [QUIT_LOCAL];
+  return Object.fromEntries(rows.map((r) => [r.key, !r.lost && list.includes(r.key)]));
+}
+
+/// the panes the button stops: checked machines only
+export const quitPanes = (rows: QuitRow[], checked: Record<string, boolean>) => rows.filter((r) => !r.lost && checked[r.key]).flatMap((r) => r.panes);
+
+/// what goes into `quit_hosts`; lost machines keep what was remembered for them
+export const quitSave = (rows: QuitRow[], checked: Record<string, boolean>, saved: unknown) => [
+  ...rows.filter((r) => !r.lost && checked[r.key]).map((r) => r.key),
+  ...(Array.isArray(saved) ? saved.filter((x): x is string => typeof x === "string" && rows.some((r) => r.lost && r.key === x)) : []),
+];

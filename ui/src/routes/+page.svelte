@@ -11,8 +11,12 @@ import changelog from "../../../CHANGELOG.md?raw";
 import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew";
   import Sidebar from "$lib/Sidebar.svelte";
   import { AGENTS, GLYPH, belowOf, muteEnd, muted, shown, sideOf, type SideShow, type SideSize, type Tab, type Ws } from "$lib/sidebar";
-  import { loadOf, sum, type Load, type Stats, type Use } from "$lib/load";
+  import { loadOf, portText, sum, type Load, type Port, type Stats, type Use } from "$lib/load";
   import LoadCard from "$lib/LoadCard.svelte";
+  import WtFiles from "$lib/WtFiles.svelte";
+  import WtSetup from "$lib/WtSetup.svelte";
+  import { planOf, runOf, type WtPlan, type WtRun } from "$lib/worktree";
+  import PortList from "$lib/PortList.svelte";
   import SideRail from "$lib/SideRail.svelte";
   import Icon, { type IconName } from "$lib/Icon.svelte";
   import Changes from "$lib/Changes.svelte";
@@ -54,7 +58,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { resolveLang, waitingReasonKey } from "$lib/i18n";
   import { errText, i18n, loc, t as tt, tn as ttn, tOr } from "$lib/i18n/state.svelte";
   import type { Key } from "$lib/i18n";
-  import { cleanConsoles, hostQuiet, needsInteractiveSsh, type Consoles, type HostItem, type HostPane } from "$lib/hosts";
+  import { QUIT_LOCAL, cleanConsoles, hostQuiet, hostSide, needsInteractiveSsh, parseHostVersion, quitChecked, quitPanes, quitSave, type Consoles, type HostItem, type HostPane, type QuitRow } from "$lib/hosts";
   import HostUpdate from "$lib/HostUpdate.svelte";
   import { cleanHosts, cleanLabel, cleanSleepers, hostLabel, nextSlot, placeSleepers, retryIn, slotOf, type Host, type HostState, type Sleeper } from "$lib/remote";
 
@@ -163,6 +167,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const st = hostState[name] ?? "connecting";
     return st === "lost" && needsInteractiveSsh(hostTry[name]?.why ?? "") ? "login" : st;
   };
+  /// TECH 79.4 / pen 243: the host runs a newer Gembala this app can't talk to; asked once per host and version
+  let hostNewerAsk = $state<string | null>(null);
+  let hostNewerSeen = "";
+  async function updateForHost() {
+    hostNewerAsk = null;
+    await call("update.check").catch(() => {});
+    sidebar = true;
+    updOpen = true;
+  }
   const hostOld = (name: string) => hostState[name] === "ok" && !!hostVer[name] && !!appVer && newer(appVer, hostVer[name]);
   const hostPanes = (name: string): HostPane[] =>
     Object.keys(meta).map(Number).filter((p) => !dead[p] && !asleep[p] && hostOf(p)?.name === name)
@@ -269,7 +282,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let boot = $state(""); // state: the layout is saved again when a new daemon starts
   let zoomed = $state(false);
   let confirm = $state<{ pane: number; name: string; close: number[]; what: string } | null>(null);
-  let quitAsk = $state(0); // number of panes still running a process (FR-46)
+  /// FR-46 / TECH 79.1 (pen 241): quit per machine. `agents` = agent panes per row, for the button's count
+  let quitDlg = $state<{ rows: (QuitRow & { agents: number; working: number })[]; checked: Record<string, boolean>; remember: boolean; err?: string; busy?: boolean } | null>(null);
+  const quitAsk = $derived(quitDlg ? 1 : 0);
+  let quitHosts = $state<unknown>(undefined); // layout `quit_hosts`: the machines checked last time, when remembered
   let linkAsk = $state(""); // SEC-14: the real URL is shown before opening
   let zoom = $state(0); // FR-34 ⌘=/⌘- temporary on top of the config size; ponytail: per-pane zoom comes later
   let cfg = $state<Config | null>(null);
@@ -458,6 +474,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   function rowEnd(p: number, words = simple): { st: string; icon?: IconName; text: string } {
     if (paneCut(p)) return { st: "", text: tt("side.alive") };
     const st = stat(p);
+    if (setups[p] && setups[p].state !== "canceled") return setups[p].code !== undefined || setups[p].copyFailed ? { st: "stuck", text: tt("wts.stateBad") } : { st: "working", text: tt("wts.state") };
     const limit = meta[p]?.limit;
     if (limit && st !== "blocked" && st !== "approve") return { st: "stuck", icon: "timer", text: limit.reset_at ? tt("side.limitAt", { time: resetClock(limit.reset_at) }) : tt("side.limit") };
     const { word, age } = statusParts(p);
@@ -610,9 +627,22 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       // FR-71 + FR-75: "in a worktree" = a new worktree of the asker's repo first, the helper opens there
       if (o.worktree) {
         const name = `${o.profile}-${Date.now().toString(36).slice(-4)}`;
-        const wr = await call("git.worktree_add", { pane: o.from_pane, name }).catch((e) => ({ error: String(e?.message ?? e) }));
+        // FR-133 (7): no `copy` = what the user chose to remember for this repo, or nothing
+        const wr = await makeWorktree({ pane: o.from_pane, name });
         if (wr.error) return void say(tOr(`wt.err.${wr.error}`, errText(wr.error, wr.args)));
         cwd = wr.dir;
+        const run = runOf(wr, Date.now());
+        if (run) {
+          const shell = await createPane({ workspace: o.workspace, cwd });
+          w!.tabs.splice(w!.tabs.indexOf(t) + 1 + w!.tabs.filter((x) => x.parent === t.id).length, 0, { id: uid(), title: name, tree: { pane: shell }, focus: shell, parent: t.id, opener: o.from_pane });
+          if (!(await prepared(shell, run, agentName(o.profile)))) return;
+          const over = await swapToProfile(shell, o.profile, o.account || undefined, false, { under: true, cwd, model: o.model, effort: o.effort });
+          if (over === undefined) return;
+          quietAt[over] = Date.now();
+          const r = await call("open.approve", { id: o.id, pane: over }).catch((e) => ({ error: String(e) }));
+          if (r?.error) call("pane.close", { pane: over }).catch(() => {});
+          return;
+        }
       }
       const id = await createPane({ workspace: o.workspace, profile: o.profile, account: o.account || undefined, cwd, model: o.model, effort: o.effort });
       quietAt[id] = Date.now();
@@ -728,7 +758,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const pickable = $derived(startProfiles.filter((p) => ["claude", "codex", "omp", "commandcode"].includes(p.agent)));
   // FR-71: agent in a new worktree (pen screen 07): name, folder (default `<repo>.<name>`), profile
   // TECH 75.4: `parent` = folder picked with the button next to Folder; the worktree goes in it as <parent>/<name>
-  let wt = $state<{ pane: number; wi: number; root: string; name: string; dir: string; dirSet: boolean; prof: number; err: string; parent?: string } | null>(null);
+  let wt = $state<{ pane: number; wi: number; root: string; name: string; dir: string; dirSet: boolean; prof: number; err: string; parent?: string; plan: WtPlan | null; busy?: boolean } | null>(null);
   const wtDir = (w: { root: string; name: string; parent?: string }) => (w.parent ? `${w.parent}/${w.name.trim()}` : `${w.root}.${w.name.trim()}`);
   async function pickWtParent() {
     const path = await invoke<string | null>("pick_folder").catch(() => null);
@@ -741,22 +771,85 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const root = pane === undefined ? "" : meta[pane]?.git?.root;
     if (pane === undefined || !root) return say(tt("wt.err.not_repo"));
     const name = `agent-${(w.tabs.length + 1).toString()}`;
-    wt = { pane, wi, root, name, dir: `${root}.${name}`, dirSet: false, prof: 0, err: "" };
+    wt = { pane, wi, root, name, dir: `${root}.${name}`, dirSet: false, prof: 0, err: "", plan: null };
+    const mine = wt;
+    // a host with an older Gembala can't list them: the dialog is then what it was
+    call("git.worktree_plan", { pane }).then((r) => wt?.pane === mine.pane && wt.root === mine.root && !wt.plan && (wt.plan = planOf(r))).catch(() => {});
     tick().then(() => document.querySelector<HTMLInputElement>(".wtdlg input")?.select());
   }
   async function createWorktree() {
-    if (!wt) return;
+    if (!wt || wt.busy) return;
     const p = startProfiles[wt.prof];
-    const r = await call("git.worktree_add", { pane: wt.pane, name: wt.name.trim(), dir: wt.dirSet ? wt.dir : undefined }).catch((e) => ({ error: String(e?.message ?? e) }));
-    if (r.error) return void (wt.err = tOr(`wt.err.${r.error}`, errText(r.error, r.args)));
-    const wi = wt.wi;
+    const { plan, wi, name } = wt;
+    Object.assign(wt, { busy: true, err: "" });
+    const choice = plan ? { copy: plan.files.filter((f) => f.on).map((f) => f.path), cmd: plan.cmd, remember: plan.keep } : {}; // not listed yet: what is remembered, as for a helper
+    const r = await makeWorktree({ pane: wt.pane, name: name.trim(), dir: wt.dirSet ? wt.dir : undefined, ...choice });
+    if (r.error) return void (wt && Object.assign(wt, { busy: false, err: tOr(`wt.err.${r.error}`, errText(r.error, r.args)) }));
     wt = null;
-    await newTab(p?.id, wi, p?.account, { cwd: r.dir, from_pane: undefined });
-    say(`Worktree ${home(r.dir)} · branch ${r.branch}`);
+    const run = runOf(r, Date.now());
+    if (!run) {
+      await newTab(p?.id, wi, p?.account, { cwd: r.dir, from_pane: undefined });
+      return say(`Worktree ${home(r.dir)} · branch ${r.branch}`);
+    }
+    // FR-133 (pen 323): the command runs in a plain shell of the worktree; the agent then opens over it
+    const shell = await newTab(undefined, wi, undefined, { cwd: r.dir, from_pane: undefined });
+    const tb = wss[wi]?.tabs.find((x) => panes(x.tree).includes(shell));
+    if (tb) tb.title = name.trim();
+    if (await prepared(shell, run, p?.label ?? "agent")) await swapToProfile(shell, p.id, p.account, false, { under: true, cwd: r.dir });
+  }
+  async function makeWorktree(a: Record<string, unknown>): Promise<any> {
+    const ask = (m: string) => call(m, a).catch((e) => ({ error: String(e?.message ?? e) }));
+    const r = await ask("git.worktree_setup");
+    return /unknown_method/.test(r.error ?? "") ? ask("git.worktree_add") : r;
+  }
+  // FR-133: worktrees being made ready, by the shell pane in them. `go` answers the one waiting to start the agent.
+  let setups = $state<Record<number, WtRun & { agent: string }>>({});
+  const setupGo: Record<number, (start: boolean) => void> = {};
+  /// true = start the agent over this shell now; false = called off, or the pane is gone
+  function prepared(pane: number, run: WtRun, agent: string): Promise<boolean> {
+    setups[pane] = { ...run, agent };
+    if (run.state === "run") void runSetup(pane);
+    return new Promise((done) => (setupGo[pane] = done));
+  }
+  function endSetup(pane: number, start: boolean) {
+    delete setups[pane];
+    setupGo[pane]?.(start);
+    delete setupGo[pane];
+  }
+  const atPromptSoon = async (pane: number, ms: number) => {
+    for (const t0 = Date.now(); !atPrompt[pane] && setups[pane] && Date.now() - t0 < ms; ) await new Promise((r) => setTimeout(r, 50));
+  };
+  async function runSetup(pane: number) {
+    Object.assign(setups[pane], { state: "run", code: undefined, at: Date.now() });
+    await atPromptSoon(pane, 5000); // a shell without Gembala's markers never says so; typed ahead it still runs
+    if (setups[pane]?.state !== "run") return;
+    setups[pane].at = Date.now();
+    atPrompt[pane] = false;
+    ran[pane] = true;
+    toShell(pane, setups[pane].cmd, true);
+  }
+  function setupDone(pane: number, code: number) {
+    const s = setups[pane];
+    if (s?.state !== "run") return;
+    if (code === 0) endSetup(pane, true);
+    else Object.assign(s, { state: "failed", code });
+  }
+  /// FR-50 for the running command; the shell stays
+  async function stopSetup(pane: number) {
+    if (setups[pane]?.state !== "run") return;
+    setups[pane].state = "stopping";
+    await call("pane.kill", { pane }).catch(() => {});
+    await atPromptSoon(pane, 4000);
+  }
+  const skipSetup = async (pane: number) => (await stopSetup(pane), setups[pane] && endSetup(pane, true));
+  const cancelSetup = async (pane: number) => (await stopSetup(pane), setups[pane] && (setups[pane].state = "canceled"));
+  function removeSetup(pane: number) {
+    const dir = setups[pane].dir;
+    endSetup(pane, false);
+    for (const [wi, w] of wss.entries()) for (const t of w.tabs) if (panes(t.tree).includes(pane)) return void removeWorktree(wi, t, dir);
   }
   /// FR-71: close the tab, then remove its worktree; uncommitted changes = a confirmation listing the files
-  async function removeWorktree(wi: number, t: Tab) {
-    const dir = meta[t.focus]?.git?.root;
+  async function removeWorktree(wi: number, t: Tab, dir: string | undefined = meta[t.focus]?.git?.root) {
     if (!dir) return;
     const go = async (force: boolean) => {
       for (const p of withUnder(panes(t.tree))) await call("pane.close", { pane: p }).catch(() => {});
@@ -1667,6 +1760,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /// FR-22: the docked panel follows the focused pane; the old diff stays until the new one arrives
   async function loadChanges(pane: number) {
     const same = changes?.pane === pane;
+    if (same && paneCut(pane)) return; // FR-114 (12): the machine is unreachable, what was last read stays
     // FR-23: an open card (commit message being typed) survives the refresh after an agent's turn
     changes = { pane, diff: same ? changes!.diff : null, turns: same ? changes!.turns : [], turn: same ? changes!.turn : null, act: same ? changes!.act : null };
     refreshGit(pane);
@@ -1679,7 +1773,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   /// FR-70: pick a turn (null = everything since the commit)
   function pickTurn(i: number | null) {
-    if (!changes) return;
+    if (!changes || paneCut(changes.pane)) return;
     changes.turn = i;
     changes.diff = null;
     loadChanges(changes.pane);
@@ -1888,6 +1982,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   async function onexit(pane: number) {
     if (relaunching.has(pane) || asleep[pane]) return; // FR-125: a slept pane's process ends, its tab stays
     if (confirm?.pane === pane) confirm = null;
+    if (setups[pane]) endSetup(pane, false);
     // FR-107: the hidden shell under a structured pane died: the link goes, closing that pane just removes it
     const over = Object.keys(meta).map(Number).find((k) => meta[k].under === pane);
     if (over !== undefined) {
@@ -2065,20 +2160,49 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
 
   /// FR-46: confirm only when a process is still running
+  /// TECH 79.1: this Mac = `daemon.stop`; a checked host = its panes close and its daemon (phone door, Telegram bot) lives on
   async function askQuitAll() {
-    // FR-114: "all" = this Mac and every connected host (decided 28 Dec 2026); a host pane id routes by itself
-    const on = hosts.filter((h) => hostState[h.name] === "ok").map((h) => h.name);
-    const lists: number[][] = await Promise.all([call("pane.list"), ...on.map((h) => call("pane.list", {}, h).catch(() => []))]);
-    const infos = await Promise.all(lists.flat().map((pane) => call("pane.info", { pane }).catch(() => null)));
-    quitAsk = infos.filter((i) => i?.busy).length;
-    if (!quitAsk) quitAll();
+    const info = (pane: number) => call("pane.info", { pane }).catch(() => null);
+    const row = async (key: string, label: string, ids: number[], lost = false) => {
+      const infos = lost ? [] : await Promise.all(ids.map(info));
+      const isAgent = (p: number, i: number) => AGENTS.includes(meta[p]?.agent) || AGENTS.includes(infos[i]?.name);
+      // `busy` (any running process) decides whether to ask; the row says how many agents are in a turn
+      return { key, label, lost, panes: ids, busy: infos.filter((i) => i?.busy || i?.status === "working").length,
+        agents: ids.filter(isAgent).length, working: ids.filter((p, i) => isAgent(p, i) && infos[i]?.status === "working").length };
+    };
+    const rows = await Promise.all([
+      row(QUIT_LOCAL, tt("host.thisMac"), await call("pane.list")),
+      ...hosts.filter((h) => !h.off).map(async (h) => {
+        const ids: number[] | null = hostState[h.name] === "ok" ? await call("pane.list", {}, h.name).catch(() => null) : null;
+        return row(h.name, hostLabel(h), ids ?? [], !ids);
+      }),
+    ]);
+    quitDlg = { rows, checked: quitChecked(rows, quitHosts), remember: Array.isArray(quitHosts) };
+    // nothing to decide: no process running, and either the choice is remembered or no host has panes of its own
+    const ask = rows.some((r) => r.busy) || (!Array.isArray(quitHosts) && rows.some((r) => r.key !== QUIT_LOCAL && r.panes.length));
+    if (!ask) await quitAll();
   }
 
   async function quitAll() {
-    quitAsk = 0;
-    const on = hosts.filter((h) => hostState[h.name] === "ok").map((h) => h.name);
-    await Promise.all(on.map((h) => call("daemon.stop", {}, h).catch(() => {})));
-    await call("daemon.stop").catch(() => {});
+    const d = quitDlg;
+    if (!d || d.busy) return;
+    d.busy = true;
+    d.err = undefined;
+    const failed: string[] = [];
+    await Promise.all(d.rows.filter((r) => r.key !== QUIT_LOCAL && !r.lost && d.checked[r.key]).map(async (r) => {
+      const all = Promise.all(r.panes.map((pane) => call("pane.close", { pane }))).then(() => true, () => false);
+      // 5 s per host: one that doesn't answer is named, and the app stays until the user chooses again
+      if (!(await Promise.race([all, new Promise<boolean>((res) => setTimeout(() => res(false), 5000))]))) failed.push(r.label);
+    }));
+    if (failed.length) {
+      d.busy = false;
+      d.err = tt("quit.hostFail", { hosts: failed.join(", ") });
+      return;
+    }
+    quitHosts = d.remember ? quitSave(d.rows, d.checked, quitHosts) : undefined;
+    const layout = await call("layout.load").catch(() => null);
+    if (layout) await call("layout.save", { layout: { ...layout, quit_hosts: quitHosts } }).catch(() => {});
+    if (d.checked[QUIT_LOCAL]) await call("daemon.stop").catch(() => {});
     await invoke("quit");
   }
 
@@ -2710,7 +2834,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     }
     if (quitAsk) {
       if (e.key === "Enter") quitAll();
-      if (e.key === "Escape") quitAsk = 0;
+      if (e.key === "Escape") quitDlg = null;
       return stop(e);
     }
     // WKWebView eats the app key + Shift+Enter before the menu gets it
@@ -2991,9 +3115,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const st = hostShown(name);
     if (hostUpd[name]?.state === "wait") return tt("host.updWait");
     if (hostUpd[name]?.state === "busy") return tt("host.updBusy");
-    if (st === "ok") return tt(hostOld(name) ? "host.hasUpd" : "host.on");
+    if (st === "ok") return tt(hostOld(name) ? "host.hasUpd" : hostSide(hostVer[name] ?? "", appVer, false) === "newer_ok" ? "host.newerOk" : "host.on");
     if (st === "login") return tt("host.login");
     if (st === "outdated") return tt("host.outdated");
+    if (st === "newer") return tt("host.newer");
     if (st === "connecting") return tt("host.connecting");
     if (st === "off") return tt("host.off");
     return tt("host.lostRetry", { s: Math.max(0, Math.ceil(((hostTry[name]?.at ?? now) - now) / 1000)) });
@@ -3102,6 +3227,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const alive = new Set<number>(await call("pane.list"));
     hosts = cleanHosts(saved?.hosts);
     hostsStart = saved?.hosts_start !== false;
+    quitHosts = saved?.quit_hosts;
     const restored = sanitize(saved);
     if (restored.length) {
       const sameBoot = saved.boot === boot;
@@ -3212,6 +3338,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       const why = errText(e);
       if (hosts.find((x) => x.name === h.name)?.off) return;
       hostState[h.name] = why.includes("host_outdated") ? "outdated" : "lost";
+      // TECH 79.4: the protocol differs. Whose turn it is to update comes from the version over there
+      if (String(e).includes("version_mismatch")) {
+        const ver = parseHostVersion(String((await invoke<{ version?: string }>("host_check", { name: h.name }).catch(() => null))?.version ?? ""));
+        hostVer[h.name] = ver;
+        hostState[h.name] = hostSide(ver, appVer, true) === "newer" ? "newer" : "outdated";
+        if (hostState[h.name] === "newer" && hostNewerSeen !== h.name + ver) {
+          hostNewerSeen = h.name + ver;
+          hostNewerAsk = h.name;
+        }
+      }
       const n = (hostTry[h.name]?.n ?? -1) + 1;
       hostTry[h.name] = { n, at: Date.now() + retryIn(n) * 1000, why };
     }
@@ -3790,7 +3926,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let savedKey = "";
   $effect(() => {
     const panes = Object.entries(meta).map(([id, { waitingShell, reason, ...pane }]) => [id, pane] as const);
-    const layout = { version: 1, boot, at, side: sideW, side_size: sideSize, side_show: sideShow, folded: !sidebar, panel: panelW, hosts, hosts_start: hostsStart, workspaces: wss, panes: Object.fromEntries(panes) };
+    const layout = { version: 1, boot, at, side: sideW, side_size: sideSize, side_show: sideShow, folded: !sidebar, panel: panelW, hosts, hosts_start: hostsStart, quit_hosts: quitHosts, workspaces: wss, panes: Object.fromEntries(panes) };
     if (!wss.length || !boot) return;
     const key = JSON.stringify({ ...layout, panes: panes.map(([id, { busy, shell, status, since, git, limit, limitAt, loginStep, subagents, ended, model, effort, ctx, ...p }]) => [id, p]) });
     if (key === savedKey) return;
@@ -3816,25 +3952,51 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let loadOpen = $state<string | null>(null);
   let appUse = $state<Use>({ cpu: null, rss: 0 }); // Gembala's own window: only read while the card of this Mac is open
   let rawStats: Record<string, Stats> = {};
+  const meters = $derived(sidebar && !simple);
+  // FR-134: open ports per machine, read in the same round, also without a sidebar (the pane head shows them)
+  let portsOn = $state.raw<Record<string, Port[]>>({});
+  const ports = $derived.by(() => {
+    const by: Record<number, Port[]> = {};
+    for (const r of Object.values(portsOn).flat()) (by[r.pane] ??= []).push(r);
+    return by;
+  });
+  let portList = $state<{ pane: number; left: number; bottom: number } | null>(null);
+  function openPorts(pane: number, e: Event) {
+    const { left, bottom } = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    portList = portList?.pane === pane && portList.left === left ? null : { pane, left, bottom };
+  }
+  const portWhere = (p: number) => {
+    const w = wss.find((x) => x.tabs.some((x) => panes(x.tree).includes(p)));
+    const tb = w?.tabs.find((x) => panes(x.tree).includes(p));
+    return [tb && (tb.focus === p ? title(tb) : paneLabel(p)), w?.name, hostOf(p) && hostLabel(hostOf(p)!)].filter(Boolean).join(", ");
+  };
+  async function stopPort(r: Port) {
+    await call("port.stop", { pane: r.pane, pid: r.pid, port: r.port }).catch((e) => say(errText(e)));
+    setTimeout(readLoads, 300);
+  }
   async function readLoads() {
     if (document.hidden) return;
     const names = ["", ...hosts.filter((h) => hostState[h.name] === "ok").map((h) => h.name)];
     for (const k of Object.keys(loads)) if (!names.includes(k)) delete loads[k], delete rawStats[k], delete trails[k];
+    const found: Record<string, Port[]> = Object.fromEntries(names.map((k) => [k, []]));
     await Promise.all(names.map(async (k) => {
-      const s: Stats | null = await (k ? call("host.stats", {}, k) : call("host.stats")).catch(() => null);
-      if (!s?.ram || !Array.isArray(s.panes)) return;
+      const s: Stats | null = await call("host.stats", { ports: true }, k || undefined).catch(() => null);
+      found[k] = Array.isArray(s?.ports) ? s.ports : [];
+      if (!meters || !s?.ram || !Array.isArray(s.panes)) return;
       const l = loadOf(rawStats[k] ?? null, s);
       rawStats[k] = s;
       loads[k] = l;
       if (l.cpu !== null) trails[k] = [...(trails[k] ?? []), { cpu: l.cpu, ram: (l.used / l.total) * 100 }].slice(-24);
     }));
+    if (JSON.stringify(found) !== JSON.stringify(portsOn)) portsOn = found;
     if (loadOpen === "") {
       const rows = (await invoke<{ role: string; rss_kb: number; cpu: number }[]>("proc_list").catch(() => [])).filter((r) => r.role !== "daemon" && r.role !== "pane");
       appUse = { rss: rows.reduce((a, r) => a + r.rss_kb * 1024, 0), cpu: rows.reduce((a, r) => a + r.cpu, 0) / (rawStats[""]?.cores ?? 1) };
     }
   }
   $effect(() => {
-    if (!sidebar || simple || !boot) return void ((loadOpen = null), (loads = {}), (trails = {}), (rawStats = {}));
+    if (!meters) ((loadOpen = null), (loads = {}), (trails = {}), (rawStats = {}));
+    if (!boot) return;
     untrack(() => void readLoads());
     // the first answer has no CPU share yet
     const soon = setTimeout(readLoads, 1000);
@@ -4081,7 +4243,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   const sideFn = {
     acctOf, addHostWorkspace, addWorkspace, agentLabel, ago, asDot, boxDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
     dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostName, jumpTo, needCountIn, needIcon,
-    needSub, needTitle, needWho, newTab, openLoad, openPalette, openTab, paneAgent, paneCut, profileMenu, relLink, rowEnd, rowParams, saveEdit, sendNow,
+    needSub, needTitle, needWho, newTab, openLoad, openPalette, openPorts, openTab, paneAgent, paneCut, profileMenu, relLink, rowEnd, rowParams, saveEdit, sendNow,
     showRecipe, skipUpdate, splitOf, startDrag, startHelperDrag, stat, tabMenu, tabStatus, title, wsMenu, wsPane,
     hostLine, hostMenu, hostOld, hostShown, renameHost,
     /// FR-114/125: the machine's status in the sidebar head: log in, connect, or offer its update
@@ -4158,9 +4320,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   {/if}
 {/snippet}
 
+{#if portList}
+  <PortList rows={Object.values(portsOn).flat()} pane={portList.pane} at={portList} whereOf={portWhere} remote={(p) => !!hostOf(p)} oncopy={copy} onstop={stopPort}
+    onbrowse={(url) => invoke("open_url", { url }).catch((e) => say(errText(e)))} onpane={(p) => ((portList = null), jumpTo(p))} onclose={() => (portList = null)} />
+{/if}
 {#if sidebar}
   <Sidebar bind:wss bind:editing bind:updOpen bind:hostEdit {at} {meta} {hosts} {hostGroups} {hostState} {hostTry} {hostUpd} {runs} {needList} {order} {rtabs} {showKey}
-    {previews} showPreview={!!ui.sidebar_preview} {labels} {loads} {loadOpen} {dragging} {latestHelper} {helperTip} asking={!!(confirm || picker || askMode || linkAsk)}
+    {previews} showPreview={!!ui.sidebar_preview} {labels} {loads} {ports} {loadOpen} {dragging} {latestHelper} {helperTip} asking={!!(confirm || picker || askMode || linkAsk)}
     mdPane={mdPanel && mdDirty ? mdPanel.pane : null} {simple} full={fullscreen} {now} {upd} {updNew} {appVer} width={sideWidth} foot={sideFoot} fn={sideFn}
     compact={sideSize === "compact"} show={sideShow} bind:needOnly />
   {#if loadOpen !== null && loads[loadOpen]}
@@ -4347,6 +4513,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 <!-- pen 199: agent mark, what it works on, and under it the pane and account (one line when slim) -->
                 <AgentBox agent={paneAgent(pane)} dot={paneAgent(pane) || stText(hs) ? boxDot(pane, asDot(hs)) : ""} big={!slim} />
                 <span class="hname"><b>{task || paneLabel(pane)}</b>{#if !slim}<small>{[task ? paneLabel(pane) : "", acctOf(pane)].filter(Boolean).join(", ")}</small>{/if}</span>
+                {#if ports[pane]}<button class="portchip" title={tt("port.title")} aria-label="{tt("port.title")}: {portText(ports[pane])}" onclick={(e) => openPorts(pane, e)}><Icon name="globe" size={11} />{portText(ports[pane])}</button>{/if}
                 {#if stText(hs)}<span class="st {hs}">{paneStatusText(pane)}</span>{/if}
                 <!-- FR-27: token saver on for this pane (read, test log, artifacts are reduced) -->
                 {#if meta[pane]?.saver}<span class="hsaver" title={tt("pane.saverTip")}>{tt("pane.saver")}</span>{/if}
@@ -4391,7 +4558,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
               </div>
             {/if}
             {@const ed = editorShown(pane) && (!compared || (here && pane === t.focus))}
-            <div class="body" class:withbar={bar} class:withhead={head} class:withedit={ed} class:withpbar={barShown(pane)} oncontextmenu={(e) => paneMenu(e, pane)} role="presentation">
+            <div class="body" class:withbar={bar} class:withhead={head} class:withedit={ed} class:withpbar={barShown(pane) || !!setups[pane]} oncontextmenu={(e) => paneMenu(e, pane)} role="presentation">
               <!-- FR-99 P2: the agent's own question, read from its screen; the buttons are the bot's buttons. The original
                    dialog stays visible in the terminal below. A pane whose bar is off keeps its own dialog as before. -->
               {#if barShown(pane)}
@@ -4445,7 +4612,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                   {#if barError[pane]}<div class="berr" role="alert">{barError[pane]}</div>{/if}
                 </div>
               {/if}
-              <div class="tslot" class:withpbar={barShown(pane)}>
+              {#if setups[pane]}
+                <WtSetup run={{ ...setups[pane], dir: home(setups[pane].dir) }} agent={setups[pane].agent} onretry={() => runSetup(pane)} onskip={() => skipSetup(pane)} oncancel={() => cancelSetup(pane)}
+                  onremove={() => removeSetup(pane)} onkeep={() => endSetup(pane, false)} />
+              {/if}
+              <div class="tslot" class:withpbar={barShown(pane) || !!setups[pane]}>
               {#if active && meta[pane]?.kind === "commandcode"}
               <StructuredPane {pane} agent={meta[pane].agent === "agy" ? "agy" : meta[pane].agent === "omp" ? "omp" : "commandcode"} cwd={meta[pane].cwd ?? ""} efforts={openEfforts}
                 focused={at.ws === wi && at.tab === ti && pane === t.focus && lempar?.pane !== pane && rich?.pane !== pane}
@@ -4458,13 +4629,14 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                   onexit(pane);
                 }}
                 resume={meta[pane].ccResume ?? ""} onresumed={() => meta[pane] && delete meta[pane].ccResume} />
-              {:else if active}
+              {:else if active || setups[pane]}
+              <!-- FR-133: a worktree being made ready keeps its terminal while another tab is open: it reads the command's end -->
               <Tile bind:this={tiles[pane]} {pane} codexPane={agentOf(pane) === "codex"} ssh={sshOn(pane)?.size ?? null} focused={at.ws === wi && at.tab === ti && pane === t.focus && lempar?.pane !== pane && rich?.pane !== pane && !ed} {ui} zoom={zoom + (meta[pane]?.zoom ?? 0)} {onexit} onlink={(url: string) => onlink(pane, url)}
                 onpasted={(path: string) => meta[pane] && (meta[pane].pastes = [...(meta[pane].pastes ?? []), path])}
                 online={(line: string) => onLine(pane, line)} onkey={(key: string) => onMentionKey(pane, key)}
                 onprompt={(on: boolean) => ((atPrompt[pane] = on), on || (ran[pane] = true))}
                 onused={() => (ran[pane] = true)}
-                ondone={(cmd: string, code: number) => setOffer(pane, cmd, code)}
+                ondone={(cmd: string, code: number) => (setups[pane] ? setupDone(pane, code) : setOffer(pane, cmd, code))}
                 busy={atPrompt[pane] === false} fixer={fixerOf(pane) === undefined ? "" : agentLabel(fixerOf(pane)!)}
                 onblock={(kind: string, text: string) => {
                   if (kind === "output") return void (outputOf = pane);
@@ -4491,9 +4663,9 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 {@const h = hostOf(pane)!}
                 <!-- FR-114 mockup 45: the host keeps the pane running; this is the last screen seen -->
                 <div class="hostcut" role="alert">
-                  <b>{tt(hostState[h.name] === "outdated" ? "host.cutOldTitle" : hostState[h.name] === "off" ? "host.offTitle" : "host.cutTitle", { host: hostLabel(h) })}</b>
-                  <p>{tt(hostState[h.name] === "outdated" ? "host.cutOldBody" : hostState[h.name] === "off" ? "host.offBody" : "host.cutBody", { host: hostLabel(h), pane: meta[pane]?.name ?? "" })}</p>
-                  {#if hostState[h.name] !== "outdated"}
+                  <b>{tt(hostState[h.name] === "outdated" ? "host.cutOldTitle" : hostState[h.name] === "newer" ? "hostnew.title" : hostState[h.name] === "off" ? "host.offTitle" : "host.cutTitle", { host: hostLabel(h) })}</b>
+                  <p>{tt(hostState[h.name] === "outdated" ? "host.cutOldBody" : hostState[h.name] === "newer" ? "hostnew.sub" : hostState[h.name] === "off" ? "host.offBody" : "host.cutBody", { host: hostLabel(h), pane: meta[pane]?.name ?? "" })}</p>
+                  {#if hostState[h.name] === "newer"}<button class="mini pri" onclick={() => (hostNewerAsk = h.name)}>{tt("hostnew.see")}</button>{:else if hostState[h.name] !== "outdated"}
                     <code>{hostLine(h.name)}{hostTry[h.name]?.n ? ` · ${tt("host.try", { n: hostTry[h.name].n + 1 })}` : ""}{hostTry[h.name]?.why ? `\n${hostTry[h.name].why.split("\n")[0].slice(0, 160)}` : ""}</code>
                   {/if}
                   <button disabled={hostState[h.name] === "connecting"} onclick={() => setHostOff(h.name, false)}>{tt("host.connectNow")}</button>
@@ -4988,7 +5160,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       pname={meta[changes.pane]?.name ?? ""} {simple} tabName={tabNameOf(changes.pane)} turns={changes.turns ?? []} turn={changes.turn ?? null} ask={changes.ask ?? null}
       onturn={pickTurn} onrestore={askRestore} onconfirm={doRestore} oncancel={() => changes && (changes.ask = null)}
       act={changes.act ?? null} onact={askFiles} onactdo={doFiles} onactcancel={() => changes && (changes.act = null)}
-      onreload={() => changes && loadChanges(changes.pane)} onmd={(path: string) => changes && openMd(changes.pane, path)} onclose={() => (changes = null)} />
+      onreload={() => changes && loadChanges(changes.pane)} onmd={(path: string) => changes && openMd(changes.pane, path)} onclose={() => (changes = null)}
+      host={hostOf(changes.pane) ? hostName(changes.pane) : ""} cut={paneCut(changes.pane)} />
   {/if}
   {#if mdPanel}
     <MdPanel pane={mdPanel.pane} path={mdPanel.path} width={mdEditing ? Math.min(innerWidth * 0.7, 900) : panelW} raw={mdRaw} switchAsk={mdSwitchAsk} onswitch={(choice: "save" | "discard" | "cancel", save: () => Promise<boolean>, discard: () => void) => resolveMdSwitch(choice, save, discard)} onmode={(edit: boolean) => (mdEditing = edit)} onraw={() => (mdRaw = !mdRaw)} ondirty={(dirty: boolean) => (mdDirty = dirty)} onopen={(path: string) => openMd(mdPanel!.pane, path)} onsend={() => mdPanel && attach(mdPanel.pane, [mdPanel.path], true)} onclose={() => ((mdPanel = null), (mdRaw = false), (mdEditing = false))} />
@@ -5260,11 +5433,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
           {#each startProfiles as p, i (p.key)}<option value={i}>{p.label}</option>{/each}
         </select>
       </label>
+      {#if wt.plan}<WtFiles bind:plan={wt.plan} repo={wt.root.split("/").pop() ?? ""} />{/if}
       <span class="m note">{tt("wt.note")}</span>
       {#if wt.err}<span class="err">{wt.err}</span>{/if}
       <span class="acts">
         <button class="mini" onclick={() => (wt = null)}>{tt("common.cancel")} <span class="keys">Esc</span></button>
-        <button class="mini pri" onclick={createWorktree} disabled={!startProfiles.length}>{tt("wt.create")} <span class="keys">Enter</span></button>
+        <button class="mini pri" onclick={createWorktree} disabled={!startProfiles.length || wt.busy}>{tt(wt.busy ? "wts.making" : wt.plan ? "wts.go" : "wt.create")} <span class="keys">Enter</span></button>
       </span>
     </div>
   {/if}
@@ -5380,14 +5554,46 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     </span>
   </div>
 {/if}
-{#if quitAsk}
-  <!-- also opened from Settings > General (z-index 10): sits above it (9 Nov: covered, Esc first to see it) -->
-  <div class="confirm ask over" role="alertdialog" aria-label={tt("quit.aria")}>
-    <b class="ctitle">{tt("quit.title")}</b>
-    <span>{ttn("quit.busy", quitAsk)}</span>
+{#if hostNewerAsk}
+  {@const hn = hostNewerAsk}
+  {@const there = Object.keys(meta).map(Number).filter((p) => hostOf(p)?.name === hn && AGENTS.includes(meta[p]?.agent)).length}
+  <!-- TECH 79.4 / pen 243: the machine is newer than this app; the app is what gets the update -->
+  <div class="confirm ask over quitdlg" role="alertdialog" aria-label={tt("hostnew.title")} tabindex="-1" onkeydown={(e) => e.key === "Escape" && (hostNewerAsk = null)}>
+    <span class="thd"><b>{tt("hostnew.title")}</b><button class="mini" onclick={() => (hostNewerAsk = null)} aria-label={tt("common.close")}>×</button></span>
+    <span class="m">{tt("hostnew.sub", { host: labelOf(hn) })}</span>
+    <div class="qrows">
+      <div class="qrow"><Icon name="laptop" size={14} /><span class="two"><b>{tt("host.thisMac")}</b><small>Gembala {appVer}</small></span><small class="stay warn">{tt("host.outdated")}</small></div>
+      <div class="qrow"><Icon name="server" size={14} /><span class="two"><b>{labelOf(hn)}</b><small>Gembala {hostVer[hn] || "?"}{there ? `. ${ttn("hostnew.there", there)}` : ""}</small></span><small class="stay ok">{tt("host.newerOk")}</small></div>
+    </div>
+    <span class="m">ⓘ {tt("hostnew.note", { host: labelOf(hn) })}</span>
     <span class="acts">
-      <button class="mini" onclick={() => (quitAsk = 0)}>{tt("common.cancel")} <span class="keys">Esc</span></button>
-      <button class="mini danger" onclick={quitAll}>{tt("set.general.quit")} <span class="keys">Enter</span></button>
+      <button class="mini" onclick={() => (hostNewerAsk = null)}>{tt("hostnew.later")}</button>
+      <button class="mini pri" onclick={updateForHost}>{hostVer[hn] ? tt("hostnew.go", { ver: hostVer[hn] }) : tt("hostnew.goAny")}</button>
+    </span>
+  </div>
+{/if}
+{#if quitDlg}
+  {@const q = quitDlg}
+  {@const stop = q.rows.filter((r) => !r.lost && q.checked[r.key]).reduce((n, r) => n + r.agents, 0)}
+  <!-- also opened from Settings > General (z-index 10): sits above it (9 Nov: covered, Esc first to see it) -->
+  <!-- TECH 79.1 / pen 241: one row per machine; what isn't checked keeps running after the app closes -->
+  <div class="confirm ask over quitdlg" role="alertdialog" aria-label={tt("quit.aria")}>
+    <span class="thd"><b>{tt("quit.title")}</b><button class="mini" onclick={() => (quitDlg = null)} aria-label={tt("common.close")}>×</button></span>
+    <span class="m">{tt("quit.sub")}</span>
+    <div class="qrows">
+      {#each q.rows as r (r.key)}
+        <label class="qrow" class:lost={r.lost}>
+          {#if r.lost}<Icon name="cut" size={14} />{:else}<input type="checkbox" bind:checked={q.checked[r.key]} disabled={q.busy} />{/if}
+          <span class="two"><b>{r.label}</b><small>{r.lost ? tt("quit.lost") : `${ttn("quit.agents", r.agents)}${r.working ? `, ${ttn("quit.working", r.working)}` : ""}.${r.key !== QUIT_LOCAL && r.panes.length ? ` ${tt("quit.hostStays")}` : ""}`}</small></span>
+          {#if r.lost}<small class="stay">{tt("quit.stays")}</small>{/if}
+        </label>
+      {/each}
+    </div>
+    {#if q.err}<span class="err">{q.err}</span>{/if}
+    <span class="acts">
+      <label class="qrem"><input type="checkbox" bind:checked={q.remember} /> {tt("quit.remember")}</label>
+      <button class="mini" onclick={() => (quitDlg = null)}>{tt("common.cancel")} <span class="keys">Esc</span></button>
+      <button class="mini danger" disabled={q.busy} onclick={quitAll}>{stop ? ttn("quit.go", stop) : tt("quit.goNone")} <span class="keys">Enter</span></button>
     </span>
   </div>
 {/if}
@@ -6621,6 +6827,24 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     color: var(--muted);
   }
   /* a note in the head shrinks (full text in its title); the buttons after it always stay */
+  .portchip {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 5px;
+    height: 20px;
+    padding: 0 7px;
+    border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent);
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    color: var(--tx-blue);
+    font: inherit;
+    cursor: pointer;
+  }
+  .portchip:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
   .hssh {
     flex: 0 1 auto;
     min-width: 0;
@@ -7305,6 +7529,58 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     color: var(--muted);
     font-size: 12px;
   }
+  .confirm.ask.quitdlg {
+    width: min(600px, 92%);
+    max-width: none;
+  }
+  .quitdlg .qrows {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+  .quitdlg .qrow {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 10px 14px;
+    border-top: 1px solid var(--line);
+  }
+  .quitdlg .qrow:first-child {
+    border-top: 0;
+  }
+  .quitdlg .qrow.lost {
+    color: var(--muted);
+  }
+  .quitdlg .two {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .quitdlg .two small,
+  .quitdlg .qrem {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .quitdlg .stay {
+    font-weight: 600;
+  }
+  .quitdlg .stay.warn {
+    color: var(--tx-amber);
+  }
+  .quitdlg .stay.ok {
+    color: var(--tx-green);
+  }
+  .quitdlg .qrem {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-right: auto;
+  }
+  .quitdlg .mini:disabled {
+    opacity: 0.45;
+  }
   .handdlg .hrow {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
@@ -7414,6 +7690,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .briefdlg {
     width: min(560px, 92%);
   }
+  .quitdlg .thd,
   .tpldlg .thd,
   .handdlg .thd,
   .briefdlg .thd {
@@ -7520,9 +7797,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .chip.rwarn {
     color: var(--tx-amber);
   }
-  .wtdlg {
-    top: 35%;
+  /* .confirm comes later in this file and sets its own top */
+  .confirm.wtdlg {
+    top: 50%;
     width: min(460px, 86%);
+    max-height: calc(100% - 32px);
+    box-sizing: border-box;
+    overflow-y: auto;
     gap: 10px;
   }
   .wtdlg label {

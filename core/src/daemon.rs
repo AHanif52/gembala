@@ -374,6 +374,7 @@ mod models;
 mod structured;
 mod hostpanes;
 mod hoststats;
+mod awake;
 mod console;
 
 type Res = Result<Value, &'static str>;
@@ -466,6 +467,9 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
     write_hook_files(&st.hooks);
     reload_config(&st);
     telegram::start_saved(&st);
+    // SEC-44 (8): `pairs reset` holds this lock from emptying the lists until the old daemon is dead and the phone door's
+    // file is gone. A daemon started in between waits here, so it never opens with the phones that were just revoked.
+    let _ = crate::pair::locked(&crate::pair::path(), || Ok(()));
     mobile::start_saved(&st);
     update::start(&st);
     usage::start(&st);
@@ -875,6 +879,12 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
             reply(&tx, id, structured::detach(&st, p, conn));
             continue;
         }
+        // FR-133: measuring or copying a big folder takes seconds to minutes; typing on this connection must not wait for it
+        if matches!(method, "git.worktree_plan" | "git.worktree_setup") {
+            let (st, tx, id, method, p) = (st.clone(), tx.clone(), id.clone(), method.to_string(), p.clone());
+            thread::spawn(move || reply(&tx, &id, ui_method(&st, peer, &method, &p)));
+            continue;
+        }
         let r = ui_method(&st, peer, method, p);
         if method == "pane.write" && st.headless && r.is_ok() {
             console::typed(&st, p); // FR-127: whoever typed last decides the pane's size
@@ -1079,7 +1089,10 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
         "pair.list" | "pair.approve" | "pair.reject" | "pair.remove" => pair_method(st, m, p),
         // FR-125: panes a restarted host still knows about (hostpanes.rs)
         "host.panes" | "host.wake" | "host.forget" | "host.sleep" | "host.idle" => hostpanes::method(st, m, p),
-        "host.stats" => hoststats::stats(st),
+        "host.stats" => hoststats::stats_with(st, p["ports"].as_bool() == Some(true)),
+        "port.stop" => hoststats::port_stop(st, p),
+        // FR-46: is the Mac held awake right now (Settings › General, pen 302)
+        "awake.status" => Ok(awake::status()),
         "console.status" | "console.enable" | "console.disable" | "console.kick" => console::ui(st, m, p),
         // FR-125: "Tetap nyala sesudah VPS restart" = the systemd user unit (unit.rs); without `on` it only reports
         "host.autostart" => {
@@ -1176,6 +1189,22 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
             let pane = st.pane(p)?;
             let cwd = pty::cwd_of(pane.terminal()?.sid).ok_or("io")?;
             git::worktree_add(&cwd, p["name"].as_str().unwrap_or_default(), p["dir"].as_str())
+        }
+        // FR-133 (SEC-49): the same channel; files and the first command come from the user's choice, never from the repo
+        "git.worktree_plan" | "git.worktree_setup" => {
+            let pane = st.pane(p)?;
+            let cwd = pty::cwd_of(pane.terminal()?.sid).ok_or("io")?;
+            if m == "git.worktree_plan" {
+                return git::worktree_plan(&cwd);
+            }
+            let choice = match &p["copy"] {
+                Value::Null => None,
+                v => Some(crate::wtsetup::Saved {
+                    copy: v.as_array().filter(|a| a.len() <= 200).ok_or("bad_params")?.iter().map(|x| x.as_str().map(String::from)).collect::<Option<_>>().ok_or("bad_params")?,
+                    cmd: p["cmd"].as_str().unwrap_or_default().trim().to_string(),
+                }),
+            };
+            git::worktree_setup(&cwd, p["name"].as_str().unwrap_or_default(), p["dir"].as_str(), choice, p["remember"].as_bool())
         }
         "git.worktree_remove" => {
             let dir = std::path::PathBuf::from(p["dir"].as_str().filter(|d| d.starts_with('/')).ok_or("bad_dir")?);
@@ -3354,8 +3383,10 @@ fn check_submits(st: &State) {
 
 /// TECH 43: the Enter never took: logged, and kept on the pane for the "Butuh lu" strip (msg.list `stuck`, `msg.enter_now`)
 fn mark_stuck(st: &State, pane: &Pane, c: SentCheck) {
-    record(st, "unconfirmed", &c.msg, Some("no_enter"));
+    let msg = c.msg.clone();
+    // before the log: its `msg.event` makes the app read `msg.list` at once, and nothing tells it to look again later
     *pane.stuck.lock().unwrap() = Some((c.seq, c.msg));
+    record(st, "unconfirmed", &msg, Some("no_enter"));
 }
 
 /// Queue: expires after 10 minutes; every message is checked again right before writing (SEC-28).
@@ -3950,6 +3981,8 @@ fn screen_watch(st: Arc<State>) {
         thread::sleep(Duration::from_secs(1));
         let panes: Vec<(u64, Arc<Pane>)> = st.panes.lock().unwrap().iter().map(|(id, p)| (*id, p.clone())).collect();
         let idle_mins = st.config.lock().unwrap()["values"]["ui"]["helper_idle_close"].as_u64().unwrap_or(15);
+        // FR-46: the Mac stays awake while an agent here works or waits for an answer
+        awake::tick(&st, panes.iter().filter(|(_, p)| matches!(*p.status.lock().unwrap(), "working" | "blocked")).count());
         for (id, pane) in panes {
             let Ok(terminal) = pane.terminal() else { continue };
             telegram::tick(&st, id, &pane);
@@ -4367,6 +4400,7 @@ fn on_sigterm(st: Arc<State>, set: libc::sigset_t) {
     if unsafe { libc::sigwait(&set, &mut sig) } == 0 {
         eprintln!("daemon exit: SIGTERM");
         save_logs(&st, &mut HashMap::new());
+        hostpanes::save(&st); // TECH 79.5: `pairs reset` stops a host's daemon this way; its panes are asleep after the next start
         structured::shutdown(&st);
         std::process::exit(0);
     }

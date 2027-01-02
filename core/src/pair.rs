@@ -140,6 +140,20 @@ pub fn public(ps: &Pairs) -> Value {
     })
 }
 
+/// What `pair` tells a Mac that is left waiting: who this host trusts, by name and date only. Neither a key nor an id
+/// leaves the host this way (TECH 79.5, pen 242).
+pub fn trusted(ps: &Pairs) -> Value {
+    ps.active.iter().map(|p| json!({"name": p.name, "since": p.since})).collect()
+}
+
+/// `pairs reset` (SEC-44 (8)): nobody is trusted and nobody waits; the next `pair` is trusted on first use again.
+/// Returns how many entries were dropped. A running daemon keeps its list until it restarts, so the caller stops it.
+pub fn reset(path: &Path) -> io::Result<usize> {
+    let ps = load(path);
+    save(path, &Pairs::default())?;
+    Ok(ps.active.len() + ps.pending.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,6 +215,26 @@ mod tests {
         assert_eq!(load(&f), ps);
         fs::write(&f, r#"{"active":[{"id":"zz","key":"AAAA"}],"pending":"x"}"#).unwrap();
         assert_eq!(load(&f), Pairs::default());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_drops_everyone_and_trusted_names_no_key() {
+        let dir = std::env::temp_dir().join(format!("gbl-pair-reset-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let f = dir.join("cfg/pairs.json");
+        let mut ps = Pairs::default();
+        add(&mut ps, pair(1, "00000000000000a1"));
+        add(&mut ps, pair(2, "00000000000000b2"));
+        // the Mac left waiting learns a name and a date, nothing it could sign or address with
+        assert_eq!(trusted(&ps), json!([{"name": "Mac", "since": 1}]));
+        locked(&f, || save(&f, &ps)).unwrap();
+        assert_eq!(locked(&f, || reset(&f)).unwrap(), 2);
+        assert_eq!(load(&f), Pairs::default());
+        // and the first Mac to pair afterwards is trusted again
+        let mut after = load(&f);
+        assert_eq!(add(&mut after, pair(3, "00000000000000c3")), "paired");
+        assert_eq!(locked(&f, || reset(&f)).unwrap(), 0);
         let _ = fs::remove_dir_all(&dir);
     }
 

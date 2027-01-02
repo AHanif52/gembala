@@ -554,6 +554,7 @@ pub fn forget_host(name: &str) -> io::Result<()> {
     }
     secret_forget(&format!("pair:{name}"));
     secret_forget(&format!("pair-id:{name}"));
+    PAIRS.lock().unwrap().get_or_insert_default().remove(name);
     Ok(())
 }
 
@@ -569,30 +570,63 @@ fn decode_pair_key(b64: &str) -> io::Result<SigningKey> {
     Ok(SigningKey::from_bytes(&seed))
 }
 
-/// SEC-44: per-host Ed25519 private key in the login store (base64 32-byte seed); created on first use.
-fn pair_key(host: &str) -> io::Result<SigningKey> {
-    let account = format!("pair:{host}");
-    if let Some(b64) = secret_get(&account) {
-        return decode_pair_key(&b64);
-    }
-    let seed = random_bytes::<32>()?;
-    secret_set(&account, &STANDARD.encode(seed)).map_err(err)?;
-    Ok(SigningKey::from_bytes(&seed))
+/// A host's pair id and key as read from the login store, kept for this run. Every read of a Keychain item made by an
+/// older build brings up a macOS password dialog (a self-signed app's items are tied to the build), so a host is read
+/// once per run, not at every reconnect.
+static PAIRS: Mutex<Option<HashMap<String, (String, SigningKey)>>> = Mutex::new(None);
+
+fn pair_id_ok(s: &str) -> bool {
+    s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// SEC-44: per-host 16-hex pair id in the login store; created on first use.
-fn pair_id(host: &str) -> io::Result<String> {
-    if let Some(id) = existing_pair_id(host) {
-        return Ok(id);
+/// The one item a host has now: `<16-hex id>:<base64 seed>`. The older form is the seed alone, its id in `pair-id:<host>`.
+fn parse_pair(item: &str) -> Option<(String, SigningKey)> {
+    let (id, b64) = item.trim().split_once(':')?;
+    Some((id.to_string(), decode_pair_key(b64).ok()?)).filter(|(id, _)| pair_id_ok(id))
+}
+
+/// SEC-44: per-host pair id and Ed25519 private key in the login store, one item (one dialog after an update, where
+/// two items meant two). `create` = make what is missing on first use. An older pairing's two items are joined into
+/// the one the first time they are read; the old id item is left for `forget_host`.
+fn pair_of(host: &str, create: bool) -> io::Result<Option<(String, SigningKey)>> {
+    let mut all = PAIRS.lock().unwrap();
+    if let Some(p) = all.get_or_insert_default().get(host) {
+        return Ok(Some(p.clone()));
     }
-    let id: String = random_bytes::<8>()?.iter().map(|b| format!("{b:02x}")).collect();
-    secret_set(&format!("pair-id:{host}"), &id).map_err(err)?;
-    Ok(id)
+    let account = format!("pair:{host}");
+    let item = secret_get(&account);
+    let mut found = item.as_deref().and_then(parse_pair);
+    if found.is_none() {
+        let key = item.as_deref().map(decode_pair_key).transpose()?; // the older form: the seed alone
+        let id = key.as_ref().and_then(|_| secret_get(&format!("pair-id:{host}"))).filter(|s| pair_id_ok(s));
+        if !create && (key.is_none() || id.is_none()) {
+            return Ok(None);
+        }
+        let made = key.is_none() || id.is_none();
+        let key = match key {
+            Some(k) => k,
+            None => SigningKey::from_bytes(&random_bytes::<32>()?),
+        };
+        let id = match id {
+            Some(i) => i,
+            None => random_bytes::<8>()?.iter().map(|b| format!("{b:02x}")).collect(),
+        };
+        let saved = secret_set(&account, &format!("{id}:{}", STANDARD.encode(key.to_bytes())));
+        // new material that can't be stored is an error; joining an old pairing's items may be refused and still work
+        if made {
+            saved.map_err(err)?;
+        }
+        found = Some((id, key));
+    }
+    if let Some(p) = &found {
+        all.get_or_insert_default().insert(host.to_string(), p.clone());
+    }
+    Ok(found)
 }
 
 /// SEC-44: read an existing 16-hex pair id from the login store without creating one.
 pub(crate) fn existing_pair_id(host: &str) -> Option<String> {
-    secret_get(&format!("pair-id:{host}")).filter(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    pair_of(host, false).ok().flatten().map(|(id, _)| id)
 }
 
 /// SEC-44: exact UTF-8 payload signed in the challenge-response handshake (TECH 62.3).
@@ -621,12 +655,17 @@ fn machine_name() -> String {
     "gembala".into()
 }
 
-fn parse_pair_response(stdout: &[u8]) -> io::Result<String> {
+/// `{"status", "active": [{"name", "since"}]}`. `active` (TECH 79.5) names the Macs a waiting one needs approval from; it
+/// comes from the host, so only a short name and a number are kept, and a host older than this sends none.
+fn parse_pair_response(stdout: &[u8]) -> io::Result<Value> {
     let text = String::from_utf8_lossy(stdout);
     let first = text.lines().next().unwrap_or("");
     let v: Value = serde_json::from_str(first).map_err(|_| err("invalid_pair_response"))?;
     if let Some(status) = v["status"].as_str() {
-        return Ok(status.to_string());
+        let active: Vec<Value> = v["active"].as_array().into_iter().flatten().take(16)
+            .map(|p| json!({"name": p["name"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(64).collect::<String>(), "since": p["since"].as_u64().unwrap_or(0)}))
+            .collect();
+        return Ok(json!({"status": if status == "pending" { "pending" } else { "paired" }, "active": active}));
     }
     if let Some(code) = v["error"].as_str() {
         return Err(err(code));
@@ -635,14 +674,13 @@ fn parse_pair_response(stdout: &[u8]) -> io::Result<String> {
 }
 
 /// FR-114 / SEC-44: register this Mac's public key on `name` via `ssh -T <name> <bin> pair`.
-/// Returns `"paired"` or `"pending"`. Private key never leaves the login store / memory.
-pub fn pair_host(name: &str, bin: Option<&str>) -> io::Result<String> {
+/// Returns `{"status": "paired" | "pending", "active": […]}`. Private key never leaves the login store / memory.
+pub fn pair_host(name: &str, bin: Option<&str>) -> io::Result<Value> {
     if !host_name_ok(name) {
         return Err(err("invalid_host"));
     }
     let bin = remote_bin(bin)?;
-    let id = pair_id(name)?;
-    let key = pair_key(name)?;
+    let (id, key) = pair_of(name, true)?.ok_or_else(|| err("invalid_pair_key"))?;
     let pub_b64 = STANDARD.encode(key.verifying_key().to_bytes());
     let req = json!({"pub": pub_b64, "name": machine_name(), "id": id});
     let mut child = Command::new("/usr/bin/ssh")
@@ -693,8 +731,7 @@ pub fn connect_host(name: &str, on_event: OnEvent, interactive: bool, bin: Optio
         return Err(err("invalid_host"));
     }
     let bin = remote_bin(bin)?;
-    let id = pair_id(name)?;
-    let key = pair_key(name)?;
+    let (id, key) = pair_of(name, true)?.ok_or_else(|| err("invalid_pair_key"))?;
     let batch = if interactive { "BatchMode=no" } else { "BatchMode=yes" };
     let mut child = Command::new("/usr/bin/ssh")
         .args(["-T", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2", "-o", CONNECT_TIMEOUT, "-o", batch, "--", name, bin, "bridge"])
@@ -962,6 +999,13 @@ mod tests {
         let key = decode_pair_key(&STANDARD.encode(seed)).unwrap();
         assert!(decode_pair_key("not-base64!").is_err());
         assert!(decode_pair_key(&STANDARD.encode([1u8; 16])).is_err());
+        // one item per host: id and seed together; the older seed-only form and a bad id are not that form
+        let b64 = STANDARD.encode(seed);
+        let (id, k) = parse_pair(&format!("00aa11bb22cc33dd:{b64}\n")).unwrap();
+        assert_eq!((id.as_str(), k.to_bytes()), ("00aa11bb22cc33dd", seed));
+        assert!(parse_pair(&b64).is_none());
+        assert!(parse_pair(&format!("zz:{b64}")).is_none());
+        assert!(parse_pair("00aa11bb22cc33dd:not-base64!").is_none());
 
         let payload = pair_payload("YWJjMTIz==", "boot-1234", "devbox-id");
         assert_eq!(payload, "gembala-pair-v1\nYWJjMTIz==\nboot-1234\ndevbox-id");
@@ -1086,8 +1130,11 @@ mod tests {
         for bad in ["", "local", "-oProxyCommand=id", "dev box", "dev\nbox"] {
             assert!(!host_name_ok(bad), "{bad}");
         }
-        assert_eq!(parse_pair_response(b"{\"status\":\"paired\"}\n").unwrap(), "paired");
-        assert_eq!(parse_pair_response(b"{\"status\":\"pending\"}\n").unwrap(), "pending");
+        assert_eq!(parse_pair_response(b"{\"status\":\"paired\"}\n").unwrap(), json!({"status": "paired", "active": []}));
+        assert_eq!(parse_pair_response(b"{\"status\":\"pending\"}\n").unwrap(), json!({"status": "pending", "active": []}));
+        // TECH 79.5: who the waiting Mac needs approval from; anything else the host adds is dropped
+        let r = parse_pair_response(br#"{"status":"pending","active":[{"name":"MacBook\u0007 lama","since":1798400000,"key":"AAAA","id":"00000000000000a1"},{"since":"x"}]}"#).unwrap();
+        assert_eq!(r, json!({"status": "pending", "active": [{"name": "MacBook lama", "since": 1798400000u64}, {"name": "", "since": 0}]}));
         assert_eq!(parse_pair_response(b"{\"error\":\"bad_key\"}\n").err().unwrap().to_string(), "bad_key");
         assert_eq!(parse_pair_response(b"{\"error\":\"bad_id\"}\n").err().unwrap().to_string(), "bad_id");
         assert!(parse_pair_response(b"not-json").is_err());

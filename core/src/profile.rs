@@ -1085,6 +1085,16 @@ pub fn run_with_input(mut c: Command, input: Option<&[u8]>, limit: Duration) -> 
     reader.join().ok()?
 }
 
+/// Tests: write a script that is run right after. Another process does the writing: a file this process still has open
+/// for writing can't be run ("Text file busy", exit 126), and a test thread that forks at that moment keeps it open.
+#[cfg(test)]
+pub(crate) fn test_script(path: &std::path::Path, text: &str) {
+    use std::io::Write;
+    let mut sh = Command::new("/bin/sh").args(["-c", "cat > \"$0\" && chmod 755 \"$0\""]).arg(path).stdin(Stdio::piped()).spawn().unwrap();
+    sh.stdin.take().unwrap().write_all(text.as_bytes()).unwrap();
+    assert!(sh.wait().unwrap().success());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1175,8 +1185,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let fake = |name: &str, status_exit: i32, run_exit: i32| {
             let path = dir.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\nif [ \"$1\" = auth ]; then exit {status_exit}; fi\nexit {run_exit}\n")).unwrap();
-            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            test_script(&path, &format!("#!/bin/sh\nif [ \"$1\" = auth ]; then exit {status_exit}; fi\nexit {run_exit}\n"));
             path.to_string_lossy().into_owned()
         };
         let run = |command: String, agent: &str| {

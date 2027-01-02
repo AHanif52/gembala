@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agentFits, cleanConsoles, evaluateHostFlow, hostQuiet, installCmd, sshTarget, hostNameOk, needsInteractiveSsh, parseHostVersion, ramLine, shortFp } from "./hosts.ts";
+import { hostSide, quitChecked, quitPanes, quitSave, agentFits, cleanConsoles, evaluateHostFlow, hostQuiet, installCmd, sshTarget, hostNameOk, needsInteractiveSsh, parseHostVersion, ramLine, shortFp } from "./hosts.ts";
 
 test("hostNameOk rejects invalid and reserved names", () => {
   assert.equal(hostNameOk("devbox"), true);
@@ -169,4 +169,60 @@ test("tailnet rows, target and user (pen 148)", async () => {
   assert.equal(tsTarget("100.64.0.2", ""), "100.64.0.2");
   for (const ok of ["", "raka", "a.b-c_d"]) assert.equal(tsUserOk(ok), true, ok);
   for (const bad of ["-oProxyCommand=x", "a b", "a@b", "a\nb"]) assert.equal(tsUserOk(bad), false, bad);
+});
+
+test("TECH 79.10: a Tailscale key warns from 14 days, and only Gembala's own devices are listed", async () => {
+  const { tsKey, tsKeys } = await import("./hosts.ts");
+  const now = Date.parse("2027-01-01T08:00:00Z");
+  const k = (exp?: string | null, expired?: boolean) => { const r = tsKey(exp, expired, now); return [r.state, r.days]; };
+  assert.deepEqual(k("2027-01-14T08:00:00Z"), ["soon", 13]);
+  assert.deepEqual(k("2027-01-15T08:00:00Z"), ["soon", 14]);
+  assert.deepEqual(k("2027-01-16T08:00:00Z"), ["ok", 15]);
+  assert.deepEqual(k("2027-01-01T09:00:00Z"), ["soon", 1]); // the last day still counts
+  assert.deepEqual(k("2027-01-01T08:00:00Z"), ["gone", 0]); // over, even before Tailscale says so
+  assert.deepEqual(k("2027-06-26T12:08:15Z", true), ["gone", 0]);
+  assert.deepEqual(k(null, true), ["gone", 0]);
+  for (const none of [undefined, null, "", "junk", "0001-01-01T00:00:00Z"]) assert.deepEqual(k(none), ["never", 0], String(none));
+
+  const p = (name: string, os: string, ip: string, exp?: string, expired = false) => ({ name, os, ip, online: true, dns: `${name}.x.ts.net`, exp, expired });
+  const ts = { name: "mac-kantor", exp: "2027-05-24T00:00:00Z", peers: [
+    p("devbox", "linux", "100.64.0.2", "2027-01-10T08:00:00Z"), p("nas", "linux", "100.64.0.3"), p("tetangga", "linux", "100.64.0.9", "2027-01-02T00:00:00Z"),
+    p("pixel-uji", "android", "100.64.0.4", "2027-06-02T00:00:00Z"), p("tablet", "android", "100.64.0.5", "2027-01-03T00:00:00Z")] };
+  const hosts = [{ addrs: ["raka@100.64.0.3"], label: "NAS" }, { addrs: ["kantor", "devbox.x.ts.net"], label: "devbox" }];
+  const names = (phones: string[], h = hosts) => tsKeys(ts, h, phones, now).map((r) => [r.kind, r.name, r.state]);
+  const own = [["host", "devbox", "soon"], ["mac", "mac-kantor", "ok"], ["host", "NAS", "never"]];
+  assert.deepEqual(names(["Pixel Uji"]), [...own, ["phone", "pixel-uji", "ok"]]);
+  assert.deepEqual(names([]), own); // no paired phone: none listed
+  // a phone renamed in Gembala: both phones of the tailnet, the other machine stays out
+  assert.deepEqual(names(["HP gw"]).map((r) => r[1]), ["tablet", "devbox", "mac-kantor", "NAS", "pixel-uji"]);
+  assert.deepEqual(names([], []), [["mac", "mac-kantor", "ok"]]);
+});
+
+test("TECH 79.4: hostSide tells which side needs the update", () => {
+  assert.equal(hostSide("0.1.20", "0.1.20", false), "same");
+  assert.equal(hostSide("0.1.22", "0.1.20", false), "newer_ok");
+  assert.equal(hostSide("0.1.22", "0.1.20", true), "newer");
+  assert.equal(hostSide("0.1.18", "0.1.20", true), "outdated");
+  // a version that can't be read never blames the app
+  assert.equal(hostSide("", "0.1.20", true), "outdated");
+  assert.equal(hostSide("0.1.18", "0.1.20", false), "same");
+});
+
+test("TECH 79.1: quit checks this Mac only by default, never a new or lost host", () => {
+  const rows = [
+    { key: "local", label: "Mac", lost: false, panes: [1, 2, 3], busy: 1 },
+    { key: "devbox", label: "devbox", lost: false, panes: [1000001, 1000002], busy: 1 },
+    { key: "nas", label: "nas", lost: true, panes: [2000001], busy: 0 },
+  ];
+  assert.deepEqual(quitChecked(rows, undefined), { local: true, devbox: false, nas: false });
+  assert.deepEqual(quitChecked(rows, "local"), { local: true, devbox: false, nas: false });
+  assert.deepEqual(quitChecked(rows, [1, "devbox"]), { local: true, devbox: false, nas: false });
+  // remembered: the hosts it names, a new host stays off, a lost one has no checkbox
+  const c = quitChecked(rows, ["devbox", "nas"]);
+  assert.deepEqual(c, { local: false, devbox: true, nas: false });
+  assert.deepEqual(quitPanes(rows, c), [1000001, 1000002]);
+  assert.deepEqual(quitPanes(rows, { local: true, devbox: false, nas: true }), [1, 2, 3]);
+  // the record keeps what was chosen for a machine that is lost right now
+  assert.deepEqual(quitSave(rows, { local: true, devbox: false, nas: false }, ["devbox", "nas"]), ["local", "nas"]);
+  assert.deepEqual(quitSave(rows, { local: false, devbox: false, nas: false }, undefined), []);
 });

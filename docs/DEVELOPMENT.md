@@ -39,7 +39,7 @@ You need Rust (`brew install rustup`; PATH `/opt/homebrew/opt/rustup/bin`) and N
 
 ```
 export PATH=/opt/homebrew/opt/rustup/bin:$PATH
-cargo test -p gembala                           # unit + daemon integration (~30 s)
+cargo test -p gembala                           # unit + daemon integration, 4 at a time (.cargo/config.toml)
 cargo test -p ui                                # the app's Rust side
 cargo clippy --workspace --all-targets -- -D warnings
 cd ui && npm install --ignore-scripts && npm run check && npm test

@@ -22,7 +22,7 @@ struct Slots(Mutex<HashMap<u64, String>>);
 /// The webview may only call pane methods; other human actions are added per feature.
 const ALLOWED: &[&str] =
     &["pane.list", "pane.create", "pane.write", "pane.resize", "pane.attach", "pane.close", "pane.info", "pane.infos","pane.kill", "daemon.stop", "config.get", "config.set", "agents.detect", "daemon.info", "layout.load", "layout.save", "daemon.reset", "git.status", "git.diff", "md.read", "md.write", "dir.list", "pane.rename", "pane.agent_output", "pane.peek", "profile.save", "profile.reset", "keys.set",
-      "account.list", "account.create", "account.remove", "account.update", "git.worktree_add", "git.worktree_remove", "git.turns", "git.turn_diff", "git.turn_preview", "git.turn_restore", "git.file_preview", "git.file_restore", "git.file_commit", "ctx.compose", "msg.list", "task.list", "task.done", "msg.approve", "msg.reject", "msg.send_now", "msg.cancel", "msg.edit", "msg.resend", "msg.discard", "open.approve", "open.reject", "close.approve", "close.reject", "report.discard", "report.env", "update.status", "update.check", "msg.pause", "msg.mute", "msg.send", "pane.policy", "pane.handoff", "pane.readable", "pane.workspace",
+      "account.list", "account.create", "account.remove", "account.update", "git.worktree_add", "git.worktree_plan", "git.worktree_setup", "git.worktree_remove", "git.turns", "git.turn_diff", "git.turn_preview", "git.turn_restore", "git.file_preview", "git.file_restore", "git.file_commit", "ctx.compose", "msg.list", "task.list", "task.done", "msg.approve", "msg.reject", "msg.send_now", "msg.cancel", "msg.edit", "msg.resend", "msg.discard", "open.approve", "open.reject", "close.approve", "close.reject", "report.discard", "report.env", "update.status", "update.check", "msg.pause", "msg.mute", "msg.send", "pane.policy", "pane.handoff", "pane.readable", "pane.workspace",
       "addon.plugin", "addon.mcp.get", "addon.mcp.set", "addon.status", "lan.check",
       "recipe.list", "recipe.get", "recipe.approve", "recipe.delete", "recipe.duplicate", "recipe.draft_new", "recipe.draft_get", "recipe.draft_apply", "config.draft_new", "config.draft_get", "config.draft_apply", "agent_file.brief", "recipe.validate", "recipe.library", "recipe.render", "recipe.save", "recipe.step_draft_new", "recipe.step_draft_get",
       "harness.preflight", "harness.start", "harness.restart", "harness.artifact", "harness.state", "harness.runs", "harness.stop", "harness.gate", "harness.takeover", "harness.release", "harness.close_panes",
@@ -36,7 +36,7 @@ const ALLOWED: &[&str] =
       // FR-114 / SEC-44: remote host pairing management
       "pair.list", "pair.approve", "pair.reject", "pair.remove",
       // FR-125: a host's sleeping panes, its systemd unit and what it has left
-      "host.panes", "host.wake", "host.forget", "host.sleep", "host.idle", "host.autostart", "host.stats",
+      "host.panes", "host.wake", "host.forget", "host.sleep", "host.idle", "host.autostart", "host.stats", "port.stop", "awake.status",
       // FR-127 / SEC-46: opening panes from a terminal on the host
       "console.status", "console.enable", "console.disable", "console.kick"];
 
@@ -397,7 +397,7 @@ async fn host_forget(app: tauri::AppHandle, name: String) -> Result<(), String> 
 
 /// FR-114 / SEC-44: pair this Mac with a remote SSH host (`gembala pair`).
 #[tauri::command]
-async fn host_pair(name: String, bin: Option<String>) -> Result<String, String> {
+async fn host_pair(name: String, bin: Option<String>) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || daemon::pair_host(&name, bin.as_deref()).map_err(|e| e.to_string()))
         .await
         .map_err(|e| e.to_string())?

@@ -69,6 +69,9 @@ const CHIPS: &[&str] = &["attach", "diff", "rich_input", "cwd", "branch", "setti
 /// FR-55: content and order of the agent toolbar chips
 const TOOLBAR: &[(&str, Kind)] = &[("left", List(CHIPS, &["attach", "diff", "rich_input"])), ("right", List(CHIPS, &["cwd", "branch", "settings"]))];
 const LIMITS: &[(&str, Kind)] = &[("max_panes", Int(1, 256, 32))];
+/// FR-46 (TECH 79.2): the Mac stays awake while agents work. Off until the user turns it on; on battery the Mac sleeps as
+/// usual unless `ac_only` is off; let go `release_mins` after the last agent went quiet
+const AWAKE: &[(&str, Kind)] = &[("on", Bool(false)), ("ac_only", Bool(true)), ("release_mins", Int(1, 240, 10))];
 /// FR-40: banner macOS + badge Dock + Dock melompat. FR-87: one switch per event kind; `on_blocked` stays the parent of
 /// permission/answer/password, and `sound_done` is the only sound that starts off (TECH 27.5)
 const NOTIFY: &[(&str, Kind)] = &[
@@ -103,7 +106,7 @@ const HARNESS: &[(&str, Kind)] = &[
     ("notify_blocked", Bool(true)),
     ("notify_done", Bool(true)),
 ];
-const SECTIONS: &[(&str, &[(&str, Kind)])] = &[("ui", UI), ("limits", LIMITS), ("notify", NOTIFY), ("toolbar", TOOLBAR), ("telegram", TELEGRAM), ("update", UPDATE), ("harness", HARNESS)];
+const SECTIONS: &[(&str, &[(&str, Kind)])] = &[("ui", UI), ("limits", LIMITS), ("notify", NOTIFY), ("toolbar", TOOLBAR), ("telegram", TELEGRAM), ("update", UPDATE), ("harness", HARNESS), ("awake", AWAKE)];
 
 pub struct Config {
     /// Built-in profiles + `[[profile]]` entries that pass validation (FR-29). Secret references come along, values don't.
@@ -292,6 +295,10 @@ pub fn set(path: &Path, section: &str, key: &str, value: &Value) -> Result<(), D
     let mut doc: DocumentMut = text.parse().map_err(|_| Diag::new("config_broken"))?;
     if doc.get(section).is_none() {
         doc[section] = toml_edit::table();
+    }
+    // indexing into something else (`ui = 5`) would panic
+    if doc[section].as_table_like().is_none() {
+        return Err(Diag::new("not_table").at(section));
     }
     doc[section][key] = match v {
         Value::Bool(b) => toml_edit::value(b),
@@ -813,6 +820,22 @@ mod tests {
         reset_profile(&p, "claude").unwrap();
         let c = load(Some(&fs::read_to_string(&p).unwrap()));
         assert_eq!(c.profiles.iter().find(|x| x.id == "claude").unwrap().args.len(), 0);
+    }
+
+    #[test]
+    fn set_refuses_a_section_that_is_no_table() {
+        let f = scratch("bukan-tabel");
+        crate::rundir::ensure_private_dir(f.parent().unwrap()).unwrap();
+        for text in ["ui = 5\n", "ui = [1]\n", "[[ui]]\na = 1\n"] {
+            fs::write(&f, text).unwrap();
+            assert!(set(&f, "ui", "language", &serde_json::json!("id")).is_err(), "{text}");
+            assert_eq!(fs::read_to_string(&f).unwrap(), text, "the file stays as the user wrote it");
+        }
+        // an inline table is a table
+        fs::write(&f, "ui = { language = \"en\" }\n").unwrap();
+        set(&f, "ui", "language", &serde_json::json!("id")).unwrap();
+        assert!(fs::read_to_string(&f).unwrap().contains("\"id\""));
+        let _ = fs::remove_dir_all(f.parent().unwrap());
     }
 
     #[test]

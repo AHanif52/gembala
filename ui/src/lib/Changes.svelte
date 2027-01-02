@@ -26,7 +26,13 @@
     onactdo = () => {},
     onactcancel = () => {},
     onmd = () => {},
+    host = "",
+    cut = false,
   }: {
+    /// FR-114 (12): the pane lives on this machine. The daemon there reads the files, so everything that would read this
+    /// Mac's disk or commit is left out; `cut` = the machine is unreachable, the last content stays and nothing restores
+    host?: string;
+    cut?: boolean;
     status: any;
     diff: { repo: boolean; diff?: string; truncated?: boolean; untracked?: string[] } | null;
     width: number;
@@ -113,7 +119,7 @@
     invoke("copy_text", { text }).then(() => (copied = what), () => (copied = t("chg.copyFailed")));
 </script>
 
-<aside class="panel" aria-label={t("chg.aria")} style:width="{width}px">
+<aside class="panel" class:cut aria-label={t("chg.aria")} style:width="{width}px">
   <div class="grip" onpointerdown={grip} role="separator" aria-orientation="vertical" aria-label={t("chg.width")}></div>
   <header>
     {#if simple}
@@ -125,13 +131,15 @@
     {:else}
       <span class="repo">{t("chg.title")}</span>
     {/if}
+    {#if host}<span class="hchip">{host}</span>{/if}
     <span class="m">{copied}</span>
-    <button class="mini" onclick={onreload} title={t("chg.reload")} aria-label={t("chg.reloadAria")}>↻</button>
+    <button class="mini" disabled={cut} onclick={onreload} title={t("chg.reload")} aria-label={t("chg.reloadAria")}>↻</button>
     <button class="mini" onclick={onclose} title={t("chg.closeTip", { key: combo("pane.diff.toggle") })} aria-label={t("chg.close")}>×</button>
   </header>
+  {#if host}<p class="hnote" class:warn={cut} role={cut ? "status" : undefined}>{t(cut ? "chg.hostCut" : "chg.hostNote", { host })}</p>{/if}
   {#if turns.length}
     <div class="turns">
-      <span class="m">{t(simple ? "chg.turnsS" : "chg.turns", { name: simple ? (tabName || pname) : pname })}</span>
+      <span class="m">{host ? t("chg.turnsHost", { name: simple ? (tabName || pname) : pname, host }) : t(simple ? "chg.turnsS" : "chg.turns", { name: simple ? (tabName || pname) : pname })}</span>
       <button class="trow" class:on={turn == null} onclick={() => onturn(null)}>
         <i class="tdot"></i><span>{t(simple ? "chg.sinceCommitS" : "chg.sinceCommit")}</span><span class="m"></span>
         <span class="m">{tn("chg.files", status?.files ?? 0)} · <span class="add">+{status?.add ?? 0}</span> <span class="del">−{status?.del ?? 0}</span></span>
@@ -143,7 +151,7 @@
         </button>
       {/each}
       {#if turn != null}
-        <button class="mini ghost" onclick={() => onrestore(turn!)}>{t("chg.restoreBtn")}</button>
+        <button class="mini ghost" disabled={cut} onclick={() => onrestore(turn!)}>{t("chg.restoreBtn")}</button>
       {/if}
     </div>
   {/if}
@@ -163,7 +171,7 @@
       {#if ask.skipped.length}<span class="m">{t("chg.skipped", { files: ask.skipped.join(", ") })}</span>{/if}
       <span class="acts">
         <button class="mini" onclick={oncancel}>{t("common.cancel")}</button>
-        <button class="mini undo" onclick={onconfirm}>{t("chg.restore")}</button>
+        <button class="mini undo" disabled={cut} onclick={onconfirm}>{t("chg.restore")}</button>
       </span>
     </div>
   {/if}
@@ -189,7 +197,7 @@
       <span class="acts">
         <button class="mini" onclick={onactcancel}>{t("chg.cancel")} <span class="keys">Esc</span></button>
         {#if act.op === "restore"}
-          <button class="mini rm" onclick={onactdo}>{t("chg.discardBtn")}</button>
+          <button class="mini rm" disabled={cut} onclick={onactdo}>{t("chg.discardBtn")}</button>
         {:else}
           <button class="mini" disabled={!act.message.trim()} onclick={onactdo}>{simple ? t("chg.saveVer") : t("chg.commit")} <span class="keys">{keyText("Cmd+Enter")}</span></button>
         {/if}
@@ -207,7 +215,7 @@
       {#each files as f (f.path)}
         <details open={!simple && files.length <= 5}>
           <summary>
-            {#if fileKind(f.path)}<button class="path md-open" onclick={(e) => (e.preventDefault(), e.stopPropagation(), onmd(f.path))}>{f.path}</button>{:else}<span class="path">{f.path}</span>{/if}
+            {#if fileKind(f.path) && !host}<button class="path md-open" onclick={(e) => (e.preventDefault(), e.stopPropagation(), onmd(f.path))}>{f.path}</button>{:else}<span class="path">{f.path}</span>{/if}
             <span class="m"><span class="add">+{f.add}</span> <span class="del">−{f.del}</span></span>
             {#if simple}<span class="m view">▸ {t("chg.viewBody")}</span>{/if}
             <button class="mini" aria-haspopup="menu" aria-expanded={menu === f.path} aria-label={t("chg.fileMenu", { file: f.path })} onclick={(e) => (e.preventDefault(), e.stopPropagation(), (menu = menu === f.path ? "" : f.path))}>⋯</button>
@@ -215,8 +223,8 @@
               <span class="fmenu" role="menu">
                 <button role="menuitem" onclick={(e) => (e.preventDefault(), (menu = ""), copy(f.path, t("chg.pathCopied")))}>{t("chg.copyPath")}</button>
                 {#if turn == null}
-                  <button role="menuitem" onclick={(e) => (e.preventDefault(), (menu = ""), onact("commit", [f.path]))}>{simple ? t("chg.saveFile") : t("chg.commitFile")}</button>
-                  {#if !f.isNew}<button role="menuitem" class="dn" onclick={(e) => (e.preventDefault(), (menu = ""), onact("restore", [f.path]))}>{t("chg.discardFile")}</button>{/if}
+                  {#if !host}<button role="menuitem" onclick={(e) => (e.preventDefault(), (menu = ""), onact("commit", [f.path]))}>{simple ? t("chg.saveFile") : t("chg.commitFile")}</button>{/if}
+                  {#if !f.isNew && !cut}<button role="menuitem" class="dn" onclick={(e) => (e.preventDefault(), (menu = ""), onact("restore", [f.path]))}>{t("chg.discardFile")}</button>{/if}
                 {/if}
               </span>
             {/if}
@@ -232,7 +240,7 @@
           <summary><span class="path">{t("chg.untracked")}</span><span class="m">{diff.untracked.length}</span></summary>
           <div class="ulist">
             {#each diff.untracked as u (u)}
-              <div>{#if fileKind(u)}<button class="path md-open" onclick={() => onmd(u)}>{u}</button>{:else}<span class="path">{u}</span>{/if}<button class="mini" onclick={() => onact("commit", [u])}>{simple ? t("chg.saveVer") : t("chg.commit")}</button></div>
+              <div>{#if fileKind(u) && !host}<button class="path md-open" onclick={() => onmd(u)}>{u}</button>{:else}<span class="path">{u}</span>{/if}{#if !host}<button class="mini" onclick={() => onact("commit", [u])}>{simple ? t("chg.saveVer") : t("chg.commit")}</button>{/if}</div>
             {/each}
           </div>
         </details>
@@ -241,7 +249,9 @@
       {#if diff.diff}<button class="mini" onclick={() => copy(diff?.diff ?? "", t("chg.diffCopied"))}>{t("chg.copyDiff")}</button>{/if}
     {/if}
   </div>
-  {#if diff?.repo && turn == null && (files.length || diff.untracked?.length)}
+  {#if host}
+    <footer class="hfoot"><b>{t("chg.hostFootT")}</b><span class="m">{t("chg.hostFootS")}</span></footer>
+  {:else if diff?.repo && turn == null && (files.length || diff.untracked?.length)}
     <!-- FR-99 P5: the save action sits at the foot, away from the discard actions at the head of the turns and in the file menus -->
     {@const all = [...files.map((f) => f.path), ...(diff?.untracked ?? [])]}
     <footer>
@@ -407,6 +417,40 @@
   }
   footer .m {
     flex: 1;
+  }
+  footer.hfoot {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+  .hchip {
+    padding: 1px 7px;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .hnote {
+    margin: 10px 12px 0;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.4;
+  }
+  .hnote.warn {
+    color: var(--fg);
+    border: 1px solid var(--tx-amber);
+  }
+  /* the machine is unreachable: what was last read stays readable, but visibly stale */
+  .panel.cut .turns,
+  .panel.cut .body {
+    opacity: 0.55;
+  }
+  .mini:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
   .mini.go {
     border-color: var(--accent);
