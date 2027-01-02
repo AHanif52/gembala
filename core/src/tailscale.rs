@@ -81,11 +81,13 @@ fn view(v: &Value) -> Value {
         let path = if p["CurAddr"].as_str().is_some_and(|a| !a.is_empty()) { "direct" } else if p["Active"] == true { "relay" } else { "" };
         // seen + dns: FR-124 (3), the "add a machine" list (TECH 74.6)
         let dns = p["DNSName"].as_str().map(|d| d.trim_end_matches('.')).filter(|d| !d.is_empty());
-        json!({"name": name(p), "os": p["OS"], "ip": ip(p), "online": p["Online"], "path": path, "seen": p["LastSeen"], "dns": dns})
+        json!({"name": name(p), "os": p["OS"], "ip": ip(p), "online": p["Online"], "path": path, "seen": p["LastSeen"], "dns": dns, "exp": p["KeyExpiry"], "expired": p["Expired"] == true})
     }).collect();
     peers.sort_by_key(|p| (p["online"] != true, p["name"].as_str().unwrap_or_default().to_string()));
     peers.truncate(50);
-    json!({"state": state, "name": name(me), "ip": ip(me), "user": user["DisplayName"].as_str().or(user["LoginName"].as_str()), "peers": peers})
+    json!({"state": state, "name": name(me), "ip": ip(me), "user": user["DisplayName"].as_str().or(user["LoginName"].as_str()),
+        // FR-124 (7): no KeyExpiry = the key never runs out; `Expired` is only there once it has
+        "exp": me["KeyExpiry"], "expired": me["Expired"] == true, "peers": peers})
 }
 
 /// FR-124 (4), pen 146 "langsung, 18 ms": one `tailscale ping` per online peer, at most 8, side by side, 2 s each. The
@@ -192,6 +194,21 @@ mod tests {
         let d = &v["peers"][0];
         assert_eq!((d["dns"].as_str(), d["ip"].as_str()), (Some("devbox.x.ts.net"), Some("100.64.0.2")));
         assert_eq!((v["peers"][2]["dns"].clone(), v["peers"][2]["seen"].as_str()), (Value::Null, Some("2026-12-31T10:00:00Z")));
+    }
+
+    /// FR-124 (7), shapes as Tailscale 1.106 writes them: RFC 3339 UTC, and no `Expired` before the key has run out
+    #[test]
+    fn key_expiry_of_this_machine_and_its_peers() {
+        let v = view(&json!({"BackendState": "Running",
+            "Self": {"DNSName": "mac-kantor.x.ts.net.", "KeyExpiry": "2027-06-26T12:08:15Z"},
+            "Peer": {"a": {"DNSName": "a.x.ts.net.", "KeyExpiry": "2027-01-10T08:00:00Z", "Expired": true},
+                     "b": {"DNSName": "b.x.ts.net.", "KeyExpiry": "2027-01-10T08:00:00Z"},
+                     "c": {"DNSName": "c.x.ts.net."}}}));
+        let of = |n: &Value| (n["exp"].as_str().map(String::from), n["expired"].as_bool());
+        assert_eq!(of(&v), (Some("2027-06-26T12:08:15Z".into()), Some(false)));
+        let p: Vec<_> = v["peers"].as_array().unwrap().iter().map(of).collect();
+        let jan = Some("2027-01-10T08:00:00Z".to_string());
+        assert_eq!(p, [(jan.clone(), Some(true)), (jan, Some(false)), (None, Some(false))]);
     }
 
     /// The real Tailscale of this machine, read only: `env -i HOME=$HOME <test binary> --ignored live_status`
