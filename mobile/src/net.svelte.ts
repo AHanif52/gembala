@@ -9,7 +9,7 @@ export type Option = { key: string; label: string };
 /// `steps`: the agent's last steps above the dialog, newest last (pen A132 "Sebelum ini"; older daemons send none)
 export type Dialog = { ask?: string; question?: string; why?: string; steps?: string[]; options?: Option[]; password?: boolean } | null;
 /// `status: "asleep"` = a host's pane asleep (TECH 74.9): it has a `key`, `at` = since when, and no id, seq, last or dialog
-export type Pane = { id: number; key?: string; name: string; title: string; ws: string; agent: string | null; status: string; seq: number; at: number; last: string | null; structured: boolean; dialog: Dialog };
+export type Pane = { id: number; key?: string; name: string; title: string; ws: string; agent: string | null; status: string; said?: number; seq: number; at: number; last: string | null; structured: boolean; dialog: Dialog };
 export type State = { machine: string; boot: string; write: boolean; names: Record<string, string>; panes: Pane[] };
 export type Machine = { id: string; name: string; host: string };
 
