@@ -1646,7 +1646,7 @@ mod tests {
             pane_subs:Mutex::default(), audit:None, harness:Mutex::default(), tg:Mutex::default(),
             mobile: Mutex::default(),
             update:Mutex::default(), usage:Mutex::default(), models:Mutex::default(), report_shot:Mutex::default(), outbox_last:Mutex::default(),
-            asleep:Mutex::default(), host_panes_last:Mutex::default(), touch:Mutex::default(), shared:Mutex::default(), idle_sleep:AtomicU64::new(0), here:Mutex::default(), console:Mutex::default(),
+            asleep:Mutex::default(), host_panes_last:Mutex::default(), touch:Mutex::default(), shared:Mutex::default(), review:Default::default(), idle_sleep:AtomicU64::new(0), here:Mutex::default(), console:Mutex::default(),
         })
     }
 

@@ -178,6 +178,9 @@ pub(super) fn watch(st: Arc<State>) {
     loop {
         thread::sleep(Duration::from_secs(1));
         n += 1;
+        if review::take_changed(&st) {
+            ui_pane_event(&st, "review.changed", json!({}));
+        }
         let mut t = st.touch.lock().unwrap();
         let live = live(&st, &mut t);
         let on: HashSet<u64> = live.iter().map(|l| l.pane).collect();
@@ -295,6 +298,16 @@ fn show(st: &State, b: &mut Board, root: &str) {
 
 fn with_pane(f: &Value, pane: u64) -> bool {
     f["who"].as_array().is_some_and(|w| w.iter().any(|c| c["pane"] == pane))
+}
+
+/// FR-132: the files of this pane that others changed too, with the others' names
+pub(super) fn with(st: &State, me: u64) -> HashMap<String, Vec<String>> {
+    let all: Vec<Value> = st.shared.lock().unwrap().all.values().flatten().filter(|f| with_pane(f, me)).cloned().collect();
+    let panes = st.panes.lock().unwrap();
+    all.iter().map(|f| {
+        let names = f["who"].as_array().into_iter().flatten().filter_map(|c| c["pane"].as_u64().filter(|p| *p != me)).filter_map(|p| Some(panes.get(&p)?.name.lock().unwrap().clone()));
+        (f["path"].as_str().unwrap_or_default().to_string(), names.collect())
+    }).collect()
 }
 
 /// UI `files.shared {}`: everything shared now (a UI that just connected); `{pane}`: that pane's files with their diff.
