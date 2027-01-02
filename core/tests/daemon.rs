@@ -1627,6 +1627,48 @@ fn sigterm_menyimpan_log_layar() {
     assert!(log.contains("LOG-42"), "log tidak tersimpan: {log:?}");
 }
 
+/// A repo is never called "not a repo" because of something else: a program the shell's startup files run in another folder,
+/// a background job started elsewhere, or a git that doesn't answer in time.
+#[test]
+fn a_repo_stays_a_repo() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = std::env::temp_dir().join(format!("gbl-{}-repo-home", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (bin, repo, slow) = (base.join("bin"), base.join("repo"), base.join("slow"));
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    for f in [".zprofile", ".bash_profile"] {
+        std::fs::write(base.join(f), "/bin/sh -c 'cd /; sleep 3; :'\n").unwrap();
+    }
+    let real = std::process::Command::new("sh").args(["-c", "command -v git"]).output().unwrap();
+    std::fs::write(bin.join("git"), format!("#!/bin/sh\n[ -e '{}' ] && exec sleep 5\nexec {} \"$@\"\n", slow.display(), String::from_utf8_lossy(&real.stdout).trim())).unwrap();
+    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
+    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+
+    let path = PathBuf::from(format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+    let d = start_env("repo", 3600, &[("PATH", &path), ("HOME", &base)]);
+    let mut ui = Cli::ui(&d);
+    let pane = ui.call("pane.create", json!({"cwd": repo.display().to_string()}))["result"]["pane"].as_u64().unwrap();
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(2) {
+        let r = ui.call("git.file_preview", json!({"pane": pane, "paths": ["a.txt"]}));
+        assert_eq!(r["result"]["files"][0]["kind"], "new", "{r}");
+    }
+    // the job stays behind in `/`, the shell goes back to the repo
+    ui.call("pane.write", json!({"pane": pane, "data": B64.encode(format!("cd /; sleep 30 & cd '{}'; echo SIAP-$((6*7))\r", repo.display()))}));
+    ui.attach_until(pane, &["SIAP-42"]);
+    wait_until("the prompt", || ui.call("pane.info", json!({"pane": pane}))["result"]["cwd"].as_str().is_some_and(|c| c.ends_with("/repo")));
+    let r = ui.call("git.file_preview", json!({"pane": pane, "paths": ["a.txt"]}));
+    assert_eq!(r["result"]["files"][0]["kind"], "new", "{r}");
+
+    std::fs::write(&slow, "").unwrap();
+    let r = ui.call("git.file_preview", json!({"pane": pane, "paths": ["a.txt"]}));
+    assert_eq!(r["error"]["code"], "git_failed", "{r}");
+    assert_eq!(ui.call("git.diff", json!({"pane": pane}))["result"], json!({"repo": false, "reason": "git_failed"}));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// FR-58: shell panes emit OSC 133 block markers (C + base64 command, D + exit code); the user's ZDOTDIR comes back
 /// (zsh; bash has no ZDOTDIR, the hook files are read through `--rcfile`/`BASH_ENV` instead).
 #[test]

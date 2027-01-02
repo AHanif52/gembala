@@ -24,6 +24,12 @@ pub(crate) fn git_for(cwd: &Path, args: &[&str], limit: Duration) -> Option<Stri
     crate::profile::run_with_timeout(c, limit)
 }
 
+/// Top folder of the repo at `cwd`. No answer from git (too slow, or it can't be run) is not the same as "no repo here".
+pub(crate) fn toplevel(cwd: &Path) -> Result<String, &'static str> {
+    let out = git(cwd, &["rev-parse", "--show-toplevel"]).ok_or("git_failed")?;
+    Some(out.trim().to_string()).filter(|s| !s.is_empty()).ok_or("not_repo")
+}
+
 /// FR-131: changed and new files (paths from the root), or only those among `paths`. An ignored file is never listed.
 pub(crate) fn dirty(root: &Path, paths: &[&str]) -> Option<Vec<String>> {
     let mut args = vec!["--literal-pathspecs", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--"];
@@ -91,7 +97,7 @@ pub fn worktree_add(cwd: &Path, name: &str, dir: Option<&str>) -> Result<Value, 
     if !valid_name(name) {
         return Err("bad_name");
     }
-    let root = git(cwd, &["rev-parse", "--show-toplevel"]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).ok_or("not_repo")?;
+    let root = toplevel(cwd)?;
     if repo_runs_filters(cwd) {
         return Err("repo_filter");
     }
@@ -117,7 +123,7 @@ pub fn worktree_add(cwd: &Path, name: &str, dir: Option<&str>) -> Result<Value, 
 
 /// FR-133: toplevel of the repo at `cwd`, and the folder all its worktrees share (the key of a remembered choice)
 fn repo_of(cwd: &Path) -> Result<(std::path::PathBuf, String), &'static str> {
-    let line = |arg| git(cwd, &["rev-parse", arg]).map(|s| s.trim_end_matches('\n').to_string()).filter(|s| !s.is_empty()).ok_or("not_repo");
+    let line = |arg| git(cwd, &["rev-parse", arg]).ok_or("git_failed").and_then(|s| Some(s.trim_end_matches('\n').to_string()).filter(|s| !s.is_empty()).ok_or("not_repo"));
     let root = std::path::PathBuf::from(line("--show-toplevel")?);
     // relative to `cwd` unless git says otherwise; `join` keeps an absolute one
     let common = cwd.join(line("--git-common-dir")?).canonicalize().map_err(|_| "not_repo")?;
@@ -170,7 +176,7 @@ pub fn worktree_setup(cwd: &Path, name: &str, dir: Option<&str>, choice: Option<
 
 /// FR-71: remove an extra worktree (not the main repo). Changes present and no `force` = file list, nothing removed.
 pub fn worktree_remove(dir: &Path, force: bool) -> Result<Value, &'static str> {
-    let list = git(dir, &["worktree", "list", "--porcelain"]).ok_or("not_repo")?;
+    let list = git(dir, &["worktree", "list", "--porcelain"]).ok_or("git_failed")?;
     let trees: Vec<&str> = list.lines().filter_map(|l| l.strip_prefix("worktree ")).collect();
     let me = dir.canonicalize().map_err(|_| "io")?;
     let main = trees.first().ok_or("not_repo")?;
@@ -224,7 +230,7 @@ fn dirty_files(dir: &Path, porcelain: &str) -> Vec<Value> {
 /// FR-23: toplevel of `cwd` for a write action; refused when it isn't a repo, the repo runs filters (SEC-29), or a
 /// path isn't plain and relative to that toplevel (the panel only sends paths from its own diff).
 fn act_root(cwd: &Path, paths: &[String]) -> Result<std::path::PathBuf, &'static str> {
-    let root = git(cwd, &["rev-parse", "--show-toplevel"]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).ok_or("not_repo")?;
+    let root = toplevel(cwd)?;
     if repo_runs_filters(cwd) {
         return Err("repo_filter");
     }
@@ -344,8 +350,9 @@ pub(crate) fn repo_runs_filters(cwd: &Path) -> bool {
 
 /// `{repo:false}` when it isn't a repo; otherwise repo, branch, ahead/behind upstream, file and line counts.
 pub fn status(cwd: &Path) -> Value {
-    let Some(root) = git(cwd, &["rev-parse", "--show-toplevel"]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
-        return json!({"repo": false});
+    let root = match toplevel(cwd) {
+        Ok(r) => r,
+        Err(e) => return json!({"repo": false, "reason": e}),
     };
     if repo_runs_filters(cwd) {
         return json!({"repo": false, "reason": "repo_filter"});
@@ -381,13 +388,15 @@ pub fn changed(cwd: &Path) -> Vec<String> {
 
 /// Diff against HEAD (staged + unstaged) plus the list of new files; redacted (SEC-12) and capped at 200 KB.
 pub fn diff(cwd: &Path) -> Value {
-    if git(cwd, &["rev-parse", "--show-toplevel"]).is_none_or(|s| s.trim().is_empty()) {
-        return json!({"repo": false});
+    if let Err(e) = toplevel(cwd) {
+        return json!({"repo": false, "reason": e});
     }
     if repo_runs_filters(cwd) {
         return json!({"repo": false, "reason": "repo_filter"});
     }
-    let mut text = git(cwd, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "HEAD", "--"]).unwrap_or_default();
+    let Some(mut text) = git(cwd, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "HEAD", "--"]) else {
+        return json!({"repo": false, "reason": "git_failed"}); // not "no changes"
+    };
     let truncated = text.len() > MAX_DIFF;
     if truncated {
         let mut cut = MAX_DIFF;

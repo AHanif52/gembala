@@ -983,8 +983,8 @@ fn pane_cwd(st: &State, p: &Value) -> Option<PathBuf> {
         return Some(PathBuf::from(c));
     }
     let f = st.pane(&json!({"pane": p["from_pane"]})).ok()?;
-    let pid = pty::busy(&f.terminal().ok()?.master, f.terminal().ok()?.sid).map_or(f.terminal().ok()?.sid, |(pid, _)| pid);
-    pty::cwd_of(pid).or_else(|| pty::cwd_of(f.terminal().ok()?.sid))
+    f.terminal().ok()?;
+    f.cwd()
 }
 
 fn item(check: &str, ok: bool, blocking: bool, detail: impl ToString) -> Value {

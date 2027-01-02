@@ -229,11 +229,15 @@ struct Pane {
 }
 
 impl Pane {
+    /// Folder the pane is in: its program's, else its shell's. In a shell pane that program is the job in front, once
+    /// something was typed: before that it is one the shell's startup files run, and a job behind may sit anywhere.
+    // ponytail: in an agent pane a program of the startup files still counts, for as long as it runs
     fn cwd(&self) -> Option<PathBuf> {
         match &self.kind {
             PaneKind::Terminal(t) => {
-                let pid = pty::busy(&t.master, t.sid).map_or(t.sid, |(pid, _)| pid);
-                pty::cwd_of(pid).or_else(|| pty::cwd_of(t.sid))
+                let typed = self.typed_at.lock().unwrap().is_some();
+                let program = pty::busy(&t.master, t.sid).filter(|&(_, job)| self.agent != "shell" || (job && typed));
+                program.and_then(|(pid, _)| pty::cwd_of(pid)).or_else(|| pty::cwd_of(t.sid))
             }
             PaneKind::Structured(cc) => Some(cc.cwd.clone()),
         }
@@ -1160,11 +1164,11 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
             let me = p["pane"].as_u64().ok_or("bad_params")?;
             let pane = st.pane(p)?;
             let text = p["text"].as_str().ok_or("bad_params")?;
-            let pid = pty::busy(&pane.terminal()?.master, pane.terminal()?.sid).map_or(pane.terminal()?.sid, |(pid, _)| pid);
+            pane.terminal()?;
             let mut body = text.trim_end().to_string();
             for (kind, arg) in msg::ctx_tokens(text) {
                 let block = if kind == "file" {
-                    let cwd = pty::cwd_of(pid).or_else(|| pty::cwd_of(pane.terminal().ok()?.sid)).ok_or("io")?;
+                    let cwd = pane.cwd().ok_or("io")?;
                     msg::file_block(&cwd, arg).map(|mut b| {
                         for t in st.panes.lock().unwrap().values().filter_map(|x| x.token.lock().unwrap().clone()) {
                             b = b.replace(&t, "[disamarkan]");
@@ -1185,15 +1189,15 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
         // The preview names other panes working in the same repo, for the confirmation card's warning.
         "git.file_preview" | "git.file_restore" | "git.file_commit" => {
             let pane = st.pane(p)?;
-            let pid = pty::busy(&pane.terminal()?.master, pane.terminal()?.sid).map_or(pane.terminal()?.sid, |(pid, _)| pid);
-            let cwd = pty::cwd_of(pid).or_else(|| pty::cwd_of(pane.terminal().ok()?.sid)).ok_or("io")?;
+            pane.terminal()?;
+            let cwd = pane.cwd().ok_or("io")?;
             let paths: Vec<String> = p["paths"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
             match m {
                 "git.file_restore" => git::restore_file(&cwd, p["path"].as_str().unwrap_or_default()),
                 "git.file_commit" => Ok(git::commit_files(&cwd, &paths, p["message"].as_str().unwrap_or_default()).unwrap_or_else(|e| e.reply())),
                 _ => {
                     let files = git::file_kinds(&cwd, &paths)?;
-                    let root = git::git(&cwd, &["rev-parse", "--show-toplevel"]).and_then(|s| std::path::PathBuf::from(s.trim()).canonicalize().ok()).ok_or("not_repo")?;
+                    let root = std::path::PathBuf::from(git::toplevel(&cwd)?).canonicalize().map_err(|_| "io")?;
                     let me = p["pane"].as_u64().unwrap_or_default();
                     let others: Vec<String> = st.panes.lock().unwrap().iter().filter(|(k, _)| **k != me).filter_map(|(_, q)| {
                         let pid = pty::busy(&q.terminal().ok()?.master, q.terminal().ok()?.sid).map_or(q.terminal().ok()?.sid, |(pid, _)| pid);
@@ -2125,7 +2129,7 @@ The user reviews the change in Gembala's changes panel. When done, summarize the
                 // FR-61: session owned by another account: name for the label, id for Resume ("utama" = Utama)
                 "owner": pane.owner.lock().unwrap().as_ref().map(|o| if o.is_empty() { "Utama".into() } else { acct_label(st, o) }),
                 "owner_id": pane.owner.lock().unwrap().as_ref().map(|o| if o.is_empty() { "utama" } else { o.as_str() }.to_string()),
-                "cwd": pty::cwd_of(busy.map_or(pane.terminal()?.sid, |(pid, _)| pid)).or_else(|| pty::cwd_of(pane.terminal().ok()?.sid)),
+                "cwd": pane.cwd(),
             }))
         }
         "pane.kill" => {
@@ -2892,8 +2896,8 @@ fn ask_open(st: &State, me: u64, my_name: &str, my_ws: &str, target: &str, p: &V
         let panes = st.panes.lock().unwrap();
         let alive = panes.values().filter(|x| *x.helper_of.lock().unwrap() == Some(me)).count();
         let f = panes.get(&me).ok_or("not_a_pane")?;
-        let pid = pty::busy(&f.terminal()?.master, f.terminal()?.sid).map(|(pid, _)| pid).unwrap_or(f.terminal()?.sid);
-        let cwd = pty::cwd_of(pid).or_else(|| pty::cwd_of(f.terminal().ok()?.sid)).map(|c| c.to_string_lossy().into_owned()).unwrap_or_default();
+        f.terminal()?;
+        let cwd = f.cwd().map(|c| c.to_string_lossy().into_owned()).unwrap_or_default();
         (f.helper_of.lock().unwrap().is_some(), alive, cwd)
     };
     if helper {
@@ -4216,15 +4220,16 @@ fn turn_summary(text: &str) -> String {
 
 /// FR-70: turn start (working) and end (idle/done) = snapshot of the agent's working folder, in the queue
 fn turn_edge(st: &State, id: u64, pane: &Pane, prev: &str, status: &str) {
-    let Ok(terminal) = pane.terminal() else { return };
+    if pane.terminal().is_err() {
+        return;
+    }
     let busy = |s: &str| matches!(s, "working" | "blocked");
     let turns = pane.turns.clone();
     if status == "working" && !busy(prev) {
         if turns.lock().unwrap().off {
             return;
         }
-        let pid = pty::busy(&terminal.master, terminal.sid).map_or(terminal.sid, |(pid, _)| pid);
-        let Some(cwd) = pty::cwd_of(pid).or_else(|| pty::cwd_of(terminal.sid)) else { return };
+        let Some(cwd) = pane.cwd() else { return };
         snap::queue(move || {
             let Some(root) = snap::root_of(&cwd) else { return };
             if let Some((before, _)) = snap::take(&root) {

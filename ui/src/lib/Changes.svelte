@@ -34,7 +34,7 @@
     host?: string;
     cut?: boolean;
     status: any;
-    diff: { repo: boolean; diff?: string; truncated?: boolean; untracked?: string[] } | null;
+    diff: { repo: boolean; reason?: string; diff?: string; truncated?: boolean; untracked?: string[] } | null;
     width: number;
     onclose: () => void;
     onreload: () => void;
@@ -208,7 +208,7 @@
     {#if !diff}
       <p class="m">{t("common.loading")}</p>
     {:else if !diff.repo}
-      <p class="m">{t("err.not_repo")}</p>
+      <p class="m">{errText(diff.reason ?? "not_repo")}</p>
     {:else if !files.length && !diff.untracked?.length}
       <p class="m">{t("chg.none")}</p>
     {:else}
