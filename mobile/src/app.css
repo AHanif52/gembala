@@ -162,6 +162,7 @@ h2 {
   background: #fbbf24;
   color: #1a1300;
 }
+.btn.apart { margin-top: 12px; }
 .btn.no {
   border: 1px solid color-mix(in srgb, var(--red) 55%, transparent);
   color: var(--red);
@@ -268,4 +269,22 @@ input[role="switch"]:checked::before {
 }
 /* chat bubbles: a pane and a sleeping one */
 .me { align-self: flex-end; max-width: 82%; padding: 10px 14px; border-radius: 18px; background: var(--chip); }
-.me, .said { white-space: pre-wrap; overflow-wrap: anywhere; }
+.me, .said { overflow-wrap: anywhere; }
+.me { white-space: pre-wrap; }
+/* two answers in a row: a line tells them apart */
+.said + .said { border-top: 1px solid var(--line); padding-top: 14px; }
+/* an answer's Markdown (md.ts) */
+.said > * { margin: 0 0 10px; }
+.said > :last-child { margin-bottom: 0; }
+.said :is(h1, h2, h3, h4, h5, h6) { margin-top: 0; font-size: 16px; font-weight: 600; line-height: 1.4; }
+.said :is(ul, ol) { padding-left: 22px; }
+.said li + li, .said li > :is(ul, ol) { margin: 4px 0 0; }
+.said li p { margin: 0; }
+.said :is(code, pre) { border-radius: 6px; background: var(--chip); font-family: "JetBrains Mono", "Roboto Mono", monospace; font-size: 0.86em; }
+.said code { padding: 1px 5px; }
+.said pre { padding: 10px 12px; overflow-x: auto; overflow-wrap: normal; }
+.said pre code { padding: 0; background: none; font-size: inherit; }
+.said blockquote { padding-left: 12px; border-left: 3px solid var(--line); color: var(--mute); }
+.said table { display: block; overflow-x: auto; border-collapse: collapse; overflow-wrap: normal; font-size: 14px; }
+.said :is(th, td) { padding: 6px 10px; border: 1px solid var(--line); text-align: left; }
+.said hr { border: 0; border-top: 1px solid var(--line); }

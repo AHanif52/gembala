@@ -5,6 +5,7 @@ import { cleanTitle, mentionLabel } from "./label.ts";
 
 test("judul agent jadi label", () => {
   assert.equal(cleanTitle("✳ Fix login redirect"), "Fix login redirect");
+  assert.equal(cleanTitle("◐ Fix login redirect"), "Fix login redirect");
   assert.equal(cleanTitle("π > Test Gov KAI Straight tier approval", "reimbursement_backbone"), "Test Gov KAI Straight tier approval");
   assert.equal(cleanTitle("OC | Refactor auth"), "Refactor auth");
   assert.equal(cleanTitle("⌘ Fix auth"), "Fix auth");
