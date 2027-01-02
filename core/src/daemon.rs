@@ -879,6 +879,12 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
             reply(&tx, id, structured::detach(&st, p, conn));
             continue;
         }
+        // FR-133: measuring or copying a big folder takes seconds to minutes; typing on this connection must not wait for it
+        if matches!(method, "git.worktree_plan" | "git.worktree_setup") {
+            let (st, tx, id, method, p) = (st.clone(), tx.clone(), id.clone(), method.to_string(), p.clone());
+            thread::spawn(move || reply(&tx, &id, ui_method(&st, peer, &method, &p)));
+            continue;
+        }
         let r = ui_method(&st, peer, method, p);
         if method == "pane.write" && st.headless && r.is_ok() {
             console::typed(&st, p); // FR-127: whoever typed last decides the pane's size

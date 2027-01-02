@@ -648,6 +648,40 @@ fn fr133_worktree_setup() {
     assert!(out.contains(r#"{"error":{"code":"not_allowed"},"id":2}"#) && out.contains(r#"{"error":{"code":"not_allowed"},"id":3}"#), "{out}");
 }
 
+/// FR-133: a slow plan or setup holds up nothing else on the app's one connection (every keystroke goes over it).
+#[test]
+fn fr133_a_slow_repo_does_not_hold_the_connection() {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = std::env::temp_dir().join(format!("gbl-{}-wtslow-bin", std::process::id()));
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = std::env::var("PATH").unwrap_or_default();
+    std::fs::write(bin.join("git"), format!("#!/bin/sh\nsleep 0.7\nPATH='{path}' exec git \"$@\"\n")).unwrap();
+    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let d = start_env("wtslow", 3600, &[("PATH", &PathBuf::from(format!("{}:{path}", bin.display())))]);
+    let repo = d.dir.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    for args in [&["init", "-q"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "a"]] {
+        assert!(Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap().status.success());
+    }
+    let mut ui = Cli::ui(&d);
+    let pane = ui.call("pane.create", json!({"cwd": repo.to_str().unwrap()}))["result"]["pane"].as_u64().unwrap();
+    for (id, method, params) in [(9001, "git.worktree_plan", json!({"pane": pane})), (9002, "git.worktree_setup", json!({"pane": pane, "name": "a"}))] {
+        writeln!(ui.w, "{}", json!({"id": id, "method": method, "params": params})).unwrap();
+        ui.events.clear();
+        assert!(ui.call("pane.write", json!({"pane": pane, "data": ""}))["error"].is_null());
+        assert!(!ui.events.iter().any(|e| e["id"] == id), "{method} was answered first");
+        let r = loop {
+            let v = ui.recv();
+            assert!(!v.is_null(), "{method} never answered");
+            if v["id"] == id {
+                break v;
+            }
+        };
+        assert!(r["error"].is_null(), "{r}");
+    }
+    let _ = std::fs::remove_dir_all(bin);
+}
+
 /// FR-38 process name for the close confirmation; FR-50 stop: TERM first, KILL after 3 seconds, shell stays.
 #[test]
 fn info_dan_hentikan_proses() {

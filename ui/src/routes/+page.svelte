@@ -781,7 +781,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const p = startProfiles[wt.prof];
     const { plan, wi, name } = wt;
     Object.assign(wt, { busy: true, err: "" });
-    const choice = plan ? { copy: plan.files.filter((f) => f.on).map((f) => f.path), cmd: plan.cmd, remember: plan.keep } : { copy: [], cmd: "" };
+    const choice = plan ? { copy: plan.files.filter((f) => f.on).map((f) => f.path), cmd: plan.cmd, remember: plan.keep } : {}; // not listed yet: what is remembered, as for a helper
     const r = await makeWorktree({ pane: wt.pane, name: name.trim(), dir: wt.dirSet ? wt.dir : undefined, ...choice });
     if (r.error) return void (wt && Object.assign(wt, { busy: false, err: tOr(`wt.err.${r.error}`, errText(r.error, r.args)) }));
     wt = null;

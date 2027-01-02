@@ -182,6 +182,9 @@ pub fn remember(repo: &str, choice: Option<&Saved>) -> Result<(), &'static str> 
 }
 
 fn remember_in(file: &Path, repo: &str, choice: Option<&Saved>) -> Result<(), &'static str> {
+    // two setups can end together: each rewrites the whole file
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock();
     let text = match fs::read_to_string(file) {
         Ok(t) => t,
         Err(e) if e.kind() == io::ErrorKind::NotFound && choice.is_none() => return Ok(()),
