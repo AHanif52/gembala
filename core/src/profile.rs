@@ -234,7 +234,8 @@ pub struct Hooks {
 
 /// FR-4: agent hook event → pane status. `None` = the event doesn't change the status.
 /// `payload` = stdin (Claude) or the last argument (Codex); only used to tell "needs permission" apart,
-/// its content isn't passed to the daemon (SEC-33), except the last message of a Codex turn for the auto reply (FR-66).
+/// its content isn't passed to the daemon (SEC-33), except the last message of a Codex turn for the auto reply (FR-66)
+/// and the user's own words for the phone's chat (`hook_prompts`).
 /// Codex TUI names a new thread with a side turn on its own thread (`last-assistant-message` = `{"title":"…"}`),
 /// reported through `notify` like a real turn, often before the real one ends. It isn't the pane's turn: not done,
 /// not a reply (FR-66), not the session to resume (FR-68). Recognised by Codex's title prompt; `thread-id` can't
@@ -287,6 +288,18 @@ pub fn hook_last(agent: &str, payload: &str) -> Option<String> {
         _ => None,
     };
     text.map(|t| t.chars().take(4000).collect::<String>()).filter(|t| !t.trim().is_empty())
+}
+
+/// TECH 87.4: what the user asked in this turn, for the phone's chat: Claude's prompt hook has it at the start, Codex's
+/// notify at the end. Oh My Pi, OpenCode and Command Code don't pass it to their hooks here. The daemon keeps it only
+/// while the door for phones is open, in memory, with secrets masked.
+pub fn hook_prompts(agent: &str, event: &str, payload: &Value) -> Vec<String> {
+    let texts = match (agent, event) {
+        ("claude", "prompt") => vec![payload["prompt"].as_str()],
+        ("codex", "notify") => payload["input-messages"].as_array().into_iter().flatten().map(Value::as_str).collect(),
+        _ => vec![],
+    };
+    texts.into_iter().flatten().filter(|t| !t.trim().is_empty()).map(|t| t.chars().take(4000).collect()).collect()
 }
 
 fn claude_permission(payload: &str) -> bool {

@@ -8,8 +8,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
 
-    <!-- TECH 79.9: "Open Tailscale" may look up that one app -->
-    <queries><package android:name="com.tailscale.ipn" /></queries>
+    <!-- TECH 79.9: "Open Tailscale" may look up that one app; TECH 87.3: without the second, Android says there is no
+         camera app and the file picker opens instead -->
+    <queries>
+        <package android:name="com.tailscale.ipn" />
+        <intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>
+    </queries>
 
     <!-- a phone without a camera can still paste the link -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />

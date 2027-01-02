@@ -7,6 +7,7 @@ use super::*;
 use crate::tailscale;
 use gembala_link as link;
 use std::collections::VecDeque;
+use std::os::unix::fs::OpenOptionsExt;
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -32,6 +33,10 @@ const REQ_MAX: usize = 32 * 1024;
 const QUIET: Duration = Duration::from_secs(45);
 const TICK: Duration = Duration::from_millis(500);
 const LOG_MAX: usize = 60;
+/// TECH 87.3: photos per message, bytes per photo after the phone made it smaller, and how long the next part may take
+const PHOTOS_MAX: usize = 4;
+const PHOTO_MAX: usize = 2 << 20;
+const PHOTO_WAIT: Duration = Duration::from_secs(60);
 /// TECH 79.8: what a phone may ask to be told about
 const NOTICES: [&str; 4] = ["blocked", "ask", "done", "limit"];
 /// a connection that only waits for notices pings every 4 minutes
@@ -76,6 +81,29 @@ struct Live {
     notify: Vec<&'static str>,
 }
 
+/// TECH 87.3: a photo on its way from a phone, in the paste folder. Its file goes with it unless a message used it.
+struct Photo {
+    phone: String,
+    conn: u64,
+    /// the phone's own number for it: worth nothing for another phone
+    id: u64,
+    path: PathBuf,
+    /// `None` = all of it is here
+    file: Option<fs::File>,
+    next: u64,
+    size: usize,
+    at: Instant,
+    used: bool,
+}
+
+impl Drop for Photo {
+    fn drop(&mut self) {
+        if !self.used {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Door {
     on: bool,
@@ -107,6 +135,8 @@ pub(super) struct Door {
     log: HashMap<u64, VecDeque<Value>>,
     /// the same for panes asleep on a host, by history key: pen A313 shows it, and a woken pane gets it back
     slept: HashMap<String, VecDeque<Value>>,
+    /// not in a message yet
+    photos: Vec<Photo>,
 }
 
 fn dropped(l: &[(String, u64, u64)]) -> Value {
@@ -159,6 +189,7 @@ impl Door {
             p.close();
         }
         self.invite = None;
+        self.photos.clear();
     }
 
     fn admit(&mut self, conn: u64, sock: TcpStream) {
@@ -192,6 +223,7 @@ impl Door {
         };
         let (gone, kept): (Vec<Phone>, Vec<Phone>) = self.phones.drain(..).partition(old);
         self.phones = kept;
+        self.photos.retain(|f| !gone.iter().any(|p| p.id == f.phone));
         self.untold.extend(gone.iter().map(|p| p.name.clone()));
         self.dropped.extend(gone.iter().map(|p| (p.name.clone(), p.seen, now)));
         let over = self.dropped.len().saturating_sub(DROPPED_MAX);
@@ -205,6 +237,7 @@ impl Door {
     }
 
     fn drop_phone(&mut self, id: &str) {
+        self.photos.retain(|f| f.phone != id);
         self.live.retain(|l| {
             let mine = l.phone == id;
             if mine {
@@ -224,12 +257,95 @@ impl Door {
         self.open.is_some()
     }
 
-    fn note(&mut self, pane: u64, who: &str, text: &str) {
+    fn note(&mut self, pane: u64, who: &str, text: &str) -> &mut Value {
         let q = self.log.entry(pane).or_default();
-        q.push_back(json!({"who": who, "text": text, "at": history::now()}));
-        if q.len() > LOG_MAX {
+        if q.len() >= LOG_MAX {
             q.pop_front();
         }
+        q.push_back(json!({"who": who, "text": text, "at": history::now()}));
+        q.back_mut().unwrap()
+    }
+
+    /// One part of a photo. The right is checked under the same lock as the write, so a phone taken off in between
+    /// leaves nothing behind.
+    fn photo(&mut self, conn: u64, dir: &Path, p: &Value) -> Result<(), &'static str> {
+        if !self.may_write(conn) {
+            return Err("view_only");
+        }
+        let phone = self.live.iter().find(|l| l.conn == conn).ok_or("offline")?.phone.clone();
+        let (Some(id), Some(part)) = (p["id"].as_u64(), p["part"].as_u64()) else { return Err("bad_params") };
+        // one unfinished photo per connection: a part out of its order, or of another photo, ends it
+        self.photos.retain(|f| f.file.is_none() || f.conn != conn || (part > 0 && f.id == id && f.next == part));
+        let data = p["data"].as_str().and_then(|t| B64.decode(t).ok()).ok_or("bad_params")?;
+        let mut f = if part == 0 {
+            if !data.starts_with(&[0xff, 0xd8, 0xff]) {
+                return Err("photo_type");
+            }
+            // the same number again is the phone's second try; photos it never used make room, oldest first
+            self.photos.retain(|f| f.phone != phone || f.id != id);
+            while self.photos.iter().filter(|f| f.phone == phone && f.file.is_none()).count() >= PHOTOS_MAX {
+                let i = self.photos.iter().position(|f| f.phone == phone && f.file.is_none()).unwrap();
+                self.photos.remove(i);
+            }
+            crate::rundir::ensure_private_dir(dir).map_err(|_| "io")?;
+            let path = dir.join(format!("{}.jpg", &new_secret().map_err(|_| "io")?[..24]));
+            let file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).map_err(|_| "io")?;
+            Photo { phone, conn, id, path, file: Some(file), next: 0, size: 0, at: Instant::now(), used: false }
+        } else {
+            let i = self.photos.iter().position(|f| f.conn == conn && f.id == id && f.file.is_some()).ok_or("photo_gone")?;
+            self.photos.remove(i)
+        };
+        // from here an error drops `f`, and its file with it
+        f.size += data.len();
+        if f.size > PHOTO_MAX {
+            return Err("photo_big");
+        }
+        f.file.as_mut().ok_or("io")?.write_all(&data).map_err(|_| "io")?;
+        f.next += 1;
+        f.at = Instant::now();
+        if p["last"] == true {
+            f.file = None;
+        }
+        self.photos.push(f);
+        Ok(())
+    }
+
+    /// The photos a message names, taken off the list: whatever becomes of the message, they are not offered again
+    fn take_photos(&mut self, conn: u64, ids: &Value) -> Result<Vec<Photo>, &'static str> {
+        let ids: Vec<u64> = ids.as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+        if ids.len() > PHOTOS_MAX {
+            return Err("photo_many");
+        }
+        let phone = self.live.iter().find(|l| l.conn == conn).ok_or("offline")?.phone.clone();
+        let mut out = vec![];
+        for id in ids {
+            let i = self.photos.iter().position(|f| f.phone == phone && f.id == id && f.file.is_none()).ok_or("photo_gone")?;
+            out.push(self.photos.remove(i));
+        }
+        Ok(out)
+    }
+
+    /// TECH 87.4: what the agent's own hook says it was asked. A phone's message comes by here too and is there already.
+    fn prompt(&mut self, pane: u64, text: &str, telegram: Option<&str>) {
+        let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let text = text.strip_prefix("[Gembala · from user]\n").unwrap_or(text).trim();
+        // other agents' messages and the agent's own notices to itself are not the user's words
+        if self.open.is_none() || self.phones.is_empty() || text.is_empty() || text.starts_with("[Gembala · ") || text.starts_with("<task-notification>") {
+            return;
+        }
+        let t = flat(text);
+        // an agent shows an attached file in its own way ("[Image #1]"), so with photos only the start has to match
+        let same = |r: &Value| {
+            let own = flat(r["text"].as_str().unwrap_or_default());
+            own == t || (r["photos"].is_u64() && t.starts_with(&own))
+        };
+        if let Some(r) = self.log.entry(pane).or_default().iter_mut().find(|r| r["who"] == "me" && r["from"].is_null() && r["heard"].is_null() && same(r)) {
+            r["heard"] = json!(true);
+            return;
+        }
+        let from = if telegram.is_some_and(|m| t.starts_with(&flat(m))) { "telegram" } else { "mac" };
+        let text: String = text.chars().take(4000).collect();
+        self.note(pane, "me", &git::redact(&telegram::mask_secrets(&text)))["from"] = json!(from);
     }
 }
 
@@ -373,6 +489,7 @@ fn open(st: &Arc<State>) -> Result<(), &'static str> {
                     let n = d.live.len();
                     d.live.retain(|l| l.conn != conn);
                     d.guests.retain(|g| g.0 != conn);
+                    d.photos.retain(|f| f.conn != conn || f.file.is_none());
                     let waiting = d.pending.as_ref().is_some_and(|p| p.conn == conn);
                     if waiting {
                         d.pending = None;
@@ -809,6 +926,7 @@ fn feed(st: &State, conn: u64, out: &Out, watch: &AtomicU64, id_l: bool) {
     let (mut last, mut last_screen) = (Value::Null, (0, String::new()));
     let mut n = 0u32;
     while signed_in(st, conn) {
+        st.mobile.lock().unwrap().photos.retain(|f| f.file.is_none() || f.at.elapsed() < PHOTO_WAIT);
         let mut ok = true;
         if n.is_multiple_of(2) {
             let now = state(st, conn, id_l);
@@ -911,6 +1029,10 @@ fn request(st: &Arc<State>, conn: u64, phone: &str, m: &str, p: &Value) -> Res {
         "options" => return options(st),
         // FR-123 (pen 150, 167): RAM, disk, CPU counters and each pane's RAM, the same read the app's System page uses
         "stats" => return ui("host.stats", json!({})),
+        "photo" => {
+            let dir = paste(st).ok_or("io")?;
+            return st.mobile.lock().unwrap().photo(conn, &dir, p).map(|()| json!({}));
+        }
         "send" | "key" | "answer" | "turn_restore" | "start" | "wake" => {}
         _ => return Err("not_allowed"),
     }
@@ -930,13 +1052,35 @@ fn request(st: &Arc<State>, conn: u64, phone: &str, m: &str, p: &Value) -> Res {
     match m {
         "send" => {
             let text = p["text"].as_str().ok_or("bad_params")?;
+            // refused or failed from here on = their files go; the phone still has the photos
+            let mut photos = st.mobile.lock().unwrap().take_photos(conn, &p["photos"])?;
+            let full = std::iter::once(text.trim().to_string()).chain(photos.iter().map(|f| f.path.to_string_lossy().into_owned())).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
+            let text = if photos.is_empty() { text } else { &full };
             if pane.terminal().is_err() {
                 let body = msg::sanitize(text)?;
                 structured::run(st, &json!({"pane": id, "requestId": new_secret().map_err(|_| "io")?, "prompt": body.trim()}))?;
+                photos.iter_mut().for_each(|f| f.used = true);
             } else {
                 let bytes = telegram::typed_code(&pane, text)?;
-                write_unblocked(st, id, &pane, &bytes)?;
-                st.mobile.lock().unwrap().note(id, "me", text.trim());
+                if photos.is_empty() {
+                    write_unblocked(st, id, &pane, &bytes)?;
+                } else {
+                    // as for a file from Telegram: the agent looks at the path first, an Enter right behind it gets lost
+                    write_unblocked(st, id, &pane, bytes.strip_suffix(b"\r").unwrap_or(&bytes))?;
+                    photos.iter_mut().for_each(|f| f.used = true);
+                    thread::sleep(Duration::from_millis(1500));
+                }
+                {
+                    let mut d = st.mobile.lock().unwrap();
+                    let row = d.note(id, "me", p["text"].as_str().unwrap_or_default().trim());
+                    if !photos.is_empty() {
+                        row["photos"] = json!(photos.len());
+                    }
+                }
+                if !photos.is_empty() {
+                    // a permission dialog that came up meanwhile keeps its Enter; the words wait in the agent's box
+                    let _ = write_unblocked(st, id, &pane, b"\r");
+                }
             }
             audit(st, phone, &pane, "mobile", text);
             Ok(json!({}))
@@ -977,6 +1121,30 @@ fn request(st: &Arc<State>, conn: u64, phone: &str, m: &str, p: &Value) -> Res {
             audit(st, phone, &pane, "mobile_restore", &p["i"].to_string());
             Ok(r)
         }
+    }
+}
+
+/// The folder pasted images and files from Telegram go to (SEC-34)
+fn paste(st: &State) -> Option<PathBuf> {
+    Some(Path::new(&st.pane_sock).parent()?.join("paste"))
+}
+
+/// SEC-34: 24 hours and a file in the paste folder goes. The app does this when it opens; a host has no app.
+pub(super) fn sweep_paste(st: &State) {
+    st.mobile.lock().unwrap().photos.retain(|f| f.file.is_none() || f.at.elapsed() < PHOTO_WAIT);
+    for e in paste(st).and_then(|d| fs::read_dir(d).ok()).into_iter().flatten().flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 24 * 3600);
+        if old {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+}
+
+/// The agent's prompt hook, before the status changes: the phone reads the chat again on that change
+pub(super) fn on_prompt(st: &State, id: u64, pane: &Pane, texts: &Value) {
+    let telegram = pane.tg_text.lock().unwrap().clone();
+    for t in texts.as_array().into_iter().flatten().filter_map(Value::as_str) {
+        st.mobile.lock().unwrap().prompt(id, t, telegram.as_deref());
     }
 }
 
@@ -1292,6 +1460,27 @@ fn audit(st: &State, phone: &str, pane: &Pane, kind: &str, body: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_typed_at_the_computer_reach_the_chat_once() {
+        let mut d = Door { open: Some(Arc::new(AtomicBool::new(false))), ..Default::default() };
+        d.prompt(1, "tanpa HP", None);
+        assert!(d.log.is_empty(), "no phone, nothing kept");
+        d.phones.push(Phone { id: "a".into(), name: "a".into(), key: "a".into(), since: 1, seen: 1, write: true });
+        d.note(1, "me", "jalanin\ntesnya");
+        d.note(1, "me", "ini layarnya")["photos"] = json!(2);
+        d.prompt(1, "jalanin tesnya", None); // the phone's own, back through the hook
+        d.prompt(1, "[Gembala · from user]\nini layarnya [Image #1] [Image #2]", None);
+        d.prompt(1, "jalanin tesnya", None); // the same words again, typed this time
+        d.prompt(1, "dari tele", Some("dari tele"));
+        d.prompt(1, "[Gembala · from codex-1 · msg_1]\nhalo", None);
+        d.prompt(1, "<task-notification>x", None);
+        let got: Vec<_> = d.log[&1].iter().map(|r| (r["text"].as_str().unwrap(), r["from"].as_str())).collect();
+        assert_eq!(got, [("jalanin\ntesnya", None), ("ini layarnya", None), ("jalanin tesnya", Some("mac")), ("dari tele", Some("telegram"))]);
+        d.open = None;
+        d.prompt(2, "pintu tutup", None);
+        assert!(!d.log.contains_key(&2));
+    }
 
     #[test]
     fn door_file_round_trip() {
