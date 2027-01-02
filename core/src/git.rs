@@ -67,12 +67,19 @@ fn repo_of(cwd: &Path) -> Result<(std::path::PathBuf, String), &'static str> {
     Ok((root, common.to_string_lossy().into_owned()))
 }
 
+/// The remembered choice, without the files that are gone by now
+fn saved_choice(root: &Path, common: &str) -> Option<crate::wtsetup::Saved> {
+    let mut s = crate::wtsetup::saved(common)?;
+    s.copy.retain(|p| root.join(p).symlink_metadata().is_ok());
+    Some(s)
+}
+
 /// FR-133: what a new worktree of this repo would lack, and the choice remembered for it
 pub fn worktree_plan(cwd: &Path) -> Result<Value, &'static str> {
     let (root, common) = repo_of(cwd)?;
     let listed = git_for(&root, &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], Duration::from_secs(10)).unwrap_or_default();
     let mut r = crate::wtsetup::files(&root, &listed);
-    r["saved"] = crate::wtsetup::saved(&common).map_or(Value::Null, |s| json!({"copy": s.copy, "cmd": s.cmd}));
+    r["saved"] = saved_choice(&root, &common).map_or(Value::Null, |s| json!({"copy": s.copy, "cmd": s.cmd}));
     Ok(r)
 }
 
@@ -85,7 +92,7 @@ pub fn worktree_setup(cwd: &Path, name: &str, dir: Option<&str>, choice: Option<
     if choice.as_ref().is_some_and(|c| !wtsetup::cmd_ok(&c.cmd)) {
         return Err("bad_cmd");
     }
-    let c = choice.or_else(|| wtsetup::saved(&common)).unwrap_or_default();
+    let c = choice.or_else(|| saved_choice(&root, &common)).unwrap_or_default();
     let t = std::time::Instant::now();
     let mut r = worktree_add(cwd, name, dir)?;
     r["add_ms"] = json!(t.elapsed().as_millis() as u64);

@@ -635,6 +635,9 @@ fn fr133_worktree_setup() {
     assert!(d.dir.join("cfg/worktree.toml").exists());
     let r = ui.call("git.worktree_setup", json!({"pane": pane, "name": "tiga"}));
     assert!(dir(&r).join(".env").exists() && r["result"]["cmd"] == "npm ci", "a helper uses what was remembered: {r}");
+    std::fs::remove_file(repo.join(".env")).unwrap();
+    let r = ui.call("git.worktree_setup", json!({"pane": pane, "name": "hilang"}));
+    assert!(r["result"]["failed"].is_null() && r["result"]["copy"] == json!([]), "a remembered file that is gone is skipped: {r}");
     let r = ui.call("git.worktree_setup", json!({"pane": pane, "name": "empat", "copy": [], "cmd": "", "remember": false}));
     assert!(!dir(&r).join(".env").exists() && ui.call("git.worktree_plan", json!({"pane": pane}))["result"]["saved"].is_null(), "{r}");
     assert!(ui.call("git.worktree_setup", json!({"pane": pane, "name": "lima", "copy": [5]}))["error"].to_string().contains("bad_params"));
