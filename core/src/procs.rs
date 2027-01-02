@@ -19,24 +19,37 @@ impl Proc {
     }
 }
 
-/// Memory (bytes) and CPU time (ms) of everything under each root (a pane's shell pid, which is also its session id).
+/// Every process under a root (a pane's shell pid, which is also its session id), with that root.
 /// The parent is followed too: a tool that starts a session of its own (Claude Code's Bash) still belongs to its pane.
-pub fn by_root(procs: &[Proc], roots: &[i32]) -> HashMap<i32, (u64, u64)> {
+fn under<'a>(procs: &'a [Proc], roots: &'a [i32]) -> impl Iterator<Item = (&'a Proc, i32)> {
     let of: HashMap<i32, &Proc> = procs.iter().map(|p| (p.pid, p)).collect();
-    let mut out: HashMap<i32, (u64, u64)> = roots.iter().map(|r| (*r, (0, 0))).collect();
-    for p in procs {
+    procs.iter().filter_map(move |p| {
         let mut at = Some(p);
         for _ in 0..64 {
-            let Some(q) = at else { break };
-            if let Some(sum) = [q.pid, q.sid].iter().find(|id| roots.contains(id)).and_then(|id| out.get_mut(id)) {
-                sum.0 += p.rss;
-                sum.1 += p.cpu;
-                break;
+            let q = at?;
+            if let Some(root) = [q.pid, q.sid].into_iter().find(|id| roots.contains(id)) {
+                return Some((p, root));
             }
             at = of.get(&q.ppid).copied().filter(|n| n.pid != q.pid);
         }
+        None
+    })
+}
+
+/// Memory (bytes) and CPU time (ms) of everything under each root
+pub fn by_root(procs: &[Proc], roots: &[i32]) -> HashMap<i32, (u64, u64)> {
+    let mut out: HashMap<i32, (u64, u64)> = roots.iter().map(|r| (*r, (0, 0))).collect();
+    for (p, root) in under(procs, roots) {
+        let sum = out.entry(root).or_default();
+        sum.0 += p.rss;
+        sum.1 += p.cpu;
     }
     out
+}
+
+/// pid and root of every process under `roots`
+pub fn owners(procs: &[Proc], roots: &[i32]) -> HashMap<i32, i32> {
+    under(procs, roots).map(|(p, root)| (p.pid, root)).collect()
 }
 
 /// one process without its children (the daemon itself: its children are the panes)
@@ -145,6 +158,8 @@ mod tests {
         assert_eq!(sum[&10], (15, 150));
         assert_eq!(sum[&20], (16, 160));
         assert_eq!(sum[&99], (0, 0), "a pane whose process is gone");
+        let own = owners(&all, &[10, 20, 99]);
+        assert_eq!((own.get(&12), own.get(&13), own.get(&20), own.get(&9), own.len()), (Some(&10), Some(&10), Some(&20), None, 5));
     }
 
     #[test]
