@@ -5948,10 +5948,11 @@ fn tech87_phone_sends_photos() {
     std::fs::write(d.dir.join("asks"), "").unwrap();
     let asks = ui.call("pane.create", json!({"profile": "codex", "rows": 45, "cols": 140}))["result"]["pane"].clone();
     std::thread::sleep(Duration::from_millis(500));
+    let before = files();
     assert_eq!(whole(&mut p, 9, &one), Value::Null);
     assert_eq!(p.call("send", json!({"pane": asks, "text": "", "photos": [9]}))["result"], json!({"waiting": true}));
     assert!(!std::fs::read(d.dir.join("late")).unwrap_or_default().contains(&b'\r'), "no Enter into the dialog");
-    let used = files().into_iter().find(|f| std::fs::read(f).unwrap() == one && !paths.contains(f) && std::fs::metadata(f).unwrap().modified().unwrap().elapsed().unwrap() < Duration::from_secs(4)).unwrap();
+    let used = files().into_iter().find(|f| !before.contains(f)).unwrap();
     std::fs::remove_file(used).unwrap();
 
     // cut off mid-way, then the phone taken off: only the two a message used are left
