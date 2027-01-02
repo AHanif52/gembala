@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { openUrl } from "@tauri-apps/plugin-opener";
   import { cancel, Format, requestPermissions, scan } from "@tauri-apps/plugin-barcode-scanner";
@@ -9,7 +9,8 @@
   import { call, cancelPair, confirm, forget, lastSeen, net, open, pair, phoneName, start, type Pane } from "./net.svelte";
   import { ago, clock, err, id as indo, t } from "./text";
   import { setTheme, theme, type Theme } from "./theme";
-  import { answer } from "./answer";
+  import { answer, confirm as unlock, confirmIfLocked, hasLock } from "./answer";
+  import { AFTER, due } from "./lock";
   import { quickOf } from "./quick";
   import { closeOnBack } from "./back";
   import { gbTotal, gbUsed, loadOf, mb, parts, upFor, type Load, type MachineStats } from "./mesin";
@@ -48,6 +49,42 @@
     document.addEventListener("visibilitychange", readNotify);
     return () => (window.removeEventListener("focus", readNotify), document.removeEventListener("visibilitychange", readNotify));
   });
+  // TECH 85.2, pen A325: too long in the background, or closed there, and the phone's lock comes first. Only the view is
+  // covered: the connection goes on, and a half-written message is still there.
+  const away = () => +(localStorage.getItem("away") ?? 0);
+  let after = $state(((n) => (AFTER.includes(n) ? n : 5))(+(localStorage.getItem("lock_after") ?? 5)));
+  let secure = $state<boolean | null>(null);
+  let locked = $state(due(away(), untrack(() => after), Date.now()));
+  let asking = $state(false);
+  const setAfter = (n: number) => ((after = n), localStorage.setItem("lock_after", String(n)));
+  $effect(() => {
+    const look = () => void hasLock().then((v) => ((secure = v), v === false && (locked = false)));
+    const turn = () => {
+      // while locked the time stays, so closing the app does not open it
+      if (document.hidden) return void (locked || localStorage.setItem("away", String(Date.now())));
+      if (due(away(), untrack(() => after), Date.now())) locked = true;
+      else if (!untrack(() => locked)) localStorage.removeItem("away");
+      look();
+    };
+    turn();
+    document.addEventListener("visibilitychange", turn);
+    return () => document.removeEventListener("visibilitychange", turn);
+  });
+  async function openUp() {
+    if (asking) return;
+    asking = true;
+    try {
+      await unlock(t("lock.why"));
+      localStorage.removeItem("away");
+      locked = false;
+    } catch (e) {
+      // the lock was taken off this phone meanwhile: nothing left to ask for
+      if ((await hasLock()) === false) localStorage.removeItem("away"), (locked = false);
+      else if ((e as Error).message !== "not_you") say(err(e));
+    } finally {
+      asking = false;
+    }
+  }
   // a tapped notice opens its pane, on its machine
   const tapped = () =>
     void invoke<string | null>("notify_take").then(async (v) => {
@@ -216,6 +253,7 @@
     if (starting || !first.trim() || !sleeper) return;
     starting = true;
     try {
+      await confirmIfLocked(t("new.lock", { m: st?.machine ?? "" }));
       const r = await call("wake", { key: sleeper.key, text: first.trim() });
       first = "";
       full = null;
@@ -230,6 +268,7 @@
     if (starting || !first.trim()) return;
     starting = true;
     try {
+      await confirmIfLocked(t("new.lock", { m: st?.machine ?? "" }));
       const r = await call("start", { ws, agent, text: first.trim() });
       first = "";
       full = null;
@@ -266,6 +305,7 @@
   </button>
 {/snippet}
 
+<div class="under" inert={locked}>
 {#if scanning}
   <div class="screen aim">
     <div class="frame"></div>
@@ -376,6 +416,19 @@
       {/if}
     </div>
   </div>
+{:else if route === "lock"}
+  <div class="screen">
+    <header class="head"><button class="icon" aria-label={t("back")} onclick={() => history.back()}><Icon n="back" /></button><div><b>{t("lock.set")}</b><div class="mute">{t("tab.set")}</div></div></header>
+    <div class="scroll">
+      {#if secure === false}<div class="card pad" role="alert">{t("lock.none")}</div>{/if}
+      <h2>{t("lock.before")}</h2>
+      <div class="card">{#each ["answer", "back", "start"] as k}<div class="row"><span class="grow">{t(`lock.${k}`)}</span><span class={secure === false ? "mute" : "done"}>{t(secure === false ? "lock.cant" : "set.always")}</span></div>{/each}</div>
+      <p class="mute">{t("lock.how")}</p>
+      <h2>{t("lock.after")}</h2>
+      <div class="card" role="radiogroup" aria-label={t("lock.after")}>{#each AFTER as n (n)}<button class={["row", { sel: after === n }]} role="radio" aria-checked={after === n} onclick={() => setAfter(n)}><span class="grow">{n ? t("lock.min", { n }) : t("lock.off")}</span>{#if after === n}<Icon n="ok" />{/if}</button>{/each}</div>
+      <p class="mute">{t("lock.aftersub")}</p>
+    </div>
+  </div>
 {:else if net.ready}
   <div class="screen">
     <div class="scroll">
@@ -408,7 +461,7 @@
         <h2>{t("set.phone")}</h2>
         <div class="card">
           <div class="row"><span class="grow">{t("set.name")}</span><span class="mute">{phoneName()}</span></div>
-          <div class="row"><span class="grow">{t("set.lock")}</span><span class="done">{t("set.always")}</span></div>
+          <button class="row" onclick={() => go("lock")}><span class="grow">{t("lock.set")}</span><span class="mute">{after ? t("lock.min", { n: after }) : t("lock.off")}</span><Icon n="go" /></button>
           <button class="row" aria-expanded={looking} onclick={() => (looking = !looking)}><span class="grow">{t("set.theme")}</span><span class="mute">{t(THEMES.find((x) => x[0] === shade)![1])}</span></button>
           {#if looking}
             <div role="radiogroup" aria-label={t("set.theme")}>{#each THEMES as [k, label] (k)}<button class={["row", { sel: shade === k }]} role="radio" aria-checked={shade === k} onclick={() => (setTheme(k), (shade = k), (looking = false))}><span class="grow">{t(label)}</span>{#if shade === k}<Icon n="ok" />{/if}</button>{/each}</div>
@@ -511,6 +564,16 @@
     </nav>
   </div>
 {/if}
+</div>
+{#if locked}
+  <div class="locked" role="dialog" aria-modal="true" aria-label={t("lock.title")}>
+    <span class="disc"><Icon n="lock" /></span>
+    <h1>{t("lock.title")}</h1>
+    <p class="mute">{t("lock.sub", { n: after })}</p>
+    <button class="btn pri" disabled={asking} onclick={openUp}>{t("lock.open")}</button>
+    <p class="mute">{t("lock.runs")}</p>
+  </div>
+{/if}
 {#if toast}<div class="toast" role="status">{toast}</div>{/if}
 
 <style>
@@ -558,5 +621,9 @@
   .fab { position: fixed; right: 16px; bottom: calc(92px + env(safe-area-inset-bottom)); display: flex; align-items: center; gap: 10px; height: 56px; padding: 0 20px; border-radius: 16px; background: var(--pri); color: #fff; font-weight: 600; box-shadow: 0 4px 16px #0006; }
   .aim { align-items: center; justify-content: center; gap: 20px; padding: 24px; }
   .aim p { padding: 8px 14px; border-radius: 10px; background: #000a; color: #fff; }
+  .under { display: contents; }
+  .locked { position: fixed; inset: 0; z-index: 8; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 36px; background: var(--bg); text-align: center; }
+  .locked .btn { width: 100%; }
+  .disc { display: grid; place-items: center; width: 84px; height: 84px; border: 1px solid var(--line); border-radius: 50%; background: var(--card); }
   .frame { width: 240px; height: 240px; border: 3px solid #fff; border-radius: 24px; }
 </style>

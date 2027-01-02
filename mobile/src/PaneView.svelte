@@ -3,7 +3,7 @@
   import { untrack } from "svelte";
   import Icon from "./Icon.svelte";
   import { files, type File } from "./diff";
-  import { answer } from "./answer";
+  import { answer, confirmIfLocked } from "./answer";
   import { chosen, same, type Mark } from "./pick";
   import { closeOnBack } from "./back";
   import { call, net, watch, type Pane } from "./net.svelte";
@@ -102,6 +102,7 @@
   const restore = () =>
     run(async () => {
       const b = back!;
+      await confirmIfLocked(t("back.lock"));
       const r = await call("turn_restore", { pane: pane.id, i: b.turn.i, start: b.turn.start });
       back = null;
       say(t("back.done", { n: r.restored }));
