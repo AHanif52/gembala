@@ -511,6 +511,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   // FR-16, FR-26, FR-73: harness. `runs` = latest run per workspace id (the daemon pushes harness.state)
   let newTask = $state(false);
+  let newTaskText = $state(""); // pen 208: the box opens with this once
+  $effect(() => void (newTask || (newTaskText = "")));
   // 3b: the recipe card builder is a sidebar tab, but not a pane tab: it lives outside `ws.tabs`, so the Jejerin grid, LIVE_TABS,
   // pane.attach and layout.json never see it (it is session only). `rshow` remembers which pane tab was current, so picking any
   // pane tab (any `at = {…}` is a new object, even to the same tab) hides the builder without every caller having to know about it.
@@ -2332,7 +2334,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
   /// FR-39: palette = tabs, profiles, and every action with its shortcut (doubles as the shortcut list).
   /// Gembala.pen 03: titled groups, agent icons, right-aligned shortcuts, hint footer.
-  type PalItem = { label: string; hint: string; kind: "tab" | "profile" | "action"; agent?: string; go: () => void };
+  type PalItem = { label: string; hint: string; kind: "tab" | "profile" | "action"; agent?: string; icon?: "plan" | "search"; go: () => void };
   type PalGroup = { title: string; items: PalItem[] };
   async function openPalette() {
     // ⌘P again = close
@@ -2412,6 +2414,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const recycled = rest.filter((it) => recent.includes(it.label)).sort((a, b) => recent.indexOf(a.label) - recent.indexOf(b.label));
     const left = rest.filter((it) => !recent.includes(it.label));
     const group = (title: string, items: PalItem[]) => ({ title, items });
+    // pen 208: nothing matches: what was typed becomes a task or a search instead of a dead end
+    const q = pal.q.trim();
+    if (!matched.length && q) {
+      const find = pal.keys.find(([id]) => id === "term.find");
+      return [group(tt("pal.noneAsk"), [
+        { label: tt("pal.asTask"), hint: q, kind: "action", icon: "plan", go: () => ((newTaskText = q), (newTask = true)) },
+        ...(tab && tiles[tab.focus] ? [{ label: tt("pal.findHere"), hint: find ? pretty(find[2]) : "", kind: "action" as const, icon: "search" as const, go: () => tiles[tab!.focus]?.openFind() }] : []),
+      ])];
+    }
     return [
       group(tt("pal.match"), top),
       group(tt("pal.recent"), recycled),
@@ -5187,6 +5198,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       ws={{ id: ws.id, name: ws.name }}
       cwd={absPath(meta[tab?.focus ?? -1]?.cwd ?? ws.root)}
       brief={ws.brief}
+      first={newTaskText}
       agents={installed}
       {simple}
       names={Object.fromEntries((cfg?.values.profiles ?? []).filter((p) => p.agent !== "shell").map((p) => [p.agent, `${GLYPH[p.agent] ?? ""} ${p.name}`.trim()]))}
@@ -5570,7 +5582,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
             <span class="ph" role="presentation">{row.h}</span>
           {:else}
             <button class="opt" class:on={row.i === pal.sel} role="option" aria-selected={row.i === pal.sel} onpointerdown={(e) => e.preventDefault()} onclick={() => palRun(row.i)}>
-              <span class="pico">{#if row.it.agent}<span class="aico {row.it.agent}">{GLYPH[row.it.agent] ?? "›"}</span>{:else}→{/if}</span>
+              <span class="pico">{#if row.it.agent}<span class="aico {row.it.agent}">{GLYPH[row.it.agent] ?? "›"}</span>{:else if row.it.icon}<Icon name={row.it.icon} size={14} />{:else}→{/if}</span>
               <span class="plbl">{row.it.label}</span>
               <span class="keys">{row.it.hint}</span>
             </button>
