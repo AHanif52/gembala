@@ -178,16 +178,17 @@ impl Door {
         self.live.push(l);
     }
 
-    /// TECH 85.5: phones not seen for `days` go, except one that is connected now. One that never came counts from the day
+    /// TECH 85.5: phones not seen for `days` go. One in `live` is being seen now, and its date says so: a connection that
+    /// stays up for months must not look old to the daemon that starts next. One that never came counts from the day
     /// it was paired; one without any date stays, there is nothing to judge it by.
-    fn drop_stale(&mut self, now: u64, days: u64) -> bool {
+    fn drop_stale(&mut self, now: u64, days: u64, live: &[String]) -> bool {
+        self.phones.iter_mut().filter(|p| live.contains(&p.id)).for_each(|p| p.seen = now);
         if days == 0 {
             return false;
         }
-        let live: Vec<String> = self.live.iter().map(|l| l.phone.clone()).collect();
         let old = |p: &Phone| {
             let last = p.seen.max(p.since);
-            last != 0 && !live.contains(&p.id) && now.saturating_sub(last) > days * 86400
+            last != 0 && now.saturating_sub(last) > days * 86400
         };
         let (gone, kept): (Vec<Phone>, Vec<Phone>) = self.phones.drain(..).partition(old);
         self.phones = kept;
@@ -253,12 +254,18 @@ pub(super) fn sweep(st: &State) {
     let mut d = st.mobile.lock().unwrap();
     // a list changed from outside is not written over: the door closes on it as always
     d.check_file();
-    if d.error == "mobile_changed" || !d.drop_stale(history::now(), days) {
+    if d.error == "mobile_changed" {
         return;
     }
-    let _ = d.save();
+    let live: Vec<String> = d.live.iter().map(|l| l.phone.clone()).collect();
+    let gone = d.drop_stale(history::now(), days, &live);
+    if gone || !live.is_empty() {
+        let _ = d.save();
+    }
     drop(d);
-    changed(st);
+    if gone {
+        changed(st);
+    }
 }
 
 /// A minute after each sweep, so the app that started the daemon is there to hear it
@@ -1293,11 +1300,15 @@ mod tests {
         let all = || Door { phones: vec![phone("91", 200, 91), phone("89", 200, 89), phone("baru", 10, 0), phone("tak-pernah", 91, 0)], ..Default::default() };
         let left = |d: &Door| d.phones.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
         let mut d = all();
-        assert!(d.drop_stale(now, 90) && left(&d) == ["89", "baru"] && d.untold == ["91", "tak-pernah"]);
+        assert!(d.drop_stale(now, 90, &[]) && left(&d) == ["89", "baru"] && d.untold == ["91", "tak-pernah"]);
         assert_eq!(d.dropped[0], ("91".into(), now - 91 * DAY, now));
-        assert!(!d.drop_stale(now, 90), "nothing left to drop");
+        assert!(!d.drop_stale(now, 90, &[]), "nothing left to drop");
         let mut d = all();
-        assert!(!d.drop_stale(now, 0) && d.phones.len() == 4, "0 = never");
+        assert!(!d.drop_stale(now, 0, &[]) && d.phones.len() == 4, "0 = never");
+        // connected all along, then the daemon starts again with nobody connected yet
+        let mut d = all();
+        assert!(d.drop_stale(now, 90, &["91".into()]) && left(&d) == ["91", "89", "baru"]);
+        assert!(!d.drop_stale(now + 60, 90, &[]) && left(&d) == ["91", "89", "baru"]);
     }
 
     #[test]
