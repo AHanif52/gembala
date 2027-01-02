@@ -5861,6 +5861,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     height: 100%;
     background: var(--bg);
     color: var(--fg);
+    font-family: system-ui, -apple-system, sans-serif; /* a screen that sets none would show in Times */
     overflow: hidden;
   }
   .grid {
