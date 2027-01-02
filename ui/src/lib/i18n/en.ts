@@ -1480,6 +1480,8 @@ export default {
   "port.open": "Open to the network too",
   "port.copy": "Copy address",
   "port.copyOf": "Copy the address of port {port}",
+  "port.copyNum": "Copy port number",
+  "port.copyNumOf": "Copy port number {port}",
   "port.stop": "Stop it",
   "port.stopTip": "Stop {name}",
   "port.stopOf": "Stop {name} on port {port}",

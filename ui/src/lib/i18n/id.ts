@@ -1466,6 +1466,8 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "port.open": "Kebuka ke jaringan juga",
   "port.copy": "Salin alamat",
   "port.copyOf": "Salin alamat port {port}",
+  "port.copyNum": "Salin nomor port",
+  "port.copyNumOf": "Salin nomor port {port}",
   "port.stop": "Berhentiin",
   "port.stopTip": "Berhentiin {name}",
   "port.stopOf": "Berhentiin {name} di port {port}",

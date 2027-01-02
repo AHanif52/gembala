@@ -49,9 +49,11 @@
           <button onclick={() => (asking = "")}>{t("common.cancel")}</button>
           <button class="danger" onclick={() => ((asking = ""), onstop(r))}>{t("port.stop")}</button>
         {:else}
-          <button class="ico" title={t("port.copy")} aria-label={t("port.copyOf", { port: r.port })} onclick={() => oncopy(url(r))}><Icon name="copy" size={14} /></button>
+          <!-- a host's localhost is not an address on this Mac: only the number is worth copying there -->
+          {@const far = remote(r.pane)}
+          <button class="ico" title={t(far ? "port.copyNum" : "port.copy")} aria-label={t(far ? "port.copyNumOf" : "port.copyOf", { port: r.port })} onclick={() => oncopy(far ? String(r.port) : url(r))}><Icon name="copy" size={14} /></button>
           <button class="ico" title={t("port.stopTip", { name: r.name })} aria-label={t("port.stopOf", { name: r.name, port: r.port })} onclick={() => (asking = key(r))}><Icon name="stop" size={14} /></button>
-          {#if !remote(r.pane)}<button class:pri={r.pane === pane} aria-label={t("port.browseOf", { port: r.port })} onclick={() => onbrowse(url(r))}>{t("port.browse")}</button>{/if}
+          {#if !far}<button class:pri={r.pane === pane} aria-label={t("port.browseOf", { port: r.port })} onclick={() => onbrowse(url(r))}>{t("port.browse")}</button>{/if}
         {/if}
       </div>
     {:else}
