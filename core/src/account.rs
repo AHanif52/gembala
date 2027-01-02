@@ -39,6 +39,25 @@ pub fn main_dir() -> PathBuf {
     home().join(".claude")
 }
 
+/// SEC-15 exception 3: an account's `settings.json`, opened only for `statusLine.command` (FR-102) and `theme` (FR-34).
+/// `dir` = that account's `CLAUDE_CONFIG_DIR`; none = Utama. Nothing is written.
+pub fn claude_settings(dir: Option<&str>) -> Option<serde_json::Value> {
+    let path = dir.map(expand).unwrap_or_else(main_dir).join("settings.json");
+    // follows the account's link to Utama; a device or a giant file is not a settings file
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > 1024 * 1024 {
+        return None;
+    }
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+/// FR-34: Claude Code draws in the pane's own light or dark, unless the user picked a theme that says more than that
+/// (colour-blind, ANSI-only, custom): those stay theirs.
+pub fn claude_follows_pane(dir: Option<&str>) -> bool {
+    let theme = claude_settings(dir).and_then(|v| v["theme"].as_str().map(str::to_owned));
+    matches!(theme.as_deref(), None | Some("auto" | "dark" | "light"))
+}
+
 /// `~/x` → `$HOME/x`; anything else as is.
 pub fn expand(dir: &str) -> PathBuf {
     match dir.strip_prefix("~/") {
@@ -324,6 +343,21 @@ pub fn session_owner(file: &Path, id: &str, cur: &str, new: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn claude_follows_the_pane_unless_the_theme_says_more() {
+        let dir = std::env::temp_dir().join(format!("gembala-tema-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = dir.to_str().unwrap();
+        assert!(super::claude_follows_pane(Some(d)), "no settings file");
+        for (theme, follows) in [("dark", true), ("light", true), ("auto", true), ("light-daltonized", false), ("dark-ansi", false), ("custom:mine", false)] {
+            std::fs::write(dir.join("settings.json"), format!(r#"{{"theme": "{theme}", "env": {{"X": "y"}}}}"#)).unwrap();
+            assert_eq!(super::claude_follows_pane(Some(d)), follows, "{theme}");
+        }
+        std::fs::write(dir.join("settings.json"), "{}").unwrap();
+        assert!(super::claude_follows_pane(Some(d)), "no theme chosen");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     fn parse(toml: &str) -> (Vec<Account>, Vec<String>) {
