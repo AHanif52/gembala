@@ -4627,7 +4627,7 @@ fn tech79_phone_gets_its_own_notices() {
     p.event("paired", |v| v["ok"] == true);
 
     let mut bg = Phone::dial(&inv, &private);
-    bg.send(json!({"method": "hello", "params": {"proto": 1, "lang": "id", "only": "notices", "notify": ["blocked", "ask", "limit", "bukan jenis"]}}));
+    bg.send(json!({"method": "hello", "params": {"proto": 1, "lang": "id", "only": "notices", "notify": ["blocked", "ask", "done", "limit", "bukan jenis"]}}));
     // a phone that asked for nothing gets nothing
     let mut quiet = Phone::dial(&inv, &private);
     quiet.send(json!({"method": "hello", "params": {"proto": 1, "lang": "id", "only": "notices"}}));
@@ -4648,7 +4648,7 @@ fn tech79_phone_gets_its_own_notices() {
     // saying it is shown has no answer of its own
     bg.send(json!({"method": "notice_ok", "params": {"n": n["n"]}}));
     // FR-123 (14): the agent's own hook says it hit its limit (FR-93). The permission notice goes, a limit notice comes;
-    // "done" was not asked for, so that one does not.
+    // the same hook says "done", and that one must not come: it would say the agent finished.
     let mut hook = Cli::connect(&d, "pane.sock");
     assert_eq!(hook.call("hello", json!({"proto": 1, "client": "cli", "token": std::fs::read_to_string(&token).unwrap().trim()}))["result"]["proto"], 1);
     assert!(hook.call("hook", json!({"agent": "claude", "status": "done", "limit": "rate_limit"})).get("result").is_some());
@@ -4657,6 +4657,10 @@ fn tech79_phone_gets_its_own_notices() {
     assert_eq!((&got[0]["event"], &got[0]["params"]["kind"], &got[0]["params"]["pane"]), (&json!("notice"), &json!("limit"), &json!(agent)), "{got:?}");
     assert!(got[0]["params"]["reset_at"].is_null(), "no usage numbers here, so no reset time: {got:?}");
     assert_eq!((&got[1]["event"], &got[1]["params"]["pane"]), (&json!("notice_gone"), &json!(agent)), "{got:?}");
+    std::thread::sleep(Duration::from_millis(300));
+    bg.send(json!({"id": 900, "method": "ping"}));
+    let next = bg.recv();
+    assert_eq!(next["id"], 900, "said after the limit: {next}");
     // a pane with no notice up is closed: nothing more is said
     ui.call("pane.close", json!({"pane": agent}));
     assert_eq!(bg.call("ping", json!({}))["result"], json!({}));

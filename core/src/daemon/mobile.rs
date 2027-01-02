@@ -1052,7 +1052,8 @@ pub(super) fn notice(st: &State, id: u64, pane: &Pane, status: &str) -> Option<u
             let text = if asks { &d["question"] } else { &d["ask"] };
             (if asks { "ask" } else { "blocked" }, text.as_str().unwrap_or_default().to_string())
         }
-        "done" if !pane.claude.lock().unwrap().shell => ("done", pane.last_preview.lock().unwrap().clone().unwrap_or_default()),
+        // a turn cut off by the usage limit ends as "done" too (one hook says both): `notice_limit` has told that
+        "done" if !pane.claude.lock().unwrap().shell && pane.limit.lock().unwrap().is_none() => ("done", pane.last_preview.lock().unwrap().clone().unwrap_or_default()),
         _ => return None,
     };
     let n = tell(st, id, pane, kind, &text, Value::Null)?;

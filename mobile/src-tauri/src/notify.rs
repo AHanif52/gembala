@@ -104,18 +104,24 @@ fn watch(app: &AppHandle, m: &Value, cfg: &Value, me: u64) -> Option<()> {
         let pane = p["pane"].as_u64().unwrap_or(0);
         if v["event"] == "notice" {
             let (title, text, public) = words(p, machine, cfg["lang"] == "id");
-            if sys::show(&format!("{tag}:{pane}"), pane, &title, &text, (cfg["hide"] != false).then_some(public.as_str())) {
+            if sys::show(&slot(tag, pane, p["kind"] == "limit"), pane, &title, &text, (cfg["hide"] != false).then_some(public.as_str())) {
                 // only a notice that is really on the screen stops the bot's message
                 l.tx.send(&mut s, &json!({"method": "notice_ok", "params": {"n": p["n"]}}).to_string()).ok()?;
             }
         } else if v["event"] == "notice_gone" {
-            sys::gone(&format!("{tag}:{pane}"));
+            sys::gone(&slot(tag, pane, false));
         }
     }
     Some(())
 }
 
-/// The notice the user tapped, once: `"<machine id>:<pane>"`
+/// The notice's place in the tray: a new one replaces the one in its place. A limit has its own, because the permission
+/// notice of the same pane is taken back at the same moment (`notice_gone`), in either order.
+fn slot(machine: &str, pane: u64, limit: bool) -> String {
+    format!("{machine}:{pane}{}", if limit { ":limit" } else { "" })
+}
+
+/// The notice the user tapped, once: its `slot`, so `"<machine id>:<pane>"` first
 pub fn take() -> Option<String> {
     sys::take()
 }
@@ -306,6 +312,13 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn taking_back_a_permission_notice_leaves_the_limit_notice() {
+        assert_ne!(slot("m1", 3, true), slot("m1", 3, false));
+        // the page reads machine and pane from the front of it
+        assert_eq!(slot("m1", 3, true).split(':').take(2).collect::<Vec<_>>(), ["m1", "3"]);
+    }
 
     #[test]
     fn the_lock_screen_line_never_carries_the_content() {
