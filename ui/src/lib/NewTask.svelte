@@ -13,6 +13,7 @@
     ws,
     cwd,
     brief,
+    first = "",
     agents,
     simple = false,
     names = {},
@@ -25,6 +26,7 @@
     ws: { id: string; name: string };
     cwd: string;
     brief?: string;
+    first?: string; // pen 208: what was typed in the palette
     agents: string[];
     /// FR-97: everyday words, folder by name, technical fields folded
     simple?: boolean;
@@ -50,7 +52,8 @@
     }
   })();
 
-  let task = $state("");
+  // svelte-ignore state_referenced_locally
+  let task = $state(first);
   /// FR-94: "when is it done?"; written into the request as a Kriteria list (harness only)
   let criteria = $state<string[]>([]);
   // svelte-ignore state_referenced_locally

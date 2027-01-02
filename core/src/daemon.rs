@@ -346,6 +346,11 @@ struct State {
     asleep: Mutex<Vec<Value>>,
     /// FR-125: the text last written to `panes.json`, so an unchanged list costs no write
     host_panes_last: Mutex<String>,
+    /// FR-131: files more than one working agent changed (touch.rs)
+    touch: Mutex<touch::Touch>,
+    shared: Mutex<touch::Board>,
+    /// FR-132: finished work the user hasn't checked (review.rs); shared with the snapshot queue
+    review: Arc<Mutex<review::Board>>,
     /// FR-125: minutes an agent on a host may sit quiet before it is put to sleep; 0 = never (hostpanes.rs)
     idle_sleep: AtomicU64,
     /// FR-125: on a host, when the app last said the user is at the Mac (telegram.rs `here`)
@@ -376,6 +381,8 @@ mod hostpanes;
 mod hoststats;
 mod awake;
 mod console;
+mod touch;
+mod review;
 
 type Res = Result<Value, &'static str>;
 /// FR-62: (running block + its start time, manual agent block waiting for its resume command)
@@ -457,6 +464,9 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
         outbox_last: Mutex::default(),
         asleep: Mutex::new(if headless { hostpanes::load() } else { Vec::new() }),
         host_panes_last: Mutex::default(),
+        touch: Mutex::default(),
+        shared: Mutex::default(),
+        review: Arc::new(Mutex::new(review::load())),
         here: Mutex::default(),
         idle_sleep: AtomicU64::new(if headless { hostpanes::load_idle() } else { 0 }),
         console: Mutex::new(if headless { console::load() } else { Default::default() }),
@@ -486,6 +496,8 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
     thread::spawn(move || watch_config(st4));
     let st6 = st.clone();
     thread::spawn(move || screen_watch(st6));
+    let st_touch = st.clone();
+    thread::spawn(move || touch::watch(st_touch));
     let st5 = st.clone();
     thread::spawn(move || detected(&st5, true)); // FR-28: on first open
     let st2 = st.clone();
@@ -838,6 +850,11 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
                     }
                     None => Err("bad_params"),
                 },
+                // FR-131: the agent's edit hook names a changed file, or a shell command starts or ends
+                ("file.edit", Some(me)) => {
+                    touch::report(&st, me, p);
+                    Ok(json!({}))
+                }
                 // ponytail: pane methods (send/wait/read/reply/status) arrive in Phase 2
                 _ => Err("not_allowed"),
             };
@@ -879,8 +896,9 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
             reply(&tx, id, structured::detach(&st, p, conn));
             continue;
         }
-        // FR-133: measuring or copying a big folder takes seconds to minutes; typing on this connection must not wait for it
-        if matches!(method, "git.worktree_plan" | "git.worktree_setup") {
+        // FR-133: measuring or copying a big folder takes seconds to minutes; typing on this connection must not wait for it.
+        // FR-131, FR-132: these run git once per file or wait for it, and a commit runs the repo's hooks
+        if matches!(method, "git.worktree_plan" | "git.worktree_setup" | "files.shared") || method.starts_with("review.") {
             let (st, tx, id, method, p) = (st.clone(), tx.clone(), id.clone(), method.to_string(), p.clone());
             thread::spawn(move || reply(&tx, &id, ui_method(&st, peer, &method, &p)));
             continue;
@@ -1185,6 +1203,8 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
             }
         }
         // FR-71: worktrees only through the UI channel (SEC-20); repo folder from the pane, not a parameter
+        "files.shared" => touch::list(st, p),
+        "files.mute" => touch::mute(st, p),
         "git.worktree_add" => {
             let pane = st.pane(p)?;
             let cwd = pty::cwd_of(pane.terminal()?.sid).ok_or("io")?;
@@ -1223,6 +1243,13 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
             }
             git::worktree_remove(&dir, p["force"].as_bool() == Some(true))
         }
+        // FR-132: the review queue, UI channel only (SEC-20)
+        "review.list" => Ok(review::list(st)),
+        "review.get" => review::get(st, p),
+        "review.seen" => review::seen(st, p),
+        "review.done" => review::done(st, p),
+        "review.commit" => review::commit(st, p),
+        "review.send" => review::send(st, peer, p),
         // FR-70: a pane's turn list, the diff of one turn, restore to before a turn (UI channel only, SEC-20)
         "git.turns" => {
             let pane = st.pane(p)?;
@@ -1454,6 +1481,11 @@ fn ui_method(st: &Arc<State>, peer: i32, m: &str, p: &Value) -> Res {
                 return Err("driver_locked");
             }
             let force = p["force"].as_bool() == Some(true);
+            // FR-131: to agents in the middle of their work: typed as soon as the turn ends, like an agent's `--queue`
+            if p["queue"] == true && !matches!(status, "idle" | "done") {
+                queue_user(st, p["to"].as_u64().ok_or("bad_params")?, &to, body)?;
+                return Ok(json!({"result": "queued"}));
+            }
             if status == "blocked" {
                 return Err("target_blocked");
             }
@@ -4086,6 +4118,7 @@ fn screen_watch(st: Arc<State>) {
                 pane.status_seq.fetch_add(1, Ordering::Relaxed);
                 drop(status);
                 *pane.status_at.lock().unwrap() = std::time::Instant::now();
+                turn_edge(&st, id, &pane, cur, next); // FR-70: a turn read from the screen (Codex, a typed agent) has restore points too
                 status_changed(&st, id, &pane, next);
             }
         }
@@ -4171,7 +4204,7 @@ fn set_status(st: &State, id: u64, pane: &Pane, status: &'static str, only_from:
     pane.status_seq.fetch_add(1, Ordering::Relaxed);
     drop(cur);
     *pane.status_at.lock().unwrap() = std::time::Instant::now();
-    turn_edge(pane, prev, status);
+    turn_edge(st, id, pane, prev, status);
     status_changed(st, id, pane, status);
 }
 
@@ -4181,7 +4214,7 @@ fn turn_summary(text: &str) -> String {
 }
 
 /// FR-70: turn start (working) and end (idle/done) = snapshot of the agent's working folder, in the queue
-fn turn_edge(pane: &Pane, prev: &str, status: &str) {
+fn turn_edge(st: &State, id: u64, pane: &Pane, prev: &str, status: &str) {
     let Ok(terminal) = pane.terminal() else { return };
     let busy = |s: &str| matches!(s, "working" | "blocked");
     let turns = pane.turns.clone();
@@ -4206,9 +4239,15 @@ fn turn_edge(pane: &Pane, prev: &str, status: &str) {
         let title = pane.title.lock().unwrap().clone();
         // FR-99 P5: what the agent said at the end of the turn (hook text; none for an agent without one), kept with the turn
         let summary = pane.last_msg.lock().unwrap().as_deref().map(turn_summary).unwrap_or_default();
+        // FR-132: an agent's finished turn goes to the review queue, with who else changed its files meanwhile
+        let by = pane.agent_name().map(|agent| review::By { pane: id, name: pane.name.lock().unwrap().clone(), agent, workspace: pane.workspace.lock().unwrap().clone() });
+        let (board, with) = (st.review.clone(), touch::with(st, id));
         snap::queue(move || {
             let Some(open) = turns.lock().unwrap().open.take() else { return };
             if let Some(t) = snap::finish(open, history::now(), title, summary) {
+                if let Some(by) = by {
+                    review::add(&board, by, &t, &with);
+                }
                 let root = t.root.clone();
                 let dropped = {
                     let mut cur = turns.lock().unwrap();

@@ -78,6 +78,8 @@ fn sgit(root: &str, args: &[&str], limit: Duration) -> Option<String> {
         .arg(format!("--work-tree={root}"))
         .args(args);
     c.current_dir(root).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    // a diff against the folder may run next to a snapshot: it must not take the index lock to refresh it
+    c.env("GIT_OPTIONAL_LOCKS", "0");
     crate::pty::scrub_env(&mut c);
     crate::profile::run_with_timeout(c, limit)
 }
@@ -120,6 +122,50 @@ pub fn unpin_turn(t: &Turn) {
     unpin(&t.root, &t.after);
 }
 
+/// FR-132: the trees the review queue still needs in this folder, all of them; refs of their own, so they outlive the turns,
+/// the pane and the daemon
+pub fn hold(root: &str, trees: &[&str]) {
+    let gd = gitdir(root);
+    let refs = gd.join("refs/review");
+    for e in std::fs::read_dir(&refs).into_iter().flatten().flatten() {
+        if !trees.contains(&e.file_name().to_string_lossy().as_ref()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    for t in trees.iter().filter(|t| gd.exists() && !refs.join(t).exists()) {
+        gd_git(&gd, &["update-ref", &format!("refs/review/{t}"), t], Duration::from_secs(10));
+    }
+}
+
+pub fn held(root: &str, tree: &str) -> bool {
+    !tree.is_empty() && gitdir(root).join("refs/review").join(tree).exists()
+}
+
+const PLAIN: [&str; 4] = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames"];
+
+/// FR-132: (path, lines added, lines removed) from a snapshot to another one, or to the folder as it is now; no counts = binary
+pub fn counts(root: &str, from: &str, to: Option<&str>) -> Vec<(String, Option<u64>, Option<u64>)> {
+    let args = [&PLAIN[..], &["--numstat", "-z", from], to.as_slice(), &["--"]].concat();
+    let out = sgit(root, &args, Duration::from_secs(10)).unwrap_or_default();
+    out.split('\0').filter_map(|l| {
+        let mut it = l.splitn(3, '\t');
+        let (a, d) = (it.next()?.parse().ok(), it.next()?.parse().ok());
+        Some((it.next()?.to_string(), a, d))
+    }).collect()
+}
+
+pub fn changed(root: &str, from: &str, to: Option<&str>) -> Vec<String> {
+    counts(root, from, to).into_iter().map(|c| c.0).collect()
+}
+
+/// FR-132: one file's diff, secrets masked, and whether it was cut
+pub fn file_diff(root: &str, from: &str, to: Option<&str>, rel: &str) -> (String, bool) {
+    let args = [&PLAIN[..], &[from], to.as_slice(), &["--", rel]].concat();
+    let text = sgit(root, &args, Duration::from_secs(10)).unwrap_or_default();
+    let cut = text.floor_char_boundary(MAX_DIFF);
+    (crate::git::redact(&text[..cut]), cut < text.len())
+}
+
 fn dir_size(p: &Path) -> u64 {
     std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.metadata().map_or(0, |m| if m.is_dir() { dir_size(&e.path()) } else { m.len() })).sum()
 }
@@ -142,6 +188,11 @@ fn compact_with(root: &str, turns: &Mutex<Turns>, cap: u64) {
             let mut cur = turns.lock().unwrap();
             (!cur.done.is_empty()).then(|| cur.done.remove(0))
         }) else {
+            // FR-132: then what the review queue holds; its rows say the changes are gone
+            if std::fs::remove_dir_all(gd.join("refs/review")).is_ok() {
+                prune(&gd);
+                continue;
+            }
             PINS.lock().unwrap().retain(|((r, _), _)| r != root);
             let _ = std::fs::remove_dir_all(&gd);
             return;
@@ -155,7 +206,7 @@ pub fn compact(root: &str, turns: &Mutex<Turns>) {
     compact_with(root, turns, CAP);
 }
 
-/// Once per daemon run: no turn survives a restart, so every ref is stale. Prune what they held; a repo over the cap is deleted.
+/// Once per daemon run: no turn survives a restart, so every turn's ref is stale (the review queue's are not, FR-132). Prune what they held; a repo over the cap is deleted.
 pub fn startup() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -189,6 +240,15 @@ fn init(root: &str) -> Option<()> {
 pub fn root_of(cwd: &Path) -> Option<String> {
     let root = crate::git::git(cwd, &["rev-parse", "--show-toplevel"]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())?;
     (!crate::git::repo_runs_filters(cwd)).then_some(root)
+}
+
+/// FR-131: a file as it was in a restore point, or in HEAD without one; `None` = it wasn't there
+pub fn file_at(root: &str, tree: Option<&str>, rel: &str) -> Option<String> {
+    let text = match tree {
+        Some(t) => gd_git(&gitdir(root), &["show", &format!("{t}:{rel}")], Duration::from_secs(3)),
+        None => crate::git::git(Path::new(root), &["show", "--no-textconv", &format!("HEAD:{rel}")]),
+    };
+    text.filter(|t| !t.is_empty())
 }
 
 pub fn head(root: &str) -> String {

@@ -24,6 +24,63 @@ pub(crate) fn git_for(cwd: &Path, args: &[&str], limit: Duration) -> Option<Stri
     crate::profile::run_with_timeout(c, limit)
 }
 
+/// FR-131: changed and new files (paths from the root), or only those among `paths`. An ignored file is never listed.
+pub(crate) fn dirty(root: &Path, paths: &[&str]) -> Option<Vec<String>> {
+    let mut args = vec!["--literal-pathspecs", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--"];
+    args.extend(paths);
+    Some(git(root, &args)?.split('\0').filter_map(|e| e.get(3..).filter(|p| !p.is_empty()).map(String::from)).collect())
+}
+
+/// FR-132: what moved HEAD since `since` (epoch seconds), from the reflog. `Some(files)` = a checkout, pull, merge, reset or
+/// rebase did, and it brought these files; files of commits made in the meantime are never among them. `None` = only commits.
+pub(crate) fn brought(root: &Path, since: u64) -> Option<std::collections::HashSet<String>> {
+    let log = git(root, &["log", "-g", "-n", "500", "--date=unix", "--format=%H%x09%gd%x09%gs", "HEAD", "--"])?;
+    let rows: Vec<(&str, u64, &str)> = log.lines().filter_map(|l| {
+        let mut f = l.splitn(3, '\t');
+        let (id, at, what) = (f.next()?, f.next()?, f.next()?);
+        Some((id, at.rsplit_once('{')?.1.trim_end_matches('}').parse().ok()?, what))
+    }).collect();
+    let files = |from: &str, to: &str| git(root, &["diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", from, to, "--"]).unwrap_or_default().split('\0').filter(|p| !p.is_empty()).map(String::from).collect::<Vec<_>>();
+    let (mut moved, mut theirs, mut own) = (false, std::collections::HashSet::new(), Vec::new());
+    // newest first: the entry after this one is where HEAD was before
+    for w in rows.windows(2).take_while(|w| w[0].1 >= since) {
+        let ((to, _, what), from) = (w[0], w[1].0);
+        if what.starts_with("commit") {
+            own.extend(files(from, to));
+        } else if ["checkout", "pull", "merge", "reset", "rebase"].iter().any(|k| what.starts_with(k)) && !what.contains("(pick)") && from != to {
+            moved = true;
+            theirs.extend(files(from, to));
+        }
+    }
+    theirs.retain(|f| !own.contains(f));
+    moved.then_some(theirs)
+}
+
+/// FR-131: the runs of lines that differ between `old` and the file now
+pub(crate) fn changed_runs(root: &Path, old: &str, rel: &str) -> Option<Vec<crate::edit::Hunk>> {
+    let mut c = Command::new("git");
+    c.args(["-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false", "diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv", "-U0", "--", "-"]).arg(Path::new("./").join(rel));
+    c.current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    crate::pty::scrub_env(&mut c);
+    // git reads all of stdin before it writes, so a big `old` can't block on a full pipe
+    crate::profile::run_with_input(c, Some(old.as_bytes()), Duration::from_secs(3)).map(|t| crate::edit::from_diff(&t))
+}
+
+/// FR-131: one file against HEAD for the shared-file panel; a new file shows all its lines
+pub(crate) fn file_diff(root: &Path, rel: &str) -> String {
+    const PLAIN: [&str; 4] = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"];
+    let mut text = git(root, &[&["--literal-pathspecs", "diff"], &PLAIN[..], &["HEAD", "--", rel]].concat()).unwrap_or_default();
+    if text.is_empty() {
+        let new = Path::new("./").join(rel);
+        text = git(root, &[&["diff", "--no-index"], &PLAIN[..3], &["--", "/dev/null", &new.to_string_lossy()]].concat()).unwrap_or_default();
+    }
+    let mut cut = text.len().min(MAX_DIFF);
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    redact(&text[..cut])
+}
+
 /// FR-71: worktree name = part of the folder and of branch `gembala/<name>`
 pub fn valid_name(n: &str) -> bool {
     (1..=40).contains(&n.len()) && n.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) && n.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) && !n.contains("..")

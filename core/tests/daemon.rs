@@ -680,6 +680,84 @@ fn fr133_a_slow_repo_does_not_hold_the_connection() {
     let _ = std::fs::remove_dir_all(bin);
 }
 
+/// FR-131: git that is slow for an edit report or for the panel's diffs holds up no keystroke, and reports for one file
+/// keep their order.
+#[test]
+fn fr131_a_slow_repo_does_not_hold_the_connection() {
+    let bin = std::env::temp_dir().join(format!("gbl-{}-shslow-bin", std::process::id()));
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = std::env::var("PATH").unwrap_or_default();
+    let slow = bin.join("slow");
+    script(&bin.join("git"), &format!("#!/bin/sh\n[ -f '{}' ] && sleep 1\nPATH='{path}' exec git \"$@\"\n", slow.display()));
+    let d = start_env("shslow", 3600, &[("PATH", &PathBuf::from(format!("{}:{path}", bin.display())))]);
+    let repo = d.dir.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::write(repo.join("a.txt"), "1\n2\n3\n4\n5\n").unwrap();
+    for args in [&["init", "-q"][..], &["add", "a.txt"], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a"]] {
+        assert!(Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap().status.success());
+    }
+    std::fs::write(repo.join("a.txt"), "1\n2\ntiga\n4\n5\n").unwrap();
+    let exe = env!("CARGO_BIN_EXE_gembala");
+    // each pane reports one edit when its file appears: the second has no patch, so the daemon compares the file with git
+    let fake = d.dir.join("claude.sh");
+    let input = |resp: Value| json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": "t", "tool_input": {"file_path": repo.join("a.txt")}, "tool_response": resp}).to_string();
+    std::fs::write(d.dir.join("1.json"), input(json!({"structuredPatch": [{"oldStart": 3, "oldLines": 1, "newStart": 3, "newLines": 1, "lines": ["-3", "+tiga"]}]}))).unwrap();
+    std::fs::write(d.dir.join("2.json"), input(json!({}))).unwrap();
+    script(&fake, &format!("#!/bin/sh\ncd '{r}/repo'\nn=1; mkdir '{r}/1.on' 2>/dev/null || n=2\necho '{{}}' | '{exe}' hook claude prompt\ntouch '{r}'/$n.ready\nwhile [ ! -f '{r}'/$n.go ]; do sleep 0.1; done\n'{exe}' hook claude tool < '{r}'/$n.json\nsleep 60\n", r = d.dir.display()));
+    let mut ui = Cli::ui(&d);
+    profiles(&d, &mut ui, &format!("[[profile]]\nid = \"claude\"\ncommand = {}\n", json!(fake)), "claude.sh");
+    let mut panes = vec![];
+    for n in [1, 2] {
+        panes.push(ui.call("pane.create", json!({"profile": "claude", "workspace": "w"}))["result"]["pane"].as_u64().unwrap());
+        let t0 = Instant::now();
+        while !d.dir.join(format!("{n}.ready")).exists() {
+            assert!(t0.elapsed() < Duration::from_secs(20), "pane {n} didn't start");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    std::thread::sleep(Duration::from_secs(2)); // the turns' own snapshots are done
+    std::fs::write(d.dir.join("1.go"), "").unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    std::fs::write(repo.join("a.txt"), "1\n2\ntiga\n4\nlima\n").unwrap();
+    std::fs::write(&slow, "").unwrap();
+    std::fs::write(d.dir.join("2.go"), "").unwrap();
+    let quick = |ui: &mut Cli, method: &str, params: Value| {
+        let t0 = Instant::now();
+        let r = ui.call(method, params);
+        assert!(t0.elapsed() < Duration::from_millis(600), "{method} waited {:?}", t0.elapsed());
+        r
+    };
+    // while the second report is being compared (three slow git runs), typing and the UI's own methods answer
+    let t0 = Instant::now();
+    let found = loop {
+        quick(&mut ui, "pane.write", json!({"pane": panes[0], "data": ""}));
+        quick(&mut ui, "files.mute", json!({"pane": panes[0], "path": "none"}));
+        let r = quick(&mut ui, "files.shared", json!({}))["result"]["roots"].clone();
+        if r[0]["files"][0]["path"] == "a.txt" {
+            break r;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(20), "never shared: {r}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(t0.elapsed() > Duration::from_secs(1), "git wasn't slow, so this proves nothing");
+    assert_eq!(found[0]["files"][0]["who"][0]["ranges"], json!([[3, 3]]), "{found}");
+    assert_eq!(found[0]["files"][0]["who"][1]["ranges"], json!([[5, 5]]), "{found}");
+    // the panel's diff is slow too: typing is answered first
+    writeln!(ui.w, "{}", json!({"id": 9001, "method": "files.shared", "params": {"pane": panes[0]}})).unwrap();
+    ui.events.clear();
+    quick(&mut ui, "pane.write", json!({"pane": panes[0], "data": ""}));
+    assert!(!ui.events.iter().any(|e| e["id"] == 9001), "the diff was answered first");
+    let r = loop {
+        let v = ui.recv();
+        assert!(!v.is_null(), "files.shared never answered");
+        if v["id"] == 9001 {
+            break v;
+        }
+    };
+    assert!(r["result"]["files"][0]["diff"].as_str().unwrap().contains("+tiga"), "{r}");
+    let _ = std::fs::remove_dir_all(bin);
+}
+
 /// FR-134 (TECH 84.5): ports of a pane's processes are listed, and only the process that holds one is stopped.
 #[test]
 fn fr134_ports_of_a_pane() {
@@ -1835,6 +1913,326 @@ fn profiles(d: &Daemon, ui: &mut Cli, toml: &str, wait_for: &str) {
 
 fn sh_profile(id: &str, script: &str) -> String {
     format!("[[profile]]\nid = \"{id}\"\ncommand = \"sh\"\nargs = [\"-c\", {}]\n", json!(script))
+}
+
+/// FR-70: an agent without hooks (Codex: its status is read from the screen) has restore points too.
+#[test]
+fn fr70_a_turn_read_from_the_screen_is_kept() {
+    let d = start("fr70layar");
+    let mut ui = Cli::ui(&d);
+    let repo = d.dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    for a in [&["init", "-q"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"]] {
+        assert!(std::process::Command::new("git").args(a).current_dir(&repo).status().unwrap().success());
+    }
+    let fake = d.dir.join("codex.sh");
+    script(&fake, &format!("#!/bin/sh\ncd '{}'\nsleep 3.5\nfor i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo \"• Working (${{i}}s • esc to interrupt)\"; sleep 0.5; [ $i = 8 ] && echo x > baru.txt; done\nclear; echo selesai; sleep 60\n", repo.display()));
+    profiles(&d, &mut ui, &format!("[[profile]]\nid = \"codex\"\ncommand = {}\n", json!(fake)), "codex.sh");
+    let pane = ui.call("pane.create", json!({"profile": "codex", "workspace": "w"}))["result"]["pane"].as_u64().unwrap();
+    let t0 = Instant::now();
+    loop {
+        let r = ui.call("git.turns", json!({"pane": pane}))["result"].clone();
+        if r[0]["files"] == 1 {
+            break;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(40), "turns: {r} {}", ui.call("pane.info", json!({"pane": pane})));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// FR-132 (criterion 35): finished turns wait in one queue with everything changed since the work began; a tick belongs to
+/// the content, a commit takes only files of the row as they were shown, and the list outlives the daemon without the
+/// agent's words.
+#[test]
+fn fr132_finished_work_waits_to_be_checked() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut d = start("fr132");
+    let mut ui = Cli::ui(&d);
+    let exe = env!("CARGO_BIN_EXE_gembala");
+    let repo = d.dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let out = |a: &[&str]| String::from_utf8(Command::new("git").args(a).current_dir(&repo).output().unwrap().stdout).unwrap();
+    out(&["init", "-q"]);
+    out(&["config", "user.name", "t"]);
+    out(&["config", "user.email", "t@t"]);
+    for f in ["a.txt", "b.txt", "lain.txt"] {
+        std::fs::write(repo.join(f), "satu\ndua\n").unwrap();
+    }
+    out(&["add", "."]);
+    out(&["commit", "-qm", "i"]);
+    std::fs::write(repo.join("lain.txt"), "punya user\n").unwrap(); // the user's own change, before any turn
+    let fake = d.dir.join("claude.sh");
+    script(&fake, &format!("#!/bin/sh\nfor x in satu dua; do mkdir '{r}'/$x.on 2>/dev/null && break; done\nn='{r}'/$x.next\ncd '{r}/repo'\nwhile :; do\nif [ -f $n ]; then mv $n $n.run; sh $n.run; rm $n.run; fi\nsleep 0.1\ndone\n", r = d.dir.display()));
+    profiles(&d, &mut ui, &format!("[[profile]]\nid = \"claude\"\ncommand = {}\n", json!(fake)), "claude.sh");
+    let mut panes = vec![];
+    for n in ["satu", "dua"] {
+        panes.push(ui.call("pane.create", json!({"profile": "claude", "workspace": "w"}))["result"]["pane"].as_u64().unwrap());
+        let t0 = Instant::now();
+        while !d.dir.join(format!("{n}.on")).exists() {
+            assert!(t0.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    let dir = d.dir.clone();
+    // one turn: the snapshot before it is done once its ref exists, so the work can't slip in front of it
+    let turn = |ui: &mut Cli, id: &str, pane: u64, work: &str, says: &str| {
+        let turns = |ui: &mut Cli| ui.call("git.turns", json!({"pane": pane}))["result"].as_array().unwrap().len();
+        let had = turns(ui);
+        std::fs::write(dir.join(format!("{id}.json")), json!({"hook_event_name": "Stop", "last_assistant_message": says}).to_string()).unwrap();
+        let tmp = dir.join(format!("{id}.tmp"));
+        std::fs::write(&tmp, format!("echo '{{}}' | '{exe}' hook claude prompt\nsleep 1.5\n{work}\n'{exe}' hook claude stop < '{}'\n", dir.join(format!("{id}.json")).display())).unwrap();
+        std::fs::rename(&tmp, dir.join(format!("{id}.next"))).unwrap();
+        let t0 = Instant::now();
+        while turns(ui) == had {
+            assert!(t0.elapsed() < Duration::from_secs(30), "{id}: the turn didn't end");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let list = |ui: &mut Cli| ui.call("review.list", json!({}))["result"]["items"].clone();
+    let get = |ui: &mut Cli, id: &Value| ui.call("review.get", json!({"id": id}))["result"]["files"].clone();
+
+    // an answer changes nothing: history only, and several in a row are one
+    turn(&mut ui, "dua", panes[1], ":", "Jawaban saja");
+    turn(&mut ui, "dua", panes[1], ":", "Jawaban lagi");
+    let l = list(&mut ui);
+    assert_eq!((l.as_array().unwrap().len(), &l[0]["answer"]), (1, &json!(true)), "{l}");
+    assert!(l[0]["done"].is_u64(), "{l}");
+
+    // two turns of one agent: one row, from before the first to after the second
+    turn(&mut ui, "satu", panes[0], "echo tiga >> a.txt", "Langkah satu");
+    turn(&mut ui, "satu", panes[0], "echo empat >> a.txt; echo baru > baru.txt", "Langkah dua selesai");
+    let l = list(&mut ui);
+    let row = l[1].clone();
+    assert_eq!((l.as_array().unwrap().len(), &row["pane"], &row["files"], &row["add"], &row["del"]), (2, &json!(panes[0]), &json!(2), &json!(3), &json!(0)), "{l}");
+    assert_eq!((&row["summary"], &row["done"], &row["alive"], &row["gone"]), (&json!("Langkah dua selesai"), &Value::Null, &json!(true), &json!(false)), "{l}");
+    assert!(row.get("root").is_none() && row.get("before").is_none(), "{row}");
+    let id = row["id"].clone();
+    let f = get(&mut ui, &id);
+    assert_eq!(f.as_array().unwrap().iter().map(|x| x["path"].as_str().unwrap()).collect::<Vec<_>>(), ["a.txt", "baru.txt"], "only its own files: {f}");
+    assert!(f[0]["seen"] == false && f[0]["again"] == false && f[0]["dirty"] == true, "{f}");
+    let diff = ui.call("review.get", json!({"id": id, "path": "a.txt"}))["result"]["diff"].as_str().unwrap().to_string();
+    assert!(diff.contains("+tiga") && diff.contains("+empat"), "{diff}");
+    assert_eq!(ui.call("review.get", json!({"id": id, "path": "lain.txt"}))["error"]["code"], "bad_params");
+
+    // the tick follows the content
+    let (ha, hb) = (f[0]["hash"].clone(), f[1]["hash"].clone());
+    ui.call("review.seen", json!({"id": id, "path": "a.txt", "hash": ha}));
+    assert_eq!(get(&mut ui, &id)[0]["seen"], true);
+    std::fs::write(repo.join("a.txt"), "satu\ndua\ntiga\nempat\nlima\n").unwrap();
+    let f = get(&mut ui, &id);
+    assert!(f[0]["seen"] == false && f[0]["again"] == true && f[0]["add"] == 3, "{f}");
+    assert_eq!(f[1]["again"], false, "{f}");
+
+    // a commit of content the user wasn't shown, of a file outside the row, or without a message does nothing
+    let commit = |ui: &mut Cli, files: Value, msg: &str| ui.call("review.commit", json!({"id": id, "message": msg, "files": files}));
+    assert_eq!(commit(&mut ui, json!({"a.txt": ha, "baru.txt": hb}), "x")["error"]["code"], "review_changed");
+    assert_eq!(commit(&mut ui, json!({"lain.txt": ""}), "x")["error"]["code"], "bad_params");
+    let now = json!({"a.txt": f[0]["hash"], "baru.txt": hb});
+    assert!(commit(&mut ui, now.clone(), " ").to_string().contains("empty_message"));
+    assert_eq!(out(&["log", "--format=%s"]).trim(), "i");
+    assert_eq!(list(&mut ui)[1]["done"], Value::Null, "a refused commit leaves the row");
+
+    // on disk: private, and without the agent's words
+    let file = d.dir.join("cfg/review.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("baru.txt") && !text.contains("selesai") && !text.contains("Langkah"), "{text}");
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+
+    // another daemon: the row, its files and its diff are still there; nothing can be sent to the pane
+    let _ = d.child.kill();
+    let _ = d.child.wait();
+    let _ = std::fs::remove_file(d.dir.join("gembala.lock"));
+    let fresh = spawn_in(d.dir.clone(), 3600, &[]);
+    let old = std::mem::replace(&mut d, fresh);
+    std::mem::forget(old); // its Drop would delete the shared folder
+    let mut ui = Cli::ui(&d);
+    std::thread::sleep(Duration::from_secs(2)); // the startup prune has run
+    let l = list(&mut ui);
+    assert!(l[1]["id"] == id && l[1]["alive"] == false && l[1]["gone"] == false && l[1]["summary"].is_null() && l[1]["name"] == row["name"], "{l}");
+    assert_eq!(get(&mut ui, &id), f);
+    assert!(ui.call("review.get", json!({"id": id, "path": "baru.txt"}))["result"]["diff"].as_str().unwrap().contains("+baru"));
+    assert_eq!(ui.call("review.send", json!({"id": id, "body": "x", "n": 1}))["error"]["code"], "no_such_pane");
+
+    // the commit holds the row's files and nothing else, and closes it
+    let r = commit(&mut ui, now, "kerjaan agent");
+    assert!(r["result"]["commit"].is_string(), "{r}");
+    assert_eq!(out(&["show", "--name-only", "--format=%s"]).split_whitespace().collect::<Vec<_>>(), ["kerjaan", "agent", "a.txt", "baru.txt"]);
+    assert!(out(&["status", "--porcelain"]).contains("lain.txt"));
+    let l = list(&mut ui);
+    assert!(l[1]["done"].is_u64() && l[1]["commit"] == r["result"]["commit"], "{l}");
+    // checked: what the last turn left, not the folder now
+    assert_eq!(get(&mut ui, &id)[0]["add"], 2);
+
+    // HEAD moves during a turn: the agent's own commit is its work, what another branch brings is not
+    out(&["checkout", "-q", "-b", "cabang"]);
+    std::fs::write(repo.join("bawaan.txt"), "dari cabang\n").unwrap();
+    std::fs::write(repo.join("b.txt"), "dari cabang\n").unwrap();
+    out(&["add", "bawaan.txt", "b.txt"]);
+    out(&["commit", "-qm", "cabang"]);
+    out(&["checkout", "-q", "-"]);
+    std::thread::sleep(Duration::from_millis(1100)); // the reflog counts in seconds
+    let pane = ui.call("pane.create", json!({"profile": "claude", "workspace": "w"}))["result"]["pane"].as_u64().unwrap();
+    std::thread::sleep(Duration::from_secs(4)); // past the start screen
+    turn(&mut ui, "dua", pane, "echo x > sendiri.txt; git add sendiri.txt; git commit -qm sendiri", "");
+    let row = list(&mut ui)[2].clone();
+    assert!(row["files"] == 1 && row["moved"].is_null(), "{row}");
+    assert_eq!(get(&mut ui, &row["id"])[0]["dirty"], false, "already committed by the agent, still to be checked");
+    turn(&mut ui, "dua", pane, "git checkout -q cabang; echo y > milik.txt; echo z > ikut.txt; git add ikut.txt; git commit -qm ikut; echo ubah >> bawaan.txt", "");
+    let row = list(&mut ui)[2].clone();
+    assert_eq!(row["moved"], true, "{row}");
+    let f = get(&mut ui, &row["id"]);
+    assert_eq!(f.as_array().unwrap().iter().map(|x| x["path"].as_str().unwrap()).collect::<Vec<_>>(), ["bawaan.txt", "ikut.txt", "milik.txt"], "b.txt came with the branch: {f}");
+}
+
+/// FR-131 (criterion 34): two agents that changed the same file in one folder are told apart by line; other files, other
+/// worktrees and paths outside the folder are not; an agent that doesn't report is only a guess, and only when nobody
+/// else could have made the change.
+#[test]
+fn fr131_a_file_two_agents_change_is_named() {
+    let d = start("fr131");
+    let mut ui = Cli::ui(&d);
+    let exe = env!("CARGO_BIN_EXE_gembala");
+    let repo = d.dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |a: &[&str]| assert!(std::process::Command::new("git").args(a).current_dir(&repo).stdout(std::process::Stdio::null()).status().unwrap().success());
+    let lines = |n: u32| (1..=n).map(|i| format!("baris {i}\n")).collect::<String>();
+    git(&["init", "-q"]);
+    for f in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(repo.join(f), lines(40)).unwrap();
+    }
+    std::fs::write(repo.join(".gitignore"), "build\n").unwrap();
+    std::fs::write(d.dir.join("luar.txt"), lines(40)).unwrap();
+    std::os::unix::fs::symlink(d.dir.join("luar.txt"), repo.join("link.txt")).unwrap();
+    git(&["add", "a.txt", "b.txt", "c.txt", ".gitignore"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i"]);
+    git(&["worktree", "add", "-q", "../wt"]);
+    // each pane runs whatever the test puts in `<name>.next`, so the test decides the order; the Claude panes share one
+    // profile (only a built-in id is a known agent) and take the names in turn
+    let cfg = d.dir.join("cfg");
+    let agent = |id: &str, names: &str, idle: &str| {
+        let file = d.dir.join(format!("{id}.sh"));
+        script(&file, &format!("#!/bin/sh\nfor x in {names}; do mkdir '{r}'/$x.on 2>/dev/null && break; done\nn='{r}'/$x.next\ncase $x in lain) cd '{r}/wt';; *) cd '{r}/repo';; esac\nwhile :; do\nif [ -f $n ]; then mv $n $n.run; sh $n.run; rm $n.run; fi\n{idle}\nsleep 0.2\ndone\n", r = d.dir.display()));
+        format!("[[profile]]\nid = \"{id}\"\ncommand = {}\n", json!(file))
+    };
+    let toml = agent("claude", "satu dua lain", "") + &agent("codex", "tiga", "echo \"• Working (1s • esc to interrupt)\"");
+    let run = |id: &str, script: String| {
+        let (tmp, next) = (d.dir.join(format!("{id}.tmp")), d.dir.join(format!("{id}.next")));
+        std::fs::write(&tmp, script).unwrap();
+        std::fs::rename(&tmp, &next).unwrap();
+        let t0 = Instant::now();
+        while next.exists() || d.dir.join(format!("{id}.next.run")).exists() {
+            assert!(t0.elapsed() < Duration::from_secs(20), "{id} is stuck");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let hook = |id: &str, ev: &str, body: Value| {
+        let f = d.dir.join(format!("{id}.json"));
+        std::fs::write(&f, body.to_string()).unwrap();
+        run(id, format!("'{exe}' hook claude {ev} < '{}'\n", f.display()));
+    };
+    // the agent's edit: `line` replaced by `new` lines
+    let edit = |id: &str, path: &std::path::Path, line: usize, new: usize, pad: usize| {
+        let old = std::fs::read_to_string(path).unwrap_or_default();
+        let mut all: Vec<String> = old.lines().map(String::from).collect();
+        all.splice(line - 1..line, (0..new).map(|i| format!("{id} {i}")));
+        std::fs::write(path, all.join("\n") + "\n").unwrap();
+        let patch: Vec<String> = std::iter::once("-x".to_string()).chain((0..new).map(|_| "+y".to_string())).collect();
+        hook(id, "tool", json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": "t", "tool_input": {"file_path": path, "new_string": "z".repeat(pad)},
+            "tool_response": {"structuredPatch": [{"oldStart": line, "oldLines": 1, "newStart": line, "newLines": new, "lines": patch}]}}));
+    };
+    let shared = |ui: &mut Cli| ui.call("files.shared", json!({}))["result"]["roots"].clone();
+    let until = |ui: &mut Cli, what: &str, secs: u64, ok: &dyn Fn(&Value) -> bool| {
+        let t0 = Instant::now();
+        loop {
+            let r = shared(ui);
+            if ok(&r) {
+                return r;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(secs), "{what}: {r}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    std::fs::create_dir_all(&cfg).unwrap();
+    profiles(&d, &mut ui, &toml, "codex.sh");
+    let open = |ui: &mut Cli, profile: &str, name: &str| {
+        let pane = ui.call("pane.create", json!({"profile": profile, "workspace": "w"}))["result"]["pane"].as_u64().unwrap();
+        let t0 = Instant::now();
+        while !d.dir.join(format!("{name}.on")).exists() {
+            assert!(t0.elapsed() < Duration::from_secs(10), "{name} didn't start");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        pane
+    };
+    let (one, two, _other) = (open(&mut ui, "claude", "satu"), open(&mut ui, "claude", "dua"), open(&mut ui, "claude", "lain"));
+    for id in ["satu", "dua", "lain"] {
+        hook(id, "prompt", json!({}));
+    }
+
+    // working at the same time on other files, in another worktree, or outside the folder is not shared
+    edit("satu", &repo.join("a.txt"), 10, 3, 0);
+    edit("dua", &repo.join("b.txt"), 10, 1, 0);
+    edit("lain", &d.dir.join("wt/a.txt"), 10, 1, 0);
+    for p in ["../repo/../luar.txt", "link.txt"] {
+        edit("satu", &repo.join(p), 2, 1, 0);
+        edit("dua", &repo.join(p), 2, 1, 0);
+    }
+    std::fs::create_dir_all(repo.join("build")).unwrap();
+    edit("satu", &repo.join("b.txt"), 30, 1, 0);
+    let r = until(&mut ui, "same file, other lines", 5, &|r| r[0]["files"].as_array().is_some_and(|f| f.len() == 1));
+    assert_eq!((&r[0]["files"][0]["path"], &r[0]["files"][0]["overlap"]), (&json!("b.txt"), &json!([])), "{r}");
+
+    // the second agent adds lines above, then touches the first one's: the numbers follow. 1 MB of input still arrives
+    edit("dua", &repo.join("a.txt"), 1, 6, 1 << 20);
+    edit("dua", &repo.join("a.txt"), 16, 1, 0);
+    let r = until(&mut ui, "a.txt", 5, &|r| r[0]["files"][0]["overlap"] == json!([[16, 16]]));
+    let who = &r[0]["files"][0]["who"];
+    assert_eq!((&who[0]["pane"], &who[0]["ranges"], &who[0]["sure"]), (&json!(one), &json!([[15, 17]]), &json!(true)), "{who}");
+    assert_eq!((&who[1]["pane"], &who[1]["ranges"]), (&json!(two), &json!([[1, 6], [16, 16]])), "{who}");
+    let p = ui.call("files.shared", json!({"pane": one}))["result"].clone();
+    assert!(p["files"][0]["diff"].as_str().unwrap().contains("+satu 0") && p["files"][0]["lines"] == 47, "{p}");
+
+    // the user's message to both waits for the turn to end; without `queue` a busy agent still refuses
+    let say = |ui: &mut Cli, queue: bool| ui.call("msg.send", json!({"to": two, "body": "Baca ulang a.txt", "queue": queue}));
+    assert_eq!(say(&mut ui, false)["error"]["code"], "target_busy");
+    assert_eq!(say(&mut ui, true)["result"]["result"], "queued");
+
+    // muted until both turns end; the other file stays
+    ui.call("files.mute", json!({"pane": two, "path": "a.txt"}));
+    until(&mut ui, "muted", 2, &|r| r[0]["files"].as_array().is_some_and(|f| f.len() == 1 && f[0]["path"] == "b.txt"));
+    // committed: equal to HEAD, no longer shared
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "b"]);
+    until(&mut ui, "committed", 10, &|r| *r == json!([]));
+    edit("satu", &repo.join("b.txt"), 5, 1, 0);
+    edit("dua", &repo.join("b.txt"), 5, 1, 0);
+    until(&mut ui, "again", 5, &|r| r[0]["files"][0]["overlap"] == json!([[5, 5]]));
+    hook("dua", "stop", json!({}));
+    until(&mut ui, "turn over", 5, &|r| *r == json!([]));
+
+    // Codex reports nothing: its change is a guess, and has no name while Claude runs a shell command
+    let three = open(&mut ui, "codex", "tiga");
+    let t0 = Instant::now();
+    while ui.call("pane.info", json!({"pane": three}))["result"]["status"] != "working" {
+        assert!(t0.elapsed() < Duration::from_secs(15), "{}", ui.call("pane.info", json!({"pane": three})));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_secs(6)); // the first look only learns what was already changed
+    let change = |f: &str, line: usize| {
+        let mut all: Vec<String> = std::fs::read_to_string(repo.join(f)).unwrap().lines().map(String::from).collect();
+        all[line - 1] = "tanpa nama".into();
+        std::fs::write(repo.join(f), all.join("\n") + "\n").unwrap();
+    };
+    change("b.txt", 20);
+    let r = until(&mut ui, "guess", 15, &|r| r[0]["files"][0]["path"] == "b.txt");
+    let guess = r[0]["files"][0]["who"].as_array().unwrap().iter().find(|c| c["pane"] == three).unwrap().clone();
+    assert_eq!((&guess["sure"], &guess["ranges"]), (&json!(false), &json!([[20, 20]])), "{r}");
+    let shell = |ev: &str| json!({"hook_event_name": ev, "tool_name": "Bash", "tool_use_id": "b1", "tool_input": {"command": "sed"}});
+    hook("satu", "tool", shell("PreToolUse"));
+    edit("satu", &repo.join("c.txt"), 3, 1, 0);
+    change("c.txt", 30);
+    hook("satu", "tool", shell("PostToolUse"));
+    std::thread::sleep(Duration::from_secs(12));
+    let r = shared(&mut ui);
+    assert!(!r.to_string().contains("c.txt"), "a shell command could have made it: {r}");
 }
 
 /// FR-4: a custom agent that sent a hook is judged by its hooks; a quiet screen must not turn its `working` into `done`.

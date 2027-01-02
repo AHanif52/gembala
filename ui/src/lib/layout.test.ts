@@ -1,7 +1,7 @@
 // @ts-nocheck -- run by `npm test` (node --test), not part of the app build
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dividers, neighbor, nudge, panes, place, rects, remove, replace, setRatio, split, swap, valid, type Node } from "./layout.ts";
+import { columns, cramped, dividers, neighbor, nudge, panes, place, rects, remove, replace, setRatio, split, swap, valid, type Node } from "./layout.ts";
 
 // [1 | 2/3] : 1 left, 2 top right, 3 bottom right
 const t3 = (): Node => split(split({ pane: 1 }, 1, "row", 2), 2, "col", 3);
@@ -70,4 +70,12 @@ test("swap menukar posisi dua pane, rasio tetap", () => {
   const n = swap(t3(), 1, 3);
   assert.deepEqual(panes(n), [3, 2, 1]);
   assert.equal((n as any).ratio, (t3() as any).ratio);
+});
+
+test("a small window shows one pane at a time, a normal one never does", () => {
+  const two = { dir: "row", ratio: 0.5, a: { pane: 1 }, b: { dir: "col", ratio: 0.5, a: { pane: 2 }, b: { pane: 3 } } };
+  assert.equal(columns(two), 2);
+  assert.equal(columns({ dir: "col", ratio: 0.5, a: two, b: { pane: 4 } }), 2);
+  assert.equal(columns({ pane: 1 }), 1);
+  assert.deepEqual([cramped(2, 800, 744), cramped(1, 400, 350), cramped(2, 899, 851), cramped(4, 1280, 1000)], [true, false, false, false]);
 });

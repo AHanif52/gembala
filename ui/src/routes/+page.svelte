@@ -17,6 +17,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import WtSetup from "$lib/WtSetup.svelte";
   import { planOf, runOf, type WtPlan, type WtRun } from "$lib/worktree";
   import PortList from "$lib/PortList.svelte";
+  import ReviewPage from "$lib/ReviewPage.svelte";
+  import { split as splitReview, type Item as ReviewItem, type Note as ReviewNote } from "$lib/review";
+  import SharedFiles from "$lib/SharedFiles.svelte";
+  import { byPane, spans, type Shared } from "$lib/shared";
   import SideRail from "$lib/SideRail.svelte";
   import Icon, { type IconName } from "$lib/Icon.svelte";
   import Changes from "$lib/Changes.svelte";
@@ -45,7 +49,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { listen } from "@tauri-apps/api/event";
   import { call, b64 } from "$lib/daemon";
   import {
-    dividers, neighbor, nudge, panes, place, rects, remove, replace, setRatio, split, swap, valid,
+    columns, cramped, dividers, neighbor, nudge, panes, place, rects, remove, replace, setRatio, split, swap, valid,
     type Arrow, type Dir, type Divider, type Node,
   } from "$lib/layout";
   import { safeResume, suggestion } from "$lib/resume";
@@ -507,6 +511,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
   // FR-16, FR-26, FR-73: harness. `runs` = latest run per workspace id (the daemon pushes harness.state)
   let newTask = $state(false);
+  let newTaskText = $state(""); // pen 208: the box opens with this once
+  $effect(() => void (newTask || (newTaskText = "")));
   // 3b: the recipe card builder is a sidebar tab, but not a pane tab: it lives outside `ws.tabs`, so the Jejerin grid, LIVE_TABS,
   // pane.attach and layout.json never see it (it is session only). `rshow` remembers which pane tab was current, so picking any
   // pane tab (any `at = {…}` is a new object, even to the same tab) hides the builder without every caller having to know about it.
@@ -1550,7 +1556,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let error = $state("");
   let box = $state<HTMLDivElement>();
 
-  const lines = $derived(tab && !zoomed && !gridOwner ? dividers(tab.tree) : []);
   const uid = () => Math.random().toString(36).slice(2, 10);
   const base = (p: string | null | undefined) => (p ? p.split("/").filter(Boolean).at(-1) ?? "/" : "");
   const home = (p: string | null | undefined) => (p ?? "").replace(/^\/Users\/[^/]+/, "~");
@@ -1677,7 +1682,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   }
 
   async function openChanges(pane: number) {
-    mdPanel = null; folderPanel = null;
+    mdPanel = null; folderPanel = null; sharePane = null;
     if (changes) return void (changes = null);
     loadChanges(pane);
   }
@@ -1690,7 +1695,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       return;
     }
     panelW = Math.min(innerWidth * 0.7, Math.max(panelW, 620));
-    changes = null; drawer = false; mdRaw = false;
+    changes = null; drawer = false; mdRaw = false; sharePane = null;
     mdPanel = { pane, path };
   }
 
@@ -1698,7 +1703,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (folderPanel?.pane === pane && !mdPanel) return void (folderPanel = null);
     if (mdPanel && !canSwitch(mdDirty)) return; // unsaved Markdown stays in front; its own question handles leaving
     panelW = Math.min(innerWidth * 0.7, Math.max(panelW, 560));
-    changes = null; drawer = false; mdPanel = null; mdRaw = false; mdEditing = false;
+    changes = null; drawer = false; mdPanel = null; mdRaw = false; mdEditing = false; sharePane = null;
     folderPanel = { pane, dir: null };
   }
 
@@ -1820,11 +1825,12 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     say(a.op === "restore" ? tt("chg.restored", { file: paths[0] }) : tt("chg.committed", { commit: r.commit }));
     loadChanges(c.pane);
   }
+  let sharePane = $state<number | null>(null); // whose panel (pen 319) is open
   let panelW = $state(460); // FR-22: changes panel width, saved in the layout
   // FR-99 P2: the message drawer is a column, not a layer over the pane (it used to cover the cards' buttons, A2 no 7).
   // The grid narrows by its width like it does for the changes panel, so every card stays clickable.
   const drawerW = 360;
-  const rightPad = $derived((changes ? panelW : mdPanel ? (mdEditing ? Math.min(innerWidth * 0.7, 900) : panelW) : folderPanel ? panelW : 0) + (drawer ? drawerW : 0));
+  const rightPad = $derived((changes ? panelW : mdPanel ? (mdEditing ? Math.min(innerWidth * 0.7, 900) : panelW) : folderPanel || sharePane !== null ? panelW : 0) + (drawer ? drawerW : 0));
   $effect(() => {
     const f = tab?.focus;
     if (changes && f !== undefined && f !== changes.pane && !dead[f]) loadChanges(f);
@@ -2291,8 +2297,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (!tab) return;
     if (group === "split") splitFocused(arg === "down" ? "col" : "row");
     else if (group === "focus" && !zoomed) tab.focus = neighbor(tab.tree, tab.focus, arg as Arrow) ?? tab.focus;
-    else if (group === "resize" && !zoomed) tab.tree = nudge(tab.tree, tab.focus, arg as Arrow);
-    else if (group === "swap" && !zoomed) {
+    else if (group === "resize" && !single) tab.tree = nudge(tab.tree, tab.focus, arg as Arrow);
+    else if (group === "swap" && !single) {
       // FR-37: the focused pane swaps places with its neighbor; focus follows the moved pane
       const other = neighbor(tab.tree, tab.focus, arg as Arrow);
       if (other !== null) tab.tree = swap(tab.tree, tab.focus, other);
@@ -2327,7 +2333,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
   /// FR-39: palette = tabs, profiles, and every action with its shortcut (doubles as the shortcut list).
   /// Gembala.pen 03: titled groups, agent icons, right-aligned shortcuts, hint footer.
-  type PalItem = { label: string; hint: string; kind: "tab" | "profile" | "action"; agent?: string; go: () => void };
+  type PalItem = { label: string; hint: string; kind: "tab" | "profile" | "action"; agent?: string; icon?: "plan" | "search"; go: () => void };
   type PalGroup = { title: string; items: PalItem[] };
   async function openPalette() {
     // ⌘P again = close
@@ -2407,6 +2413,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     const recycled = rest.filter((it) => recent.includes(it.label)).sort((a, b) => recent.indexOf(a.label) - recent.indexOf(b.label));
     const left = rest.filter((it) => !recent.includes(it.label));
     const group = (title: string, items: PalItem[]) => ({ title, items });
+    // pen 208: nothing matches: what was typed becomes a task or a search instead of a dead end
+    const q = pal.q.trim();
+    if (!matched.length && q) {
+      const find = pal.keys.find(([id]) => id === "term.find");
+      return [group(tt("pal.noneAsk"), [
+        { label: tt("pal.asTask"), hint: q, kind: "action", icon: "plan", go: () => ((newTaskText = q), (newTask = true)) },
+        ...(tab && tiles[tab.focus] ? [{ label: tt("pal.findHere"), hint: find ? pretty(find[2]) : "", kind: "action" as const, icon: "search" as const, go: () => tiles[tab!.focus]?.openFind() }] : []),
+      ])];
+    }
     return [
       group(tt("pal.match"), top),
       group(tt("pal.recent"), recycled),
@@ -3302,6 +3317,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       // switched off while it was still connecting
       if (hosts.find((x) => x.name === h.name)?.off) return void invoke("host_disconnect", { name: h.name }).catch(() => {});
       hostState[h.name] = "ok";
+      loadShared(h.name);
+      loadReview(h.name);
       delete hostTry[h.name];
       hostVer[h.name] = String((await call("daemon.info", {}, h.name).catch(() => null))?.daemon ?? "");
       tgHosts[h.name] = await call("telegram.status", {}, h.name).catch(() => null);
@@ -3425,6 +3442,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 
   /// FR-114: ssh dropped. The panes keep running on the host; tries again by itself (poll), or now from the card.
   function hostLost(name: string) {
+    sharedAll = { ...sharedAll, [name]: {} };
+    reviewAll = { ...reviewAll, [name]: [] };
     if (!hosts.some((h) => h.name === name) || hostState[name] === "off") return;
     hostState[name] = "lost";
     hostTry[name] = { n: 0, at: Date.now() + retryIn(0) * 1000, why: hostTry[name]?.why ?? "" };
@@ -3953,6 +3972,47 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let appUse = $state<Use>({ cpu: null, rss: 0 }); // Gembala's own window: only read while the card of this Mac is open
   let rawStats: Record<string, Stats> = {};
   const meters = $derived(sidebar && !simple);
+  // FR-131 (TECH 84.2): files two working agents both changed, per machine; the daemon tells every change
+  let sharedAll = $state.raw<Shared>({});
+  const shared = $derived(byPane(sharedAll));
+  const loadShared = (host = "") =>
+    call("files.shared", {}, host || undefined)
+      .then((r) => (sharedAll = { ...sharedAll, [host]: Object.fromEntries((r?.roots ?? []).map((x: any) => [x.root, x.files])) }))
+      .catch(() => {}); // an older daemon doesn't know it
+  const shareName = (p: number) => labels[p] || paneLabel(p);
+  function openShared(pane: number) {
+    if (mdPanel && !canSwitch(mdDirty)) return; // unsaved Markdown stays in front, as in toggleFolder
+    panelW = Math.min(innerWidth * 0.7, Math.max(panelW, 460));
+    changes = null; drawer = false; mdPanel = null; mdRaw = false; mdEditing = false; folderPanel = null;
+    sharePane = pane;
+  }
+  const muteShared = (pane: number, path: string) => call("files.mute", { pane, path }).catch((e) => say(errText(e)));
+  /// both get the same text through their queue; an agent at work reads it when its turn ends
+  async function tellShared(to: number[], body: string): Promise<string> {
+    const errs = await Promise.all(to.map((p) => call("msg.send", { to: p, body, queue: true }).then(() => "", (e) => errText(e))));
+    refreshMsgs();
+    const bad = to.filter((_, i) => errs[i]);
+    if (bad.length) return tt("share.sendFail", { names: bad.map(shareName).join(", "), why: errs.find(Boolean) ?? "" });
+    say(tt("share.sent"));
+    return "";
+  }
+
+  // FR-132 (TECH 84.3): finished work nobody checked, per machine
+  let reviewAll = $state.raw<Record<string, ReviewItem[]>>({});
+  const reviews = $derived(Object.values(reviewAll).flat());
+  let reviewOpen = $state(false);
+  let reviewNotes = $state<Record<string, ReviewNote[]>>({}); // typed, not sent yet
+  const loadReview = (host = "") =>
+    call("review.list", {}, host || undefined)
+      .then((r) => (reviewAll = { ...reviewAll, [host]: (r?.items ?? []).map((i: any) => ({ ...i, host })) }))
+      .catch(() => {}); // an older daemon doesn't know it
+  const reviewSide = $derived.by(() => {
+    const { open, today } = splitReview(reviews, now);
+    return open.length || today.length ? { open: open.length, shown: reviewOpen } : null;
+  });
+  const reviewWs = (i: ReviewItem) => (i.pane !== null && wss.find((w) => w.tabs.some((x) => panes(x.tree).includes(i.pane!)))?.name) || i.workspace;
+  $effect(() => void (at.ws, at.tab, untrack(() => (reviewOpen = false)))); // a tab was picked: show it
+
   // FR-134: open ports per machine, read in the same round, also without a sidebar (the pane head shows them)
   let portsOn = $state.raw<Record<string, Port[]>>({});
   const ports = $derived.by(() => {
@@ -4158,8 +4218,15 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
         syncHold(payload.params.pane, meta[payload.params.pane]?.limit ?? null, payload.params.login?.step ?? null);
         if (payload.params.login) notice(payload.params.pane, "failed");
       }
+      if (payload.event === "review.changed") loadReview(payload.host && payload.host !== "local" ? payload.host : "");
+      if (payload.event === "files.shared") {
+        const host = payload.host && payload.host !== "local" ? payload.host : "";
+        sharedAll = { ...sharedAll, [host]: { ...sharedAll[host], [payload.params.root]: payload.params.files } };
+      }
       // the daemon skipped events while this window's queue was full: reload what the events carry
       if (payload.event === "resync") {
+        loadShared(payload.host && payload.host !== "local" ? payload.host : "");
+        loadReview(payload.host && payload.host !== "local" ? payload.host : "");
         refreshMsgs().then(sweep);
         call("telegram.status").then((r) => (tg = r ?? { state: "off" })).catch(() => {});
         call("usage.list").then((r) => (usageRows = Array.isArray(r?.rows) ? r.rows : [])).catch(() => {});
@@ -4172,6 +4239,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     // an older daemon has no telegram.* (unknown_method): stays off
     call("telegram.status").then((r) => (tg = r ?? { state: "off" })).catch(() => {});
     call("usage.list").then((r) => (usageRows = Array.isArray(r?.rows) ? r.rows : [])).catch(() => {});
+    loadShared();
+    loadReview();
     // an older daemon has no update.* either: no update badge
     call("update.status").then((r) => (upd = r)).catch(() => {});
     getVersion().then((v) => (appVer = v)).catch(() => {});
@@ -4242,6 +4311,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   });
   /// what Sidebar.svelte calls (FR-119, TECH 70.3): the page keeps state and actions, the sidebar draws
   const sideFn = {
+    openReview: () => (reviewOpen = !reviewOpen),
     acctOf, addHostWorkspace, addWorkspace, agentLabel, ago, asDot, boxDot, closeRecipe, closeTabs, connectHost, copy, dismissHelperTip,
     dotOf, dragSide, goNeed, hasGridOf, helperDot, helperRows, helperStatus, home, hostName, jumpTo, needCountIn, needIcon,
     needSub, needTitle, needWho, newTab, openLoad, openPalette, openPorts, openTab, paneAgent, paneCut, profileMenu, relLink, rowEnd, rowParams, saveEdit, sendNow,
@@ -4276,8 +4346,23 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /// where the panes start: right of the sidebar, or of the narrow rail it folds into. Ringkas has one width (pen 197).
   const sideWidth = $derived(sideSize === "compact" ? 212 : sideW);
   const left = $derived(sidebar ? sideWidth : 48);
+  /// FR-129 (8), pen 207: too narrow for panes side by side: the tree stays as it is, only the focused one shows
+  let winW = $state(innerWidth);
+  const narrow = $derived(!!tab && !zoomed && cramped(gridOwner ? new Set(gridBox.map((r) => r.x)).size : columns(tab.tree), winW, winW - left - rightPad));
+  const single = $derived(zoomed || narrow);
+  const lines = $derived(tab && !single && !gridOwner ? dividers(tab.tree) : []);
+  const chips = $derived(narrow && !gridOwner && tab ? panes(tab.tree) : []);
+  const strip = $derived(!!(owner || gridOwner || chips.length));
 </script>
 
+<svelte:window bind:innerWidth={winW} />
+{#snippet paneChips()}
+  {#each chips as p (p)}
+    <button class="gchip nchip" class:on={tab?.focus === p} class:blocked={stat(p) === "blocked"} aria-pressed={tab?.focus === p} title={paneStatusText(p) || undefined} onclick={() => tab && (tab.focus = p)}>
+      <i class={stat(p)}></i><span class="gname">{shareName(p)}</span></button>
+  {/each}
+  {#if chips.length}<span class="grow"></span><small class="nhint">{tt("main.narrow")}</small>{/if}
+{/snippet}
 {#snippet icon(name: string)}
   <!-- ikon garis 12px gaya Warp; currentColor ikut warna chip -->
   <svg class="ic" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
@@ -4327,7 +4412,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
 {/if}
 {#if sidebar}
   <Sidebar bind:wss bind:editing bind:updOpen bind:hostEdit {at} {meta} {hosts} {hostGroups} {hostState} {hostTry} {hostUpd} {runs} {needList} {order} {rtabs} {showKey}
-    {previews} showPreview={!!ui.sidebar_preview} {labels} {loads} {ports} {loadOpen} {dragging} {latestHelper} {helperTip} asking={!!(confirm || picker || askMode || linkAsk)}
+    {previews} showPreview={!!ui.sidebar_preview} {labels} {loads} {ports} {shared} review={reviewSide} {loadOpen} {dragging} {latestHelper} {helperTip} asking={!!(confirm || picker || askMode || linkAsk)}
     mdPane={mdPanel && mdDirty ? mdPanel.pane : null} {simple} full={fullscreen} {now} {upd} {updNew} {appVer} width={sideWidth} foot={sideFoot} fn={sideFn}
     compact={sideSize === "compact"} show={sideShow} bind:needOnly />
   {#if loadOpen !== null && loads[loadOpen]}
@@ -4413,7 +4498,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     <button class="mini" onclick={() => openTab(at.ws, owner)}>← {title(owner)}</button>
     <span>› {simple ? tt("helper.simple", { name: title(owner) }) : tab ? title(tab) : ""}</span>
     <button class="mini" onclick={openJejerin}>▦ {tt("helper.jejerin")}</button>
+    {@render paneChips()}
   </div>
+{:else if chips.length}
+  <div class="helper-head gstrip" style:left="{left}px" style:top={sidebar ? "0" : "28px"} style:right="{rightPad}px">{@render paneChips()}</div>
 {/if}
 {#if jejerin && ws}
   {@const jo = ws.tabs.find((t) => t.id === jejerin!.owner)}
@@ -4446,7 +4534,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     </div>
   {/if}
 {/if}
-<div class="grid" style:left="{left}px" style:top={sidebar ? (owner || gridOwner ? "32px" : "0") : (owner || gridOwner ? "60px" : "28px")} style:right="{rightPad}px" bind:this={box}>
+<div class="grid" style:left="{left}px" style:top={sidebar ? (strip ? "32px" : "0") : (strip ? "60px" : "28px")} style:right="{rightPad}px" bind:this={box}>
   {#if ws && !tab}
     <div class="empty">
       <span>{tt("main.wsEmpty", { name: ws.name })}</span>
@@ -4461,14 +4549,14 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       {@const here = at.ws === wi && at.tab === ti}
       {@const active = here || compared}
       {#each [...rects(t.tree)] as [pane, r] (pane)}
-        {@const hidden = !active || (compared && pane !== t.focus) || (zoomed && (pane !== t.focus || !here))}
-        {@const rr = zoomed ? { x: 0, y: 0, w: 1, h: 1 } : compared ? gridBox[gi] : r}
+        {@const hidden = !active || (compared && pane !== t.focus) || (single && (pane !== t.focus || !here))}
+        {@const rr = single ? { x: 0, y: 0, w: 1, h: 1 } : compared ? gridBox[gi] : r}
         <!-- FR-55: toolbar for agent panes from a profile, and agents typed by hand while running -->
         {@const bar = !dead[pane] && ([...AGENTS, "custom"].includes(meta[pane]?.agent ?? "") || AGENTS.includes(meta[pane]?.busy ?? ""))}
         {@const split = panes(t.tree).length > 1}
         {@const head = !zoomed}
         <!-- FR-129 (5), pen 199: three or more panes side by side = a one-line head -->
-        {@const slim = !zoomed && (compared ? gridTabs.length : panes(t.tree).length) >= 3}
+        {@const slim = !single && (compared ? gridTabs.length : panes(t.tree).length) >= 3}
         {@const g = meta[pane]?.git}
         <div
           class="tile"
@@ -4515,6 +4603,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
                 <AgentBox agent={paneAgent(pane)} dot={paneAgent(pane) || stText(hs) ? boxDot(pane, asDot(hs)) : ""} big={!slim} />
                 <span class="hname"><b>{task || paneLabel(pane)}</b>{#if !slim}<small>{[task ? paneLabel(pane) : "", acctOf(pane)].filter(Boolean).join(", ")}</small>{/if}</span>
                 {#if ports[pane]}<button class="portchip" title={tt("port.title")} aria-label="{tt("port.title")}: {portText(ports[pane])}" onclick={(e) => openPorts(pane, e)}><Icon name="globe" size={11} />{portText(ports[pane])}</button>{/if}
+                {#if shared[pane]}<button class="portchip both" title={tt("share.chipTip")} onclick={() => openShared(pane)}><Icon name="files" size={11} />{tt("share.chip", { n: shared[pane].length })}</button>{/if}
                 {#if stText(hs)}<span class="st {hs}">{paneStatusText(pane)}</span>{/if}
                 <!-- FR-27: token saver on for this pane (read, test log, artifacts are reduced) -->
                 {#if meta[pane]?.saver}<span class="hsaver" title={tt("pane.saverTip")}>{tt("pane.saver")}</span>{/if}
@@ -4908,6 +4997,27 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
               </div>
             {/if}
           {/if}
+          {#if shared[pane] && sharePane !== pane && stat(pane) !== "blocked" && !cardsFor(pane).length && !closesFor(pane).length && !asleep[pane] && !dead[pane]}
+            <!-- FR-131 (pen 318): above the agent's own input box, takes no focus; anything that waits for the user goes first -->
+            {@const f = shared[pane][0]}
+            {@const other = f.who.find((c) => c.pane !== pane)}
+            <div class="cards calm">
+              <div class="card both" role="status">
+                <span class="bico"><Icon name="files" size={16} /></span>
+                <div class="btxt">
+                  <b>{tt(other?.sure === false ? "share.cardGuess" : "share.card", { name: other ? shareName(other.pane) : "" })}</b>
+                  <code>{f.path}</code>
+                  <span>{f.overlap.length ? tt("share.lines", { lines: spans(f.overlap, tt("share.to")) }) : tt(f.who.some((c) => !c.ranges.length) ? "share.unknown" : "share.calm")}{#if shared[pane].length > 1}{" "}{ttn("share.more", shared[pane].length - 1)}{/if}</span>
+                  <span class="acts">
+                    <button class="mini pri" onclick={() => openShared(pane)}><Icon name="send" size={13} />{tt("share.tell")}</button>
+                    <button class="mini look" onclick={() => openShared(pane)}>{tt("share.look")}</button>
+                    <span class="grow"></span>
+                    <button class="mini" onclick={() => muteShared(pane, f.path)}>{tt("share.mute")}</button>
+                  </span>
+                </div>
+              </div>
+            </div>
+          {/if}
           {#if cardsFor(pane).length || closesFor(pane).length}
           <!-- FR-98 bug, FR-99 P2: one stack per pane. The front card is whole (the longest waiting, unless "Lihat" picked
                another); the rest fold to a line with its summary, so two waiting cards never hide each other. -->
@@ -5067,7 +5177,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       aria-orientation={d.dir === "row" ? "vertical" : "horizontal"}
     ></div>
   {/each}
-  {#each gridOwner && !zoomed ? gridDivs : [] as l (l.axis)}
+  {#each gridOwner && !single ? gridDivs : [] as l (l.axis)}
     <div
       class="divider {l.axis === 'x' ? 'row' : 'col'}"
       style:left={pct(l.x)}
@@ -5106,6 +5216,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       ws={{ id: ws.id, name: ws.name }}
       cwd={absPath(meta[tab?.focus ?? -1]?.cwd ?? ws.root)}
       brief={ws.brief}
+      first={newTaskText}
       agents={installed}
       {simple}
       names={Object.fromEntries((cfg?.values.profiles ?? []).filter((p) => p.agent !== "shell").map((p) => [p.agent, `${GLYPH[p.agent] ?? ""} ${p.name}`.trim()]))}
@@ -5163,6 +5274,16 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       act={changes.act ?? null} onact={askFiles} onactdo={doFiles} onactcancel={() => changes && (changes.act = null)}
       onreload={() => changes && loadChanges(changes.pane)} onmd={(path: string) => changes && openMd(changes.pane, path)} onclose={() => (changes = null)}
       host={hostOf(changes.pane) ? hostName(changes.pane) : ""} cut={paneCut(changes.pane)} />
+  {/if}
+  {#if reviewOpen}
+    <ReviewPage items={reviews} left={sidebar ? sideWidth : 0} {now} working={Object.keys(meta).filter((p) => stat(Number(p)) === "working").length} {simple} bind:notes={reviewNotes}
+      nameOf={(i) => (i.alive && i.pane !== null ? shareName(i.pane) : i.name)} wsOf={reviewWs} branchOf={(i) => (i.pane !== null && meta[i.pane]?.git?.branch) || ""}
+      onpane={(p) => ((reviewOpen = false), jumpTo(p))} onsay={say} onclose={() => (reviewOpen = false)} />
+  {/if}
+  {#if sharePane !== null && !dead[sharePane] && !mdPanel && !folderPanel && !changes}
+    {@const sp = sharePane}
+    <SharedFiles pane={sp} rev={shared[sp]} branch={meta[sp]?.git?.branch ?? ""} width={panelW} {now} nameOf={shareName} agentOf={paneAgent} {ago}
+      onmute={(path) => muteShared(sp, path)} onsplit={() => ((sharePane = null), jumpTo(sp), openWorktree())} onsend={tellShared} onclose={() => (sharePane = null)} />
   {/if}
   {#if mdPanel}
     <MdPanel pane={mdPanel.pane} path={mdPanel.path} width={mdEditing ? Math.min(innerWidth * 0.7, 900) : panelW} raw={mdRaw} switchAsk={mdSwitchAsk} onswitch={(choice: "save" | "discard" | "cancel", save: () => Promise<boolean>, discard: () => void) => resolveMdSwitch(choice, save, discard)} onmode={(edit: boolean) => (mdEditing = edit)} onraw={() => (mdRaw = !mdRaw)} ondirty={(dirty: boolean) => (mdDirty = dirty)} onopen={(path: string) => openMd(mdPanel!.pane, path)} onsend={() => mdPanel && attach(mdPanel.pane, [mdPanel.path], true)} onclose={() => ((mdPanel = null), (mdRaw = false), (mdEditing = false))} />
@@ -5479,7 +5600,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
             <span class="ph" role="presentation">{row.h}</span>
           {:else}
             <button class="opt" class:on={row.i === pal.sel} role="option" aria-selected={row.i === pal.sel} onpointerdown={(e) => e.preventDefault()} onclick={() => palRun(row.i)}>
-              <span class="pico">{#if row.it.agent}<span class="aico {row.it.agent}">{GLYPH[row.it.agent] ?? "›"}</span>{:else}→{/if}</span>
+              <span class="pico">{#if row.it.agent}<span class="aico {row.it.agent}">{GLYPH[row.it.agent] ?? "›"}</span>{:else if row.it.icon}<Icon name={row.it.icon} size={14} />{:else}→{/if}</span>
               <span class="plbl">{row.it.label}</span>
               <span class="keys">{row.it.hint}</span>
             </button>
@@ -5940,6 +6061,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .gchip.dropr::before {
     right: -5px;
   }
+  .nchip { flex: 0 1 auto; min-width: 48px; }
+  .nchip i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+  .nchip i.working { background: var(--tx-blue); }
+  .nchip i.blocked { background: var(--dot-amber); }
+  .nchip i.done { background: var(--tx-green); }
+  .nchip:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .nhint { min-width: 0; overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
   .gname {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -6842,6 +6970,11 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     font: inherit;
     cursor: pointer;
   }
+  .portchip.both {
+    border-color: color-mix(in srgb, var(--dot-amber) 50%, transparent);
+    background: none;
+    color: var(--tx-amber);
+  }
   .portchip:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 1px;
@@ -7242,6 +7375,17 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     color: var(--fg);
     font: 13px system-ui, -apple-system, sans-serif;
   }
+  /* FR-131: news, not a question: gray, and it leaves the agent's input box and footer free */
+  .cards.calm { bottom: 128px; pointer-events: none; }
+  .card.both { flex-direction: row; gap: 12px; padding: 14px; border-color: var(--btn-line); border-radius: 10px; pointer-events: auto; }
+  .card.both .bico { flex: none; color: var(--tx-amber); }
+  .card.both .btxt { display: flex; flex: 1; flex-direction: column; gap: 5px; min-width: 0; }
+  .card.both .btxt > b { font-size: 14px; }
+  .card.both code { overflow-wrap: anywhere; font: 12px "SF Mono", Menlo, monospace; }
+  .card.both .btxt > span:not(.acts) { color: var(--muted); }
+  .card.both .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+  .card.both .mini { display: inline-flex; align-items: center; gap: 6px; }
+  .cards .card.both .mini.look { border-color: var(--btn-line); background: var(--btn); }
   .card.limit { border-color: var(--dot-amber); background: color-mix(in srgb, var(--tx-amber) 5%, var(--card)); }
   .card.limit .chead { display: flex; align-items: center; gap: 8px; }
   .card.limit > small { color: var(--muted); }

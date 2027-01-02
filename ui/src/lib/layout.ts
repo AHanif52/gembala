@@ -34,6 +34,13 @@ export function dividers(n: Node, r: Rect = FULL, path = "", out: Divider[] = []
   return dividers(n.b, rb, path + "b", out);
 }
 
+/// Panes next to each other at the widest place
+export const columns = (n: Node): number => (isLeaf(n) ? 1 : n.dir === "row" ? columns(n.a) + columns(n.b) : Math.max(columns(n.a), columns(n.b)));
+
+/// FR-129 (8), pen 207: in a small window (`win` px) whose panes would get under 380 px each of `room`, a tab shows one
+/// pane at a time. A normal window keeps any number of columns the user made.
+export const cramped = (cols: number, win: number, room: number) => cols > 1 && win < 900 && room < cols * 380;
+
 export const panes = (n: Node): number[] => [...rects(n).keys()];
 
 export function split(n: Node, pane: number, dir: Dir, added: number): Node {
