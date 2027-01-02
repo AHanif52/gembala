@@ -49,7 +49,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   import { listen } from "@tauri-apps/api/event";
   import { call, b64 } from "$lib/daemon";
   import {
-    dividers, neighbor, nudge, panes, place, rects, remove, replace, setRatio, split, swap, valid,
+    columns, cramped, dividers, neighbor, nudge, panes, place, rects, remove, replace, setRatio, split, swap, valid,
     type Arrow, type Dir, type Divider, type Node,
   } from "$lib/layout";
   import { safeResume, suggestion } from "$lib/resume";
@@ -1556,7 +1556,6 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   let error = $state("");
   let box = $state<HTMLDivElement>();
 
-  const lines = $derived(tab && !zoomed && !gridOwner ? dividers(tab.tree) : []);
   const uid = () => Math.random().toString(36).slice(2, 10);
   const base = (p: string | null | undefined) => (p ? p.split("/").filter(Boolean).at(-1) ?? "/" : "");
   const home = (p: string | null | undefined) => (p ?? "").replace(/^\/Users\/[^/]+/, "~");
@@ -2298,8 +2297,8 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     if (!tab) return;
     if (group === "split") splitFocused(arg === "down" ? "col" : "row");
     else if (group === "focus" && !zoomed) tab.focus = neighbor(tab.tree, tab.focus, arg as Arrow) ?? tab.focus;
-    else if (group === "resize" && !zoomed) tab.tree = nudge(tab.tree, tab.focus, arg as Arrow);
-    else if (group === "swap" && !zoomed) {
+    else if (group === "resize" && !single) tab.tree = nudge(tab.tree, tab.focus, arg as Arrow);
+    else if (group === "swap" && !single) {
       // FR-37: the focused pane swaps places with its neighbor; focus follows the moved pane
       const other = neighbor(tab.tree, tab.focus, arg as Arrow);
       if (other !== null) tab.tree = swap(tab.tree, tab.focus, other);
@@ -4347,8 +4346,23 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   /// where the panes start: right of the sidebar, or of the narrow rail it folds into. Ringkas has one width (pen 197).
   const sideWidth = $derived(sideSize === "compact" ? 212 : sideW);
   const left = $derived(sidebar ? sideWidth : 48);
+  /// FR-129 (8), pen 207: too narrow for panes side by side: the tree stays as it is, only the focused one shows
+  let winW = $state(innerWidth);
+  const narrow = $derived(!!tab && !zoomed && cramped(gridOwner ? new Set(gridBox.map((r) => r.x)).size : columns(tab.tree), winW, winW - left - rightPad));
+  const single = $derived(zoomed || narrow);
+  const lines = $derived(tab && !single && !gridOwner ? dividers(tab.tree) : []);
+  const chips = $derived(narrow && !gridOwner && tab ? panes(tab.tree) : []);
+  const strip = $derived(!!(owner || gridOwner || chips.length));
 </script>
 
+<svelte:window bind:innerWidth={winW} />
+{#snippet paneChips()}
+  {#each chips as p (p)}
+    <button class="gchip nchip" class:on={tab?.focus === p} class:blocked={stat(p) === "blocked"} aria-pressed={tab?.focus === p} title={paneStatusText(p) || undefined} onclick={() => tab && (tab.focus = p)}>
+      <i class={stat(p)}></i><span class="gname">{shareName(p)}</span></button>
+  {/each}
+  {#if chips.length}<span class="grow"></span><small class="nhint">{tt("main.narrow")}</small>{/if}
+{/snippet}
 {#snippet icon(name: string)}
   <!-- ikon garis 12px gaya Warp; currentColor ikut warna chip -->
   <svg class="ic" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
@@ -4484,7 +4498,10 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     <button class="mini" onclick={() => openTab(at.ws, owner)}>← {title(owner)}</button>
     <span>› {simple ? tt("helper.simple", { name: title(owner) }) : tab ? title(tab) : ""}</span>
     <button class="mini" onclick={openJejerin}>▦ {tt("helper.jejerin")}</button>
+    {@render paneChips()}
   </div>
+{:else if chips.length}
+  <div class="helper-head gstrip" style:left="{left}px" style:top={sidebar ? "0" : "28px"} style:right="{rightPad}px">{@render paneChips()}</div>
 {/if}
 {#if jejerin && ws}
   {@const jo = ws.tabs.find((t) => t.id === jejerin!.owner)}
@@ -4517,7 +4534,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
     </div>
   {/if}
 {/if}
-<div class="grid" style:left="{left}px" style:top={sidebar ? (owner || gridOwner ? "32px" : "0") : (owner || gridOwner ? "60px" : "28px")} style:right="{rightPad}px" bind:this={box}>
+<div class="grid" style:left="{left}px" style:top={sidebar ? (strip ? "32px" : "0") : (strip ? "60px" : "28px")} style:right="{rightPad}px" bind:this={box}>
   {#if ws && !tab}
     <div class="empty">
       <span>{tt("main.wsEmpty", { name: ws.name })}</span>
@@ -4532,14 +4549,14 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       {@const here = at.ws === wi && at.tab === ti}
       {@const active = here || compared}
       {#each [...rects(t.tree)] as [pane, r] (pane)}
-        {@const hidden = !active || (compared && pane !== t.focus) || (zoomed && (pane !== t.focus || !here))}
-        {@const rr = zoomed ? { x: 0, y: 0, w: 1, h: 1 } : compared ? gridBox[gi] : r}
+        {@const hidden = !active || (compared && pane !== t.focus) || (single && (pane !== t.focus || !here))}
+        {@const rr = single ? { x: 0, y: 0, w: 1, h: 1 } : compared ? gridBox[gi] : r}
         <!-- FR-55: toolbar for agent panes from a profile, and agents typed by hand while running -->
         {@const bar = !dead[pane] && ([...AGENTS, "custom"].includes(meta[pane]?.agent ?? "") || AGENTS.includes(meta[pane]?.busy ?? ""))}
         {@const split = panes(t.tree).length > 1}
         {@const head = !zoomed}
         <!-- FR-129 (5), pen 199: three or more panes side by side = a one-line head -->
-        {@const slim = !zoomed && (compared ? gridTabs.length : panes(t.tree).length) >= 3}
+        {@const slim = !single && (compared ? gridTabs.length : panes(t.tree).length) >= 3}
         {@const g = meta[pane]?.git}
         <div
           class="tile"
@@ -5160,7 +5177,7 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
       aria-orientation={d.dir === "row" ? "vertical" : "horizontal"}
     ></div>
   {/each}
-  {#each gridOwner && !zoomed ? gridDivs : [] as l (l.axis)}
+  {#each gridOwner && !single ? gridDivs : [] as l (l.axis)}
     <div
       class="divider {l.axis === 'x' ? 'row' : 'col'}"
       style:left={pct(l.x)}
@@ -6044,6 +6061,13 @@ import { inline, sections, upgradeNotes, type ReleaseNotes } from "$lib/whatsnew
   .gchip.dropr::before {
     right: -5px;
   }
+  .nchip { flex: 0 1 auto; min-width: 48px; }
+  .nchip i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+  .nchip i.working { background: var(--tx-blue); }
+  .nchip i.blocked { background: var(--dot-amber); }
+  .nchip i.done { background: var(--tx-green); }
+  .nchip:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .nhint { min-width: 0; overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
   .gname {
     overflow: hidden;
     text-overflow: ellipsis;

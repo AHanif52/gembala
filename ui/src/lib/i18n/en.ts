@@ -1735,6 +1735,7 @@ export default {
   "main.paused": "Messages between agents are paused · {key} to resume",
   "main.cfgErrors": "Part of config.toml isn't used",
   "main.openSettings": "Open Settings",
+  "main.narrow": "Widen the window to see them all",
   "main.zoomed": "maximized · {key}",
   "cmp.title": "Send to another agent",
   "cmp.targets": "Target pane",

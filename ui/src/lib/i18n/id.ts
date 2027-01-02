@@ -1720,6 +1720,7 @@ const id: Partial<Record<keyof typeof en, string>> = {
   "main.paused": "Pesan antar agent dijeda · {key} untuk lanjut",
   "main.cfgErrors": "Sebagian config.toml nggak kepake",
   "main.openSettings": "Buka Pengaturan",
+  "main.narrow": "Lebarin jendela buat lihat semuanya",
   "main.zoomed": "maksimal · {key}",
   "cmp.title": "Kirim ke agent lain",
   "cmp.targets": "Pane tujuan",
