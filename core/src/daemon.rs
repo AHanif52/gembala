@@ -348,6 +348,7 @@ struct State {
     host_panes_last: Mutex<String>,
     /// FR-131: files more than one working agent changed (touch.rs)
     touch: Mutex<touch::Touch>,
+    shared: Mutex<touch::Board>,
     /// FR-125: minutes an agent on a host may sit quiet before it is put to sleep; 0 = never (hostpanes.rs)
     idle_sleep: AtomicU64,
     /// FR-125: on a host, when the app last said the user is at the Mac (telegram.rs `here`)
@@ -461,6 +462,7 @@ pub fn run(dir: &Path, secret: Option<String>, headless: bool, on_ready: impl Fn
         asleep: Mutex::new(if headless { hostpanes::load() } else { Vec::new() }),
         host_panes_last: Mutex::default(),
         touch: Mutex::default(),
+        shared: Mutex::default(),
         here: Mutex::default(),
         idle_sleep: AtomicU64::new(if headless { hostpanes::load_idle() } else { 0 }),
         console: Mutex::new(if headless { console::load() } else { Default::default() }),
@@ -890,8 +892,9 @@ fn client(s: UnixStream, st: Arc<State>, chan: Chan) -> io::Result<()> {
             reply(&tx, id, structured::detach(&st, p, conn));
             continue;
         }
-        // FR-133: measuring or copying a big folder takes seconds to minutes; typing on this connection must not wait for it
-        if matches!(method, "git.worktree_plan" | "git.worktree_setup") {
+        // FR-133: measuring or copying a big folder takes seconds to minutes; typing on this connection must not wait for it.
+        // FR-131: `files.shared` runs git once per file
+        if matches!(method, "git.worktree_plan" | "git.worktree_setup" | "files.shared") {
             let (st, tx, id, method, p) = (st.clone(), tx.clone(), id.clone(), method.to_string(), p.clone());
             thread::spawn(move || reply(&tx, &id, ui_method(&st, peer, &method, &p)));
             continue;

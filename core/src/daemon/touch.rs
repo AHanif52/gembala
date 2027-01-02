@@ -34,18 +34,27 @@ struct Shell {
 
 type Stamp = (std::time::SystemTime, u64);
 
+/// Held while git runs, which also keeps the reports for one file in order. Only the agents' hooks and `watch` take it: the
+/// UI, whose connection carries every keystroke, reads `Board`.
 #[derive(Default)]
 pub(super) struct Touch {
     /// (git root, path in it)
     files: HashMap<(String, String), File>,
-    muted: HashSet<(String, String)>,
     /// Working folder = its git root; emptied when no agent works
     roots: HashMap<PathBuf, Option<String>>,
     shells: HashMap<u64, Shell>,
     /// Changed files at the last look, per root, only while an agent there doesn't report
     seen: HashMap<String, (Instant, HashMap<String, Stamp>)>,
+}
+
+/// What the UI sees. Its lock is taken after `Touch`'s, never before, and only for a moment.
+#[derive(Default)]
+pub(super) struct Board {
+    /// Files with claims from two panes or more, per root, muted ones included
+    all: HashMap<String, Vec<Value>>,
+    muted: HashSet<(String, String)>,
     /// What the UI was last told, per root
-    sent: HashMap<String, Value>,
+    sent: HashMap<String, Vec<Value>>,
 }
 
 /// An agent in the middle of a turn
@@ -123,7 +132,7 @@ pub(super) fn report(st: &State, me: u64, p: &Value) {
     if let (Some((_, files)), Some(s)) = (t.seen.get_mut(&who.root), stamp(&abs)) {
         files.insert(rel, s);
     }
-    tell(st, &mut t, &who.root);
+    tell(st, &t, &who.root);
 }
 
 fn claim(t: &mut Touch, live: &[Live], who: &Live, rel: &str, sure: bool, hunks: Option<Vec<Hunk>>) {
@@ -175,8 +184,8 @@ pub(super) fn watch(st: Arc<State>) {
         t.files.values_mut().for_each(|f| f.claims.retain(|c| on.contains(&c.pane)));
         t.files.retain(|_, f| !f.claims.is_empty());
         t.shells.retain(|p, _| on.contains(p));
+        st.shared.lock().unwrap().muted.retain(|k| t.files.contains_key(k));
         let t_ref = &mut *t;
-        t_ref.muted.retain(|k| t_ref.files.contains_key(k));
         if live.is_empty() {
             t_ref.roots.clear();
         }
@@ -203,9 +212,9 @@ pub(super) fn watch(st: Arc<State>) {
                 }
             }
         }
-        let mut t = st.touch.lock().unwrap();
-        let roots: HashSet<String> = t.sent.keys().cloned().chain(shared).chain(guess).collect();
-        roots.iter().for_each(|r| tell(&st, &mut t, r));
+        let t = st.touch.lock().unwrap();
+        let roots: HashSet<String> = st.shared.lock().unwrap().all.keys().cloned().chain(shared).chain(guess).collect();
+        roots.iter().for_each(|r| tell(&st, &t, r));
     }
 }
 
@@ -244,7 +253,7 @@ fn shared(t: &Touch, root: &str) -> Vec<Value> {
     let mut out: Vec<(&String, Value)> = t
         .files
         .iter()
-        .filter(|(k, f)| k.0 == root && f.claims.len() > 1 && !t.muted.contains(*k))
+        .filter(|(k, f)| k.0 == root && f.claims.len() > 1)
         .map(|((_, path), f)| {
             let mut both = Vec::new();
             for (i, a) in f.claims.iter().enumerate() {
@@ -258,31 +267,47 @@ fn shared(t: &Touch, root: &str) -> Vec<Value> {
     out.into_iter().map(|(_, v)| v).collect()
 }
 
-fn tell(st: &State, t: &mut Touch, root: &str) {
-    let files = json!(shared(t, root));
-    if t.sent.get(root).map_or(files == json!([]), |s| *s == files) {
-        return;
-    }
-    if files == json!([]) {
-        t.sent.remove(root);
+fn tell(st: &State, t: &Touch, root: &str) {
+    let files = shared(t, root);
+    let mut b = st.shared.lock().unwrap();
+    if files.is_empty() {
+        b.all.remove(root);
     } else {
-        t.sent.insert(root.to_string(), files.clone());
+        b.all.insert(root.to_string(), files);
     }
-    ui_pane_event(st, "files.shared", json!({"root": root, "files": files}));
+    show(st, &mut b, root);
 }
 
-/// UI `files.shared {}`: everything shared now (a UI that just connected); `{pane}`: that pane's files with their diff
+/// Tell the UI when what it may see changed
+fn show(st: &State, b: &mut Board, root: &str) {
+    let mut files = b.all.get(root).cloned().unwrap_or_default();
+    files.retain(|f| !b.muted.contains(&(root.to_string(), f["path"].as_str().unwrap_or_default().to_string())));
+    if b.sent.get(root).map_or(files.is_empty(), |s| *s == files) {
+        return;
+    }
+    ui_pane_event(st, "files.shared", json!({"root": root, "files": files}));
+    if files.is_empty() {
+        b.sent.remove(root);
+    } else {
+        b.sent.insert(root.to_string(), files);
+    }
+}
+
+fn with_pane(f: &Value, pane: u64) -> bool {
+    f["who"].as_array().is_some_and(|w| w.iter().any(|c| c["pane"] == pane))
+}
+
+/// UI `files.shared {}`: everything shared now (a UI that just connected); `{pane}`: that pane's files with their diff.
+/// Runs git per file, so it is answered on a thread of its own.
 pub(super) fn list(st: &State, p: &Value) -> Result<Value, &'static str> {
-    let t = st.touch.lock().unwrap();
+    let sent = st.shared.lock().unwrap().sent.clone();
     let Some(me) = p["pane"].as_u64() else {
-        return Ok(json!({"roots": t.sent.iter().map(|(r, f)| json!({"root": r, "files": f})).collect::<Vec<_>>()}));
+        return Ok(json!({"roots": sent.iter().map(|(r, f)| json!({"root": r, "files": f})).collect::<Vec<_>>()}));
     };
-    let Some(root) = t.files.iter().find(|(k, f)| f.claims.len() > 1 && !t.muted.contains(*k) && f.claims.iter().any(|c| c.pane == me)).map(|(k, _)| k.0.clone()) else {
+    let Some((root, mut files)) = sent.into_iter().find(|(_, files)| files.iter().any(|f| with_pane(f, me))) else {
         return Ok(json!({"root": null, "files": []}));
     };
-    let mut files = shared(&t, &root);
-    drop(t); // git below runs without the lock
-    files.retain(|f| f["who"].as_array().is_some_and(|w| w.iter().any(|c| c["pane"] == me)));
+    files.retain(|f| with_pane(f, me));
     for f in &mut files {
         let rel = f["path"].as_str().unwrap_or_default().to_string();
         f["lines"] = json!(read(&Path::new(&root).join(&rel)).map(|s| s.lines().count()));
@@ -294,9 +319,9 @@ pub(super) fn list(st: &State, p: &Value) -> Result<Value, &'static str> {
 /// UI `files.mute {pane, path}`: quiet until both turns are over
 pub(super) fn mute(st: &State, p: &Value) -> Result<Value, &'static str> {
     let (me, path) = (p["pane"].as_u64().ok_or("bad_params")?, p["path"].as_str().ok_or("bad_params")?);
-    let mut t = st.touch.lock().unwrap();
-    let key = t.files.iter().find(|(k, f)| k.1 == path && f.claims.iter().any(|c| c.pane == me)).map(|(k, _)| k.clone()).ok_or("not_shared")?;
-    t.muted.insert(key.clone());
-    tell(st, &mut t, &key.0);
+    let mut b = st.shared.lock().unwrap();
+    let root = b.sent.iter().find(|(_, files)| files.iter().any(|f| f["path"] == path && with_pane(f, me))).map(|(r, _)| r.clone()).ok_or("not_shared")?;
+    b.muted.insert((root.clone(), path.to_string()));
+    show(st, &mut b, &root);
     Ok(json!({}))
 }

@@ -680,6 +680,84 @@ fn fr133_a_slow_repo_does_not_hold_the_connection() {
     let _ = std::fs::remove_dir_all(bin);
 }
 
+/// FR-131: git that is slow for an edit report or for the panel's diffs holds up no keystroke, and reports for one file
+/// keep their order.
+#[test]
+fn fr131_a_slow_repo_does_not_hold_the_connection() {
+    let bin = std::env::temp_dir().join(format!("gbl-{}-shslow-bin", std::process::id()));
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = std::env::var("PATH").unwrap_or_default();
+    let slow = bin.join("slow");
+    script(&bin.join("git"), &format!("#!/bin/sh\n[ -f '{}' ] && sleep 1\nPATH='{path}' exec git \"$@\"\n", slow.display()));
+    let d = start_env("shslow", 3600, &[("PATH", &PathBuf::from(format!("{}:{path}", bin.display())))]);
+    let repo = d.dir.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::write(repo.join("a.txt"), "1\n2\n3\n4\n5\n").unwrap();
+    for args in [&["init", "-q"][..], &["add", "a.txt"], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "a"]] {
+        assert!(Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap().status.success());
+    }
+    std::fs::write(repo.join("a.txt"), "1\n2\ntiga\n4\n5\n").unwrap();
+    let exe = env!("CARGO_BIN_EXE_gembala");
+    // each pane reports one edit when its file appears: the second has no patch, so the daemon compares the file with git
+    let fake = d.dir.join("claude.sh");
+    let input = |resp: Value| json!({"hook_event_name": "PostToolUse", "tool_name": "Edit", "tool_use_id": "t", "tool_input": {"file_path": repo.join("a.txt")}, "tool_response": resp}).to_string();
+    std::fs::write(d.dir.join("1.json"), input(json!({"structuredPatch": [{"oldStart": 3, "oldLines": 1, "newStart": 3, "newLines": 1, "lines": ["-3", "+tiga"]}]}))).unwrap();
+    std::fs::write(d.dir.join("2.json"), input(json!({}))).unwrap();
+    script(&fake, &format!("#!/bin/sh\ncd '{r}/repo'\nn=1; mkdir '{r}/1.on' 2>/dev/null || n=2\necho '{{}}' | '{exe}' hook claude prompt\ntouch '{r}'/$n.ready\nwhile [ ! -f '{r}'/$n.go ]; do sleep 0.1; done\n'{exe}' hook claude tool < '{r}'/$n.json\nsleep 60\n", r = d.dir.display()));
+    let mut ui = Cli::ui(&d);
+    profiles(&d, &mut ui, &format!("[[profile]]\nid = \"claude\"\ncommand = {}\n", json!(fake)), "claude.sh");
+    let mut panes = vec![];
+    for n in [1, 2] {
+        panes.push(ui.call("pane.create", json!({"profile": "claude", "workspace": "w"}))["result"]["pane"].as_u64().unwrap());
+        let t0 = Instant::now();
+        while !d.dir.join(format!("{n}.ready")).exists() {
+            assert!(t0.elapsed() < Duration::from_secs(20), "pane {n} didn't start");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    std::thread::sleep(Duration::from_secs(2)); // the turns' own snapshots are done
+    std::fs::write(d.dir.join("1.go"), "").unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    std::fs::write(repo.join("a.txt"), "1\n2\ntiga\n4\nlima\n").unwrap();
+    std::fs::write(&slow, "").unwrap();
+    std::fs::write(d.dir.join("2.go"), "").unwrap();
+    let quick = |ui: &mut Cli, method: &str, params: Value| {
+        let t0 = Instant::now();
+        let r = ui.call(method, params);
+        assert!(t0.elapsed() < Duration::from_millis(600), "{method} waited {:?}", t0.elapsed());
+        r
+    };
+    // while the second report is being compared (three slow git runs), typing and the UI's own methods answer
+    let t0 = Instant::now();
+    let found = loop {
+        quick(&mut ui, "pane.write", json!({"pane": panes[0], "data": ""}));
+        quick(&mut ui, "files.mute", json!({"pane": panes[0], "path": "none"}));
+        let r = quick(&mut ui, "files.shared", json!({}))["result"]["roots"].clone();
+        if r[0]["files"][0]["path"] == "a.txt" {
+            break r;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(20), "never shared: {r}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(t0.elapsed() > Duration::from_secs(1), "git wasn't slow, so this proves nothing");
+    assert_eq!(found[0]["files"][0]["who"][0]["ranges"], json!([[3, 3]]), "{found}");
+    assert_eq!(found[0]["files"][0]["who"][1]["ranges"], json!([[5, 5]]), "{found}");
+    // the panel's diff is slow too: typing is answered first
+    writeln!(ui.w, "{}", json!({"id": 9001, "method": "files.shared", "params": {"pane": panes[0]}})).unwrap();
+    ui.events.clear();
+    quick(&mut ui, "pane.write", json!({"pane": panes[0], "data": ""}));
+    assert!(!ui.events.iter().any(|e| e["id"] == 9001), "the diff was answered first");
+    let r = loop {
+        let v = ui.recv();
+        assert!(!v.is_null(), "files.shared never answered");
+        if v["id"] == 9001 {
+            break v;
+        }
+    };
+    assert!(r["result"]["files"][0]["diff"].as_str().unwrap().contains("+tiga"), "{r}");
+    let _ = std::fs::remove_dir_all(bin);
+}
+
 /// FR-134 (TECH 84.5): ports of a pane's processes are listed, and only the process that holds one is stopped.
 #[test]
 fn fr134_ports_of_a_pane() {

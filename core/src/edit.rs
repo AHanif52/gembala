@@ -109,10 +109,12 @@ pub fn written(hunks: &[Hunk]) -> Vec<Range> {
 pub fn shift(ranges: &mut [Range], hunks: &[Hunk]) {
     let moved = |l: u32, end: bool| -> u32 {
         let Some(h) = hunks.iter().rev().find(|h| h[0] <= l) else { return l };
-        if l >= h[0] + h[1] {
-            return l - (h[0] + h[1]) + h[2] + h[3];
+        // the numbers come from a process in the pane and add up over its reports
+        let (old, new) = (h[0].saturating_add(h[1]), h[2].saturating_add(h[3]));
+        if l >= old {
+            return (l - old).saturating_add(new);
         }
-        if end { (h[2] + h[3]).saturating_sub(1) } else { h[2] }
+        if end { new.saturating_sub(1) } else { h[2] }
     };
     for r in ranges {
         let start = moved(r.0, false).max(1);
@@ -186,6 +188,10 @@ mod tests {
         assert_eq!(at((400, 410), &[[405, 0, 405, 5]]), (400, 415), "added in the middle");
         assert_eq!(at((400, 410), &[[395, 20, 395, 2]]), (395, 396), "replaced with everything around it");
         assert_eq!(at((400, 410), &[[10, 2, 10, 0], [405, 1, 403, 1]]), (398, 408), "two hunks in one edit");
+        // hundreds of huge reports: the numbers stop at the limit
+        let mut far = vec![(1, 2)];
+        (0..600).for_each(|_| shift(&mut far, &[[1, 0, 1, 10_000_000]]));
+        assert_eq!(far, vec![(u32::MAX, u32::MAX)]);
         // two agents on the same lines, in either order
         let mut a = written(&[[402, 1, 402, 30]]);
         let b: Vec<Hunk> = vec![[420, 2, 420, 4]];
