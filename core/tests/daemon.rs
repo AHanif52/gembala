@@ -801,6 +801,40 @@ fn fr134_ports_of_a_pane() {
     assert_eq!(wait_info(&mut ui, a, false, Duration::from_secs(5))["busy"], false, "the pane's shell stays");
 }
 
+/// FR-134: a port the agent opened for itself (Claude Code always has one) is not listed and can't be stopped from the list;
+/// a server the agent started is.
+#[test]
+fn fr134_an_agents_own_port_is_not_listed() {
+    let d = start("portagent");
+    let mut ui = Cli::ui(&d);
+    let pane = ui.call("pane.create", json!({}))["result"]["pane"].as_u64().unwrap();
+    // a real program called `claude` (macOS names a process after the file, never after a link to it)
+    let dir = d.dir.display();
+    std::fs::write(d.dir.join("server.pl"), r#"use IO::Socket::INET;$s=IO::Socket::INET->new(Listen=>1,LocalAddr=>"127.0.0.1");sleep 60"#).unwrap();
+    std::fs::write(d.dir.join("a.c"), format!(r#"#include <arpa/inet.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+int main(void) {{
+    struct sockaddr_in a = {{0}}; socklen_t n = sizeof a; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int s = socket(AF_INET, SOCK_STREAM, 0); fcntl(s, F_SETFD, FD_CLOEXEC); bind(s, (struct sockaddr *)&a, n); listen(s, 1); getsockname(s, (struct sockaddr *)&a, &n);
+    FILE *f = fopen("{dir}/own", "w"); fprintf(f, "%d %d", getpid(), ntohs(a.sin_port)); fclose(f);
+    return system("exec perl '{dir}/server.pl'");
+}}"#)).unwrap();
+    assert!(Command::new("cc").arg("-o").args([d.dir.join("claude"), d.dir.join("a.c")]).status().unwrap().success());
+    ui.call("pane.write", json!({"pane": pane, "data": B64.encode(format!("'{dir}/claude'\r"))}));
+    let list = |ui: &mut Cli| ui.call("host.stats", json!({"ports": true}))["result"]["ports"].as_array().unwrap().clone();
+    wait_until("the server's port", || list(&mut ui).iter().any(|p| p["name"].as_str().unwrap().starts_with("perl")));
+    let own = std::fs::read_to_string(d.dir.join("own")).unwrap();
+    let (pid, port) = own.split_once(' ').map(|(a, b)| (a.parse::<i64>().unwrap(), b.parse::<u64>().unwrap())).unwrap();
+    let v = list(&mut ui);
+    assert!(v.len() == 1 && v[0]["pid"] != pid && v[0]["port"] != port && v[0]["name"].as_str().unwrap().starts_with("perl"), "{v:?}, the agent is {own}");
+    let r = ui.call("port.stop", json!({"pane": pane, "pid": pid, "port": port}));
+    assert!(r["error"].to_string().contains("port_pane"), "{r}");
+    assert_eq!(unsafe { libc::kill(pid as i32, 0) }, 0, "the agent still runs");
+}
+
 /// FR-38 process name for the close confirmation; FR-50 stop: TERM first, KILL after 3 seconds, shell stays.
 #[test]
 fn info_dan_hentikan_proses() {

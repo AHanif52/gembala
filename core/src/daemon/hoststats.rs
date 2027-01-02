@@ -83,23 +83,31 @@ fn roots(st: &State) -> Vec<(u64, i32)> {
     })).filter(|(_, root)| *root > 0).collect()
 }
 
-/// FR-134: every port a pane's processes listen on
+/// An agent's own process (Claude Code always listens on a random local port for itself). Its port is no server of the
+/// user's, and stopping it would stop the agent. What the agent starts is another process and stays listed.
+/// ponytail: by name, so `opencode serve` typed on purpose is left out too; read its arguments if someone misses it.
+fn agent_itself(pid: i32, name: &str) -> bool {
+    AGENTS.contains(&name) || pty::proc_name(pid).is_some_and(|n| AGENTS.contains(&n.as_str()))
+}
+
+/// FR-134: every port a pane's processes listen on, without those of the agent itself
 fn ports_of(all: &[procs::Proc], roots: &[(u64, i32)]) -> Vec<Value> {
     let own = procs::owners(all, &roots.iter().map(|r| r.1).collect::<Vec<_>>());
     let mut pids: Vec<i32> = own.keys().copied().collect();
     pids.sort_unstable(); // the same answer twice looks the same
     let pane = |pid: &i32| roots.iter().find(|r| r.1 == own[pid]).map(|r| r.0);
-    ports::listening(&pids).iter().filter_map(|(pid, found)| Some((pid, pane(pid)?, ports::name(*pid), found)))
+    ports::listening(&pids).iter().filter_map(|(pid, found)| Some((pid, pane(pid)?, ports::name(*pid), found))).filter(|(pid, _, name, _)| !agent_itself(**pid, name))
         .flat_map(|(pid, pane, name, found)| found.iter().map(move |f| json!({"pane": pane, "pid": pid, "name": name, "port": f.port, "open": f.open})))
         .collect()
 }
 
 /// FR-134 (4): stop the process that holds a port, and only that one. What the window showed may be five seconds old, so
-/// the pid has to belong to the pane and hold the port right now. The pane's own process is not a target: the pane would close.
+/// the pid has to belong to the pane and hold the port right now. The pane's own process is not a target (the pane would
+/// close), and neither is the agent.
 pub fn port_stop(st: &State, p: &Value) -> Res {
     let (pane, pid, port) = (p["pane"].as_u64().ok_or("bad_params")?, p["pid"].as_i64().and_then(|n| i32::try_from(n).ok()).ok_or("bad_params")?, p["port"].as_u64().ok_or("bad_params")?);
     let (_, root) = roots(st).into_iter().find(|r| r.0 == pane).ok_or("no_such_pane")?;
-    if pid == root {
+    if pid == root || agent_itself(pid, &ports::name(pid)) {
         return Err("port_pane");
     }
     let mine = move || procs::owners(&procs::all(), &[root]).contains_key(&pid);

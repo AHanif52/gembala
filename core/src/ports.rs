@@ -1,5 +1,5 @@
 //! FR-134 (TECH 84.5): TCP ports the processes inside panes listen on. Only pids that belong to a pane are looked at, and
-//! a name is read only for a pid that has a port; arguments are never read.
+//! a name is read only for a pid that has a port; arguments only for `node` and `bun`, to tell an agent from a dev server.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
