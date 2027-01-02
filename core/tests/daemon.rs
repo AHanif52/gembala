@@ -4172,6 +4172,68 @@ impl Bridge {
     }
 }
 
+/// A daemon started by `gembala bridge` is nobody's child: a test that panics before `daemon.stop` would leave it running,
+/// with its panes and its phone door port (47600-47609, ten in all). It is found by the socket in this test's own folder,
+/// so no other daemon is touched. Declared before the bridges = dropped after them.
+struct Headless(PathBuf);
+
+impl Headless {
+    fn pid(&self) -> Option<i32> {
+        use std::os::fd::AsRawFd;
+        let s = UnixStream::connect(self.0.join("pane.sock")).ok()?;
+        #[cfg(target_os = "macos")]
+        let pid = {
+            let (mut pid, mut len) = (0 as libc::pid_t, std::mem::size_of::<libc::pid_t>() as libc::socklen_t);
+            let rc = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_LOCAL, libc::LOCAL_PEERPID, (&raw mut pid).cast(), &mut len) };
+            if rc == 0 { pid } else { 0 }
+        };
+        #[cfg(target_os = "linux")]
+        let pid = {
+            let mut c: libc::ucred = unsafe { std::mem::zeroed() };
+            let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+            let rc = unsafe { libc::getsockopt(s.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut c).cast(), &mut len) };
+            if rc == 0 { c.pid } else { 0 }
+        };
+        (pid > 1).then_some(pid)
+    }
+}
+
+impl Drop for Headless {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid() {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_panicking_test_leaves_no_headless_daemon() {
+    let dir = std::env::temp_dir().join(format!("gbl-{}-nosisa", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let a = "00000000000000a1";
+    assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
+    let pid = std::sync::Mutex::new(0);
+    let r = std::panic::catch_unwind(|| {
+        let guard = Headless(dir.clone());
+        let mut x = Bridge::open(&dir);
+        assert!(x.hello(1, a).get("result").is_some());
+        // a pane keeps it from leaving by itself when idle
+        x.call("pane.create", json!({"cmd": "sleep 60"}));
+        *pid.lock().unwrap() = guard.pid().unwrap();
+        std::panic::resume_unwind(Box::new("as a failing assert would"));
+    });
+    assert!(r.is_err());
+    let pid = *pid.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let t0 = Instant::now();
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        assert!(t0.elapsed() < Duration::from_secs(10), "daemon {pid} outlived its test");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!dir.exists());
+}
+
 impl Drop for Bridge {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -4200,6 +4262,7 @@ fn pair_cli(dir: &std::path::Path, seed: u8, id: &str) -> Value {
 fn ssh_bridge_pairing() {
     let dir = std::env::temp_dir().join(format!("gbl-{}-bridge", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let _daemon = Headless(dir.clone());
     std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let (a, b) = ("00000000000000a1", "00000000000000b2");
 
@@ -4252,6 +4315,7 @@ fn ssh_bridge_pairing() {
 fn host_tidurin_pane_yang_hidup() {
     let dir = std::env::temp_dir().join(format!("gbl-{}-hostsleep", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let _daemon = Headless(dir.clone());
     std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let a = "00000000000000a1";
     assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
@@ -4291,6 +4355,7 @@ fn host_tidurin_pane_yang_hidup() {
 fn host_console_kode_dan_hak() {
     let dir = std::env::temp_dir().join(format!("gbl-{}-console", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let _daemon = Headless(dir.clone());
     std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let a = "00000000000000a1";
     assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
@@ -4309,7 +4374,8 @@ fn host_console_kode_dan_hak() {
     let code = on["code"].as_str().unwrap().to_string();
     assert_eq!(code.split(' ').count(), 6);
     let file = std::fs::read_to_string(dir.join("cfg/console.json")).unwrap();
-    assert!(!file.contains(code.split(' ').next().unwrap()) && !on["status"].to_string().contains(&code), "{file}");
+    // the whole code: a single word of it can be "name" or "salt", which the file has as its own field names
+    assert!(!file.contains(&code) && !on["status"].to_string().contains(&code), "{file}");
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(dir.join("cfg/console.json")).unwrap().permissions()) & 0o777, 0o600);
     // asking without a code is not a try
     for _ in 0..7 {
@@ -4388,6 +4454,7 @@ fn host_console_kode_dan_hak() {
 fn host_pesan_tidak_bangunin_tanpa_izin() {
     let dir = std::env::temp_dir().join(format!("gbl-{}-hostacl", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let _daemon = Headless(dir.clone());
     std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let a = "00000000000000a1";
     assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
@@ -4418,6 +4485,7 @@ fn host_pesan_tidak_bangunin_tanpa_izin() {
 fn host_ingat_pane_setelah_daemon_mati() {
     let dir = std::env::temp_dir().join(format!("gbl-{}-hostpanes", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let _daemon = Headless(dir.clone());
     std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let a = "00000000000000a1";
     assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
@@ -4737,6 +4805,7 @@ fn fr123_phone_wakes_a_host_pane() {
     use std::os::unix::fs::PermissionsExt;
     let dir = std::env::temp_dir().join(format!("gbl-{}-hpwake", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let _daemon = Headless(dir.clone());
     std::fs::DirBuilder::new().mode(0o700).recursive(true).create(dir.join("cfg")).unwrap();
     let a = "00000000000000a1";
     assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
@@ -4805,6 +4874,7 @@ fn fr123_headless_default_workspace() {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let dir = std::env::temp_dir().join(format!("gbl-{}-hlws", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let _daemon = Headless(dir.clone());
     std::fs::DirBuilder::new().mode(0o700).recursive(true).create(dir.join("cfg")).unwrap();
     let home = dir.join("home");
     std::fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
@@ -5166,6 +5236,7 @@ fn fr123_pane_channel_has_no_mobile_methods() {
 fn tech79_5_pairs_reset_forgets_every_mac_and_stops_the_daemon() {
     let dir = std::env::temp_dir().join(format!("gbl-{}-pairsreset", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let _daemon = Headless(dir.clone());
     std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let (a, b, c) = ("00000000000000a1", "00000000000000b2", "00000000000000c3");
     let host = {
@@ -5242,6 +5313,7 @@ fn tech79_5_daemon_started_during_a_reset_waits_for_it() {
     use std::os::fd::AsRawFd;
     let dir = std::env::temp_dir().join(format!("gbl-{}-resetwait", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let _daemon = Headless(dir.clone());
     std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let a = "00000000000000a1";
     assert_eq!(pair_cli(&dir, 1, a)["status"], "paired");
