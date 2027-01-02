@@ -511,11 +511,14 @@ fn agent_cli(cmd: &str, args: &[String]) -> ExitCode {
 
 /// FR-66: request through `<run>/spool/<id>.req` (write then rename), the answer is awaited as `<id>.res`.
 fn spool_call(sock: &std::path::Path, token: &str, method: &str, params: &serde_json::Value) -> std::io::Result<serde_json::Value> {
+    use std::os::unix::fs::OpenOptionsExt;
     use std::time::{Duration, Instant};
     let dir = sock.parent().unwrap_or(std::path::Path::new(".")).join("spool");
     let id = daemon::new_secret()?[..16].to_string();
     let (tmp, req, res) = (dir.join(format!("{id}.tmp")), dir.join(format!("{id}.req")), dir.join(format!("{id}.res")));
-    std::fs::write(&tmp, serde_json::json!({"token": token, "method": method, "params": params}).to_string())?;
+    // 0600 like every file that holds a token; not `write_atomic`, whose temp name the daemon's 5-minute cleanup skips
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    f.write_all(serde_json::json!({"token": token, "method": method, "params": params}).to_string().as_bytes())?;
     std::fs::rename(&tmp, &req)?;
     // `wait` waits on its own in the daemon; the limit is a bit above its timeout (default 10 minutes)
     let limit = match params["timeout_ms"].as_u64() {
@@ -808,6 +811,32 @@ fn unpair_cli(id: &str) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SEC-50 item 7: the request file holds the pane token, so it is 0600 whatever the umask is.
+    #[test]
+    fn spool_request_is_private() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let run = std::env::temp_dir().join(format!("gembala-spool-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&run);
+        let spool = run.join("spool");
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&spool).unwrap();
+        let sock = run.join("x.sock");
+        let call = std::thread::spawn(move || spool_call(&sock, "tok", "status", &serde_json::json!({})));
+        let start = std::time::Instant::now();
+        let req = loop {
+            let found = std::fs::read_dir(&spool).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "req"));
+            if let Some(p) = found {
+                break p;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "no request");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(std::fs::metadata(&req).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::write(req.with_extension("out"), r#"{"result":1}"#).unwrap();
+        std::fs::rename(req.with_extension("out"), req.with_extension("res")).unwrap();
+        assert_eq!(call.join().unwrap().unwrap()["result"], 1);
+        let _ = std::fs::remove_dir_all(&run);
+    }
 
     /// FR-102: the user's command gets the status line stdin as is; one that doesn't answer in 2 seconds prints nothing.
     #[test]
