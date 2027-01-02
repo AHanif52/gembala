@@ -4743,7 +4743,7 @@ fn fr123_phone_wakes_a_host_pane() {
     std::fs::write(dir.join("cfg/config.toml"), format!("[[profile]]\nid = \"codex\"\ncommand = {}\n", json!(run.to_string_lossy()))).unwrap();
     let (ka, ks) = ("00000000000000c1", "00000000000000c2");
     std::fs::write(dir.join("cfg/panes.json"), json!({"panes": [
-        {"key": ka, "name": "codex-1", "agent": "codex", "workspace": "w1", "session": "s-1", "status": "idle", "policy": "auto", "born": {"profile": "codex"}},
+        {"key": ka, "name": "codex-1", "agent": "codex", "workspace": "w1", "session": "019b7a00-0000-7000-8000-0000000000c1", "status": "idle", "policy": "auto", "born": {"profile": "codex"}},
         {"key": ks, "name": "shell-2", "agent": "shell", "workspace": "w1", "status": "idle", "born": {}},
     ]}).to_string()).unwrap();
     let ts = fake_tailscale("hpwake");
@@ -4789,6 +4789,20 @@ fn fr123_phone_wakes_a_host_pane() {
     let left = x.call("host.panes", json!({}))["result"]["asleep"].clone();
     assert_eq!(left.as_array().map(|l| l.iter().map(|r| r["key"].clone()).collect::<Vec<_>>()), Some(vec![json!(ks)]), "{left}");
     p.event("state", |v| v["panes"].as_array().is_some_and(|l| l.iter().any(|r| r["id"] == id)));
+    // pen A313: what was said stays readable while it sleeps, and comes back with it
+    let said = |v: &Value| v["result"].as_array().into_iter().flatten().map(|r| r["text"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>();
+    assert_eq!(said(&p.call("chat", json!({"pane": id}))), ["halo"]);
+    assert_eq!(x.call("host.sleep", json!({"pane": id, "force": true}))["result"]["key"], ka);
+    assert_eq!(said(&p.call("chat", json!({"key": ka}))), ["halo"]);
+    assert_eq!(p.call("chat", json!({"key": ks}))["result"], json!([]));
+    let woke = p.call("wake", json!({"key": ka, "text": "lagi"}));
+    let id = woke["result"]["pane"].as_u64().unwrap_or_else(|| panic!("{woke}"));
+    assert_eq!(said(&p.call("chat", json!({"pane": id}))), ["halo", "lagi"]);
+    assert_eq!(p.call("chat", json!({"key": ka}))["result"], json!([]));
+    // gone for good, or the door shut: nothing is kept
+    x.call("host.sleep", json!({"pane": id, "force": true}));
+    x.call("host.forget", json!({"key": ka}));
+    assert_eq!(p.call("chat", json!({"key": ka}))["result"], json!([]));
     let _ = x.call("daemon.stop", json!({}));
     let _ = std::fs::remove_dir_all(&dir);
 }

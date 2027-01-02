@@ -202,6 +202,14 @@
 
   // pen 174: a pane asleep on a host wakes with the first message
   const sleeper = $derived(part[0] === "sleep" ? st?.panes.find((p) => p.status === "asleep" && p.key === part[1]) : undefined);
+  let said = $state<{ who: string; text: string }[]>([]);
+  const asleep = $derived(net.up ? sleeper?.key : undefined);
+  $effect(() => {
+    const key = asleep;
+    said = [];
+    // a machine on an older Gembala has no such answer: the card alone stays
+    if (key) call("chat", { key }).then((r) => key === asleep && (said = r)).catch(() => {});
+  });
   async function wake() {
     if (starting || !first.trim() || !sleeper) return;
     starting = true;
@@ -300,7 +308,10 @@
 {:else if sleeper}
   <div class="screen">
     <header class="head"><button class="icon" aria-label={t("back")} onclick={() => history.back()}><Icon n="back" /></button><div><b>{sleeper.title}</b><div class="mute"><span class="dot"></span>{t("st.asleep")}{sleeper.at ? `, ${ago(sleeper.at, now)}` : ""}</div></div></header>
-    <div class="scroll"><div class="card pad mute">{t(sleeper.agent ? "sleep.card" : "sleep.shell")}</div></div>
+    <div class="scroll stack">
+      {#each said as r}{#if r.who === "tool"}<div class="mute mono">{r.text}</div>{:else}<div class={r.who === "me" ? "me" : "said"}>{r.text}</div>{/if}{/each}
+      <div class="card pad mute">{t(sleeper.agent ? "sleep.card" : "sleep.shell")}</div>
+    </div>
     {@render ramrow("ram.fresh")}
     {#if sleeper.agent}<form class="write" onsubmit={(e) => (e.preventDefault(), void wake())}>
       <textarea class="field" rows="2" bind:value={first} placeholder={t("sleep.write")} aria-label={t("sleep.write")}></textarea>

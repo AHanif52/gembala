@@ -266,3 +266,6 @@ input[role="switch"]:checked::before {
   background: var(--fg);
   color: var(--bg);
 }
+/* chat bubbles: a pane and a sleeping one */
+.me { align-self: flex-end; max-width: 82%; padding: 10px 14px; border-radius: 18px; background: var(--chip); }
+.me, .said { white-space: pre-wrap; overflow-wrap: anywhere; }

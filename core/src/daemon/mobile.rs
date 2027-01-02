@@ -85,6 +85,8 @@ pub(super) struct Door {
     live: Vec<Live>,
     /// what was said per pane while the door is on, for the phone's chat: RAM only (SEC-13), never a transcript (SEC-15)
     log: HashMap<u64, VecDeque<Value>>,
+    /// the same for panes asleep on a host, by history key: pen A313 shows it, and a woken pane gets it back
+    slept: HashMap<String, VecDeque<Value>>,
 }
 
 static CONNS: AtomicUsize = AtomicUsize::new(0);
@@ -480,6 +482,7 @@ fn turn_off(st: &State) -> Result<(), &'static str> {
     let mut d = st.mobile.lock().unwrap();
     d.on = false;
     d.log.clear();
+    d.slept.clear();
     d.save()
 }
 
@@ -776,6 +779,10 @@ fn request(st: &Arc<State>, phone: &str, m: &str, p: &Value) -> Res {
     let ui = |m: &str, p: Value| ui_method(st, 0, m, &p);
     match m {
         "ping" => return Ok(json!({})),
+        "chat" if p["key"].is_string() => {
+            let d = st.mobile.lock().unwrap();
+            return Ok(json!(d.slept.get(p["key"].as_str().unwrap_or_default()).cloned().unwrap_or_default()));
+        }
         "chat" => return chat(st, id),
         "diff" => return ui("git.diff", json!({"pane": id})),
         "turns" => return ui("git.turns", json!({"pane": id})),
@@ -1110,6 +1117,23 @@ pub(super) fn acked(n: u64, within: Duration) -> bool {
 pub(super) fn forget(st: &State, id: u64) {
     notice_gone(st, id);
     st.mobile.lock().unwrap().log.remove(&id);
+}
+
+/// FR-125: a pane goes to sleep; what was said in it stays readable, in RAM as before
+pub(super) fn slept(st: &State, id: u64, key: &str) {
+    if !st.mobile.lock().unwrap().on {
+        return;
+    }
+    let Ok(Value::Array(rows)) = chat(st, id) else { return };
+    st.mobile.lock().unwrap().slept.insert(key.into(), rows.into());
+}
+
+/// The sleeper is awake as pane `id`, or gone for good (`None`)
+pub(super) fn woke(st: &State, key: &str, id: Option<u64>) {
+    let mut d = st.mobile.lock().unwrap();
+    if let (Some(rows), Some(id)) = (d.slept.remove(key), id) {
+        d.log.insert(id, rows);
+    }
 }
 
 /// SEC-45 (7): who did it is the phone's name
