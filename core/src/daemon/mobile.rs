@@ -49,6 +49,8 @@ struct Phone {
     key: String,
     since: u64,
     seen: u64,
+    /// TECH 85.5: false = this phone only looks; the switch for all phones stays the upper bound
+    write: bool,
 }
 
 type Out = Arc<Mutex<(link::Tx, TcpStream)>>;
@@ -110,7 +112,7 @@ impl Door {
         let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
         let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
         let phones = v["phones"].as_array().into_iter().flatten()
-            .map(|p| Phone { id: s(&p["id"]), name: s(&p["name"]), key: s(&p["key"]), since: p["since"].as_u64().unwrap_or(0), seen: p["seen"].as_u64().unwrap_or(0) })
+            .map(|p| Phone { id: s(&p["id"]), name: s(&p["name"]), key: s(&p["key"]), since: p["since"].as_u64().unwrap_or(0), seen: p["seen"].as_u64().unwrap_or(0), write: p["write"] != false })
             .filter(|p| !p.id.is_empty() && link::decode(&p.key).is_some())
             .take(PHONES_MAX).collect();
         let key = Some(s(&v["key"])).filter(|k| link::decode(k).is_some()).unwrap_or_default();
@@ -119,7 +121,7 @@ impl Door {
     }
 
     fn save(&mut self) -> Result<(), &'static str> {
-        let phones: Vec<Value> = self.phones.iter().map(|p| json!({"id": p.id, "name": p.name, "key": p.key, "since": p.since, "seen": p.seen})).collect();
+        let phones: Vec<Value> = self.phones.iter().map(|p| json!({"id": p.id, "name": p.name, "key": p.key, "since": p.since, "seen": p.seen, "write": p.write})).collect();
         let mut v = json!({"on": self.on, "write": self.write, "port": self.port, "key": self.key, "phones": phones});
         if let Some((at, from)) = &self.closed {
             v["closed"] = json!({"at": at, "from": from});
@@ -160,6 +162,11 @@ impl Door {
             let _ = self.live.remove(i).sock.shutdown(Shutdown::Both);
         }
         self.live.push(l);
+    }
+
+    /// The switch for all phones and this one's own
+    fn may_write(&self, conn: u64) -> bool {
+        self.write && self.live.iter().find(|l| l.conn == conn).is_some_and(|l| self.phones.iter().any(|p| p.id == l.phone && p.write))
     }
 
     fn drop_phone(&mut self, id: &str) {
@@ -219,7 +226,7 @@ fn status(st: &State) -> Value {
         "error": (!d.error.is_empty()).then_some(d.error),
         "closed": d.closed.as_ref().map(|(at, from)| json!({"at": at, "from": from})),
         // `key` is the phone's public key: the app hands it to another machine (`mobile.enroll`, TECH 79.7)
-        "phones": d.phones.iter().map(|p| json!({"id": p.id, "name": p.name, "key": p.key, "since": p.since, "seen": p.seen, "online": d.live.iter().any(|l| l.phone == p.id)})).collect::<Vec<_>>(),
+        "phones": d.phones.iter().map(|p| json!({"id": p.id, "name": p.name, "key": p.key, "since": p.since, "seen": p.seen, "write": p.write, "online": d.live.iter().any(|l| l.phone == p.id)})).collect::<Vec<_>>(),
         "invite": invite,
         "pending": d.pending.as_ref().map(|p| json!({"name": p.name, "words": p.words, "mac": p.mac, "phone": p.phone})),
     })
@@ -363,7 +370,11 @@ pub(super) fn method(st: &Arc<State>, m: &str, p: &Value) -> Res {
         }
         "mobile.write" => {
             let mut d = st.mobile.lock().unwrap();
-            d.write = p["on"].as_bool().ok_or("bad_params")?;
+            let on = p["on"].as_bool().ok_or("bad_params")?;
+            match &p["phone"] {
+                Value::Null => d.write = on,
+                id => d.phones.iter_mut().find(|q| *id == q.id.as_str()).ok_or("mobile_gone")?.write = on,
+            }
             d.save()?;
         }
         "mobile.invite" => {
@@ -438,8 +449,8 @@ pub(super) fn method(st: &Arc<State>, m: &str, p: &Value) -> Res {
                 if d.phones.len() >= PHONES_MAX {
                     return Err("mobile_full");
                 }
-                let name = clean_name(&p["name"]);
-                d.phones.push(Phone { id: new_secret().map_err(|_| "io")?[..16].to_string(), name: name.clone(), key: key.into(), since: history::now(), seen: 0 });
+                let (name, write) = (clean_name(&p["name"]), d.write);
+                d.phones.push(Phone { id: new_secret().map_err(|_| "io")?[..16].to_string(), name: name.clone(), key: key.into(), since: history::now(), seen: 0, write });
                 d.save()?;
                 if let Some(a) = &st.audit {
                     let m = bus::Msg { id: String::new(), from: 0, from_name: "ui".into(), to: 0, to_name: format!("mobile:{name}"), body: key.into(), reply_to: None, hop: 0, is_reply: false, at: std::time::SystemTime::now(), tag: Default::default() };
@@ -536,7 +547,9 @@ fn settle(d: &mut Door) -> Result<(), &'static str> {
         return Ok(());
     }
     let Some(p) = d.pending.take() else { return Ok(()) };
-    let phone = Phone { id: new_secret().map_err(|_| "io")?[..16].to_string(), name: p.name.clone(), key: p.key.clone(), since: history::now(), seen: history::now() };
+    // the same phone again keeps what it may do
+    let write = d.phones.iter().find(|q| q.key == p.key).map_or(d.write, |q| q.write);
+    let phone = Phone { id: new_secret().map_err(|_| "io")?[..16].to_string(), name: p.name.clone(), key: p.key.clone(), since: history::now(), seen: history::now(), write };
     // the same phone pairing again replaces its old entry
     if let Some(old) = d.phones.iter().position(|q| q.key == phone.key) {
         let old = d.phones.remove(old);
@@ -694,7 +707,7 @@ fn session(st: &Arc<State>, conn: u64, sock: TcpStream) -> io::Result<()> {
                     watch.store(v["params"]["pane"].as_u64().unwrap_or(0), Ordering::Relaxed);
                     Ok(json!({}))
                 } else {
-                    request(st, &name, m, &v["params"])
+                    request(st, conn, &name, m, &v["params"])
                 };
                 push(&out, &match res {
                     Ok(x) => json!({"id": v["id"], "result": x}),
@@ -721,7 +734,7 @@ fn feed(st: &State, conn: u64, out: &Out, watch: &AtomicU64, id_l: bool) {
     while signed_in(st, conn) {
         let mut ok = true;
         if n.is_multiple_of(2) {
-            let now = state(st, id_l);
+            let now = state(st, conn, id_l);
             // `at` counts back from now and can wobble by a second
             let mut key = now.clone();
             key["panes"].as_array_mut().into_iter().flatten().for_each(|p| p["at"] = Value::Null);
@@ -754,7 +767,7 @@ fn screen(st: &State, id: u64) -> Result<String, &'static str> {
     Ok(git::redact(&telegram::mask_secrets(text.trim_end())))
 }
 
-fn state(st: &State, id_l: bool) -> Value {
+fn state(st: &State, conn: u64, id_l: bool) -> Value {
     let mut panes: Vec<(u64, Arc<Pane>)> = st.panes.lock().unwrap().iter().map(|(id, p)| (*id, p.clone())).collect();
     panes.sort_by_key(|(id, _)| *id);
     // a shell with an agent laid over it is one pane to the user
@@ -778,7 +791,7 @@ fn state(st: &State, id_l: bool) -> Value {
         "key": r["key"], "name": r["name"], "title": r["name"], "ws": r["workspace"],
         "agent": if r["agent"] == "shell" { Value::Null } else { r["agent"].clone() }, "status": "asleep", "at": r["since"],
     }))).collect();
-    let (write, mut names) = (st.mobile.lock().unwrap().write, telegram::ws_names());
+    let (write, mut names) = (st.mobile.lock().unwrap().may_write(conn), telegram::ws_names());
     // TECH 74.14: on a headless daemon without a layout, panes made under the Mac's workspace ids group under its own
     let mut rows = rows;
     if let Some(d) = local_workspaces(st).into_iter().find(|w| w["default"] == true) {
@@ -803,7 +816,7 @@ fn dialog(st: &State, id: u64, pane: &Pane, id_l: bool) -> Value {
 }
 
 /// SEC-45 (5): everything a phone can ask. Not here = refused; a new UI method never becomes a phone right by accident.
-fn request(st: &Arc<State>, phone: &str, m: &str, p: &Value) -> Res {
+fn request(st: &Arc<State>, conn: u64, phone: &str, m: &str, p: &Value) -> Res {
     let id = p["pane"].as_u64().unwrap_or(0);
     // `ui_method` with peer 0: only methods without a polkit check are called here
     let ui = |m: &str, p: Value| ui_method(st, 0, m, &p);
@@ -824,7 +837,7 @@ fn request(st: &Arc<State>, phone: &str, m: &str, p: &Value) -> Res {
         "send" | "key" | "answer" | "turn_restore" | "start" | "wake" => {}
         _ => return Err("not_allowed"),
     }
-    if !st.mobile.lock().unwrap().write {
+    if !st.mobile.lock().unwrap().may_write(conn) {
         return Err("view_only");
     }
     if m == "start" {
@@ -1202,6 +1215,8 @@ mod tests {
             {"id": "b", "name": "broken key", "key": "??"}]}).to_string();
         let d = Door::load(&text);
         assert!(d.on && !d.write && d.port == 47600 && d.phones.len() == 1 && d.phones[0].name == "Pixel");
+        // a list from before TECH 85.5 has no right per phone: as it was
+        assert!(d.phones[0].write);
         // no key of our own = nothing a phone could trust: stays off
         assert!(!Door::load(r#"{"on":true}"#).on && !Door::load("junk").on);
     }

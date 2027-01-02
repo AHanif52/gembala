@@ -5203,8 +5203,27 @@ fn tech85_phone_places_and_agents_are_limited() {
     let mut quiet = guest();
     assert!(hung_up(&mut quiet, 6000), "a silent stranger is out after the handshake time");
 
-    ui.call("pane.create", json!({"profile": "codex"}));
+    let pane = ui.call("pane.create", json!({"profile": "codex"}))["result"]["pane"].clone();
     let go = json!({"ws": "w1", "agent": "codex", "text": "halo"});
+
+    // TECH 85.5: one phone only looks while another may act; the switch for all phones stays above both
+    let (other, public) = gembala_link::keypair().unwrap();
+    let all = ui.call("mobile.enroll", json!({"name": "HP kedua", "key": gembala_link::encode(&public)}))["result"]["phones"].clone();
+    let me = all[0]["id"].clone();
+    let mut q = Phone::hello(&inv, &other);
+    q.event("state", |v| v["write"] == true);
+    assert_eq!(ui.call("mobile.write", json!({"phone": "x", "on": false}))["error"]["code"], "mobile_gone");
+    let r = ui.call("mobile.write", json!({"phone": me, "on": false}))["result"].clone();
+    assert_eq!((&r["write"], &r["phones"][0]["write"], &r["phones"][1]["write"]), (&json!(true), &json!(false), &json!(true)));
+    p.event("state", |v| v["write"] == false);
+    for (m, v) in [("start", go.clone()), ("send", json!({"pane": pane, "text": "halo"})), ("answer", json!({"pane": pane, "key": "1", "seq": 0}))] {
+        assert_eq!(p.call(m, v.clone())["error"], "view_only", "{m}");
+        assert_ne!(q.call(m, if m == "start" { json!({}) } else { v })["error"], "view_only", "{m}");
+    }
+    ui.call("mobile.write", json!({"phone": me, "on": true}));
+    ui.call("mobile.write", json!({"on": false}));
+    assert_eq!((&p.call("start", go.clone())["error"], &q.call("start", go.clone())["error"]), (&json!("view_only"), &json!("view_only")));
+    ui.call("mobile.write", json!({"on": true}));
     let opened: Vec<u64> = (0..4).map(|_| {
         let r = p.call("start", go.clone());
         r["result"]["pane"].as_u64().unwrap_or_else(|| panic!("{r}"))
